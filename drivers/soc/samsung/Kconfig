@@ -7,6 +7,22 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_BOOT_WDT_DIAGNOSTICS
+	bool "Read-only Shiba boot watchdog diagnostics"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !WATCHDOG
+	help
+	  Take two read-only snapshots of the firmware-configured watchdogs
+	  on Google Pixel 8 (Shiba), separated by a short sampling interval.
+	  This temporary bring-up diagnostic checks the downstream DT resources
+	  and logs control, reload, counter and window values. It does not feed
+	  or disable either watchdog, change clocks or PMU state, or provide a
+	  watchdog device. The inherited watchdog may still reset the machine.
+
+	  Leave this disabled in normal kernels. It is intentionally unavailable
+	  alongside watchdog drivers and must be removed when the normal Zuma
+	  watchdog and provider support replaces the diagnostic.
+
 # There is no need to enable these drivers for ARMv8
 config EXYNOS_ASV_ARM
 	bool "Exynos ASV ARMv7-specific driver extensions" if COMPILE_TEST
