@@ -7,6 +7,19 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_PERIC1_CLOCK_SNAPSHOT
+	bool "Read-only Shiba PERIC1 clock snapshot"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	help
+	  Record two read-only snapshots of the CMU_TOP and CMU_PERIC1
+	  registers feeding HSI2C11 on Google Pixel 8. This temporary diagnostic
+	  checks the stock DT identity and reserves both MMIO regions before
+	  reading an explicit register allowlist. It neither provides clocks
+	  nor writes clock, reset, USI or I2C registers.
+
+	  Leave this disabled in normal kernels. Remove it when proper Zuma
+	  clock and USI support replaces the bring-up diagnostic.
+
 config SHIBA_BOOT_WDT_DIAGNOSTICS
 	bool "Read-only Shiba boot watchdog diagnostics"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
