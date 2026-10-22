@@ -23,6 +23,21 @@ config SHIBA_BOOT_WDT_DIAGNOSTICS
 	  alongside watchdog drivers and must be removed when the normal Zuma
 	  watchdog and provider support replaces the diagnostic.
 
+config SHIBA_BOOT_WDT_HANDOFF
+	bool "Bounded Shiba boot watchdog handoff experiment"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !WATCHDOG && !SHIBA_BOOT_WDT_DIAGNOSTICS
+	help
+	  Temporarily reload only the inherited cluster-0 watchdog counter on
+	  Google Pixel 8, after checking the measured DT and register state.
+	  Stop after 60 seconds and leave the firmware watchdog running so it
+	  can recover the phone. No control, reload, window, clock or PMU
+	  registers are changed; cluster 1 is not accessed.
+
+	  This is a bring-up experiment, not a Linux watchdog driver. It is
+	  intentionally incompatible with normal watchdog support and the
+	  read-only snapshot experiment. Leave this disabled in normal kernels.
+
 # There is no need to enable these drivers for ARMv8
 config EXYNOS_ASV_ARM
 	bool "Exynos ASV ARMv7-specific driver extensions" if COMPILE_TEST
