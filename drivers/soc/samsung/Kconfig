@@ -7,6 +7,17 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_HSI2C11_SNAPSHOT
+	bool "Read-only Shiba HSI2C11 and USI-v2 state"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SHIBA_PERIC1_INHERITED_CLOCKS
+	help
+	  Capture two inherited controller/USI/SYSREG snapshots before taking
+	  HSI2C11 ownership on Pixel 8. Require the qualified inherited clock
+	  provider and reserve both MMIO regions before allowlisted reads.
+	  No FIFO data, clock enable, register writes or adapter registration.
+	  Leave disabled outside bring-up.
+
 config SHIBA_PERIC1_CLOCK_SNAPSHOT
 	bool "Read-only Shiba PERIC1 clock snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
