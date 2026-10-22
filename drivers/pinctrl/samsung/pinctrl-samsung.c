@@ -1481,6 +1481,10 @@ static const struct of_device_id samsung_pinctrl_dt_match[] = {
 	{ .compatible = "samsung,s5pv210-pinctrl",
 		.data = &s5pv210_of_data },
 #endif
+#ifdef CONFIG_PINCTRL_ZUMA
+	{ .compatible = "google,zuma-pinctrl",
+		.data = &zuma_of_data },
+#endif
 #ifdef CONFIG_PINCTRL_EXYNOS_ARM64
 	{ .compatible = "axis,artpec8-pinctrl",
 		.data = &artpec8_of_data },

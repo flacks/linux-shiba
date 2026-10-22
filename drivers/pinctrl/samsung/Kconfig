@@ -23,6 +23,15 @@ config PINCTRL_EXYNOS_ARM64
 	bool "ARMv8-specific pinctrl driver for Samsung Exynos SoCs" if COMPILE_TEST
 	depends on PINCTRL_EXYNOS
 
+config PINCTRL_ZUMA
+	bool "Google Zuma runtime pinctrl bring-up support"
+	depends on PINCTRL_EXYNOS_ARM64 && !PM_SLEEP
+	help
+	  Enable pinmux, GPIO and runtime external interrupts on Google Zuma.
+	  This bring-up driver preserves firmware interrupt filtering and does
+	  not implement wake masks, retention or suspend/resume. System sleep
+	  must stay disabled until these have been ported and validated.
+
 config PINCTRL_S3C64XX
 	bool "Samsung S3C64XX SoC pinctrl driver"
 	depends on ARCH_S3C64XX || (COMPILE_TEST && OF)

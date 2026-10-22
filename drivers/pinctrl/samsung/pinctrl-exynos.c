@@ -673,6 +673,30 @@ static const struct exynos_irq_chip gs101_wkup_irq_chip __initconst = {
 	.set_eint_wakeup_mask = gs101_pinctrl_set_eint_wakeup_mask,
 };
 
+#ifdef CONFIG_PINCTRL_ZUMA
+/* Runtime IRQs only: no wake-mask callback or PMU register writes. */
+static const struct exynos_irq_chip zuma_irq_chip __initconst = {
+	.chip = {
+		.name = "zuma_irq_chip",
+		.irq_unmask = exynos_irq_unmask,
+		.irq_mask = exynos_irq_mask,
+		.irq_ack = exynos_irq_ack,
+		.irq_set_type = exynos_irq_set_type,
+		.irq_request_resources = exynos_irq_request_resources,
+		.irq_release_resources = exynos_irq_release_resources,
+	},
+	.eint_con = EXYNOS7_WKUP_ECON_OFFSET,
+	.eint_mask = EXYNOS7_WKUP_EMASK_OFFSET,
+	.eint_pend = EXYNOS7_WKUP_EPEND_OFFSET,
+};
+
+/* Zuma firmware uses the Exynos7 child compatible. */
+static const struct of_device_id zuma_irq_ids[] __initconst = {
+	{ .compatible = "samsung,exynos7-wakeup-eint", .data = &zuma_irq_chip },
+	{ }
+};
+#endif
+
 /* list of external wakeup controllers supported */
 static const struct of_device_id exynos_wkup_irq_ids[] = {
 	{ .compatible = "google,gs101-wakeup-eint",
@@ -760,11 +784,9 @@ out:
 }
 
 static int eint_num;
-/*
- * exynos_eint_wkup_init() - setup handling of external wakeup interrupts.
- * @d: driver data of samsung pinctrl driver.
- */
-__init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
+/* Set up external interrupts using the SoC-specific IRQ chip table. */
+static int __init exynos_eint_wkup_init_match(struct samsung_pinctrl_drv_data *d,
+					   const struct of_device_id *matches)
 {
 	struct device *dev = d->dev;
 	struct device_node *wkup_np __free(device_node) = NULL;
@@ -780,7 +802,7 @@ __init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
 	for_each_child_of_node(dev->of_node, np) {
 		const struct of_device_id *match;
 
-		match = of_match_node(exynos_wkup_irq_ids, np);
+		match = of_match_node(matches, np);
 		if (match) {
 			irq_chip = match->data;
 			wkup_np = np;
@@ -867,6 +889,18 @@ __init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
 
 	return 0;
 }
+
+int __init exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
+{
+	return exynos_eint_wkup_init_match(d, exynos_wkup_irq_ids);
+}
+
+#ifdef CONFIG_PINCTRL_ZUMA
+int __init zuma_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
+{
+	return exynos_eint_wkup_init_match(d, zuma_irq_ids);
+}
+#endif
 
 static void exynos_set_wakeup(struct samsung_pin_bank *bank)
 {
