@@ -112,3 +112,15 @@ config TESLA_FSD_COMMON_CLK
 	help
 	  Support for the clock controller present on the Tesla FSD SoC.
 	  Choose Y here only if you build for this SoC.
+
+config SHIBA_PERIC1_INHERITED_CLOCKS
+	bool "Shiba inherited PERIC1 clocks for bootstrap"
+	depends on ARM64 && ARCH_EXYNOS && OF && COMMON_CLK
+	depends on DEBUG_KERNEL && !PM_SLEEP
+	depends on !SHIBA_PERIC1_CLOCK_SNAPSHOT
+	help
+	  Describe the firmware-owned USI11 clocks on Pixel 8 without changing
+	  parent, rate or gating. Unsupported inherited states are refused.
+	  This bootstrap provider deliberately leaves the stock I2C consumer
+	  blocked pending USI-v2 and controller-variant support.
+	  Say N unless performing Shiba bring-up with a recovery channel.

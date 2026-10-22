@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Shiba bootstrap: describe firmware-owned USI11 clocks without changing them.
+ *
+ * Google soc/gs 057ab18a9cc0e318538b419eafc565a7fbe1d320 supplies the register
+ * layout and FRD_4312_RPLL integer formula. Probe08 qualified these reads.
+ * This is not a complete Zuma CMU driver: no parent/rate/gate or PM writes.
+ * Unsupported inherited states are refused, rather than repaired here.
+ */
+
+#include <linux/clk.h>
+#include <linux/clk-provider.h>
+#include <linux/io.h>
+#include <linux/module.h>
+#include <linux/of_address.h>
+#include <linux/platform_device.h>
+#include <linux/slab.h>
+
+#include "clk-shiba-peric1-state.h"
+
+#define SHIBA_CMU_TOP	0x26040000
+#define SHIBA_CMU_PERIC1	0x10c00000
+#define SHIBA_CMU_SIZE	0x8000
+#define SHIBA_USI11_IPCLK	0x585
+#define SHIBA_USI11_PCLK	0x57c
+
+struct shiba_peric1;
+
+struct shiba_inherited_clk {
+	struct clk_hw hw;
+	struct shiba_peric1 *cmu;
+	unsigned int path;
+};
+
+struct shiba_peric1 {
+	void __iomem *top;
+	void __iomem *peric1;
+	unsigned long oscillator;
+	struct shiba_inherited_clk clocks[2];
+};
+
+static void shiba_read_state(struct shiba_peric1 *cmu,
+			     struct shiba_peric1_state *s)
+{
+	static const u32 pll_offsets[] = { 0x14c, 0x1cc, 0x20c, 0x24c };
+	static const u32 user_offsets[] = { 0x640, 0x610 };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(pll_offsets); i++) {
+		s->pll[i][0] = readl(cmu->top + pll_offsets[i]);
+		s->pll[i][1] = readl(cmu->top + pll_offsets[i] + 0x14);
+	}
+	for (i = 0; i < 2; i++) {
+		s->mux[i] = readl(cmu->top + 0x10f4 + i * 4);
+		s->div[i] = readl(cmu->top + 0x18ec + i * 4);
+		s->gate[i] = readl(cmu->top + 0x2118 + i * 4);
+		s->user[i][0] = readl(cmu->peric1 + user_offsets[i]);
+		s->user[i][1] = readl(cmu->peric1 + user_offsets[i] + 4);
+		s->usi_gate[i] = readl(cmu->peric1 + 0x2048 + i * 4);
+	}
+	s->usi_div = readl(cmu->peric1 + 0x1810);
+	s->usi_gate[2] = readl(cmu->peric1 + 0x2094);
+	s->qch = readl(cmu->peric1 + 0x3040);
+}
+
+static int shiba_inherited_rate(struct shiba_inherited_clk *clock,
+				unsigned long *rate)
+{
+	struct shiba_peric1_state before = {}, after = {};
+
+	/* A changed snapshot must not become a plausible cached clock rate. */
+	shiba_read_state(clock->cmu, &before);
+	shiba_read_state(clock->cmu, &after);
+	if (memcmp(&before, &after, sizeof(before)))
+		return -EAGAIN;
+	return shiba_peric1_rate(&after, clock->path,
+				clock->cmu->oscillator, rate);
+}
+
+static int shiba_clock_check(struct clk_hw *hw)
+{
+	struct shiba_inherited_clk *clock =
+		container_of(hw, struct shiba_inherited_clk, hw);
+	unsigned long rate;
+
+	return shiba_inherited_rate(clock, &rate);
+}
+
+static int shiba_clock_is_enabled(struct clk_hw *hw)
+{
+	return !shiba_clock_check(hw);
+}
+
+static unsigned long shiba_clock_recalc(struct clk_hw *hw,
+				      unsigned long parent_rate)
+{
+	struct shiba_inherited_clk *clock =
+		container_of(hw, struct shiba_inherited_clk, hw);
+	unsigned long rate;
+
+	if (shiba_inherited_rate(clock, &rate))
+		return 0;
+	return rate;
+}
+
+/* Enabling checks the inherited supply; disabling never gates shared clocks. */
+static const struct clk_ops shiba_clock_ops = {
+	.prepare = shiba_clock_check,
+	.enable = shiba_clock_check,
+	.is_enabled = shiba_clock_is_enabled,
+	.recalc_rate = shiba_clock_recalc,
+};
+
+static struct clk_hw *shiba_clock_get(struct of_phandle_args *args, void *data)
+{
+	struct shiba_peric1 *cmu = data;
+
+	if (args->args_count != 1)
+		return ERR_PTR(-EINVAL);
+	switch (args->args[0]) {
+	case SHIBA_USI11_IPCLK:
+		return &cmu->clocks[SHIBA_IPCLK].hw;
+	case SHIBA_USI11_PCLK:
+		return &cmu->clocks[SHIBA_PCLK].hw;
+	default:
+		return ERR_PTR(-ENOENT);
+	}
+}
+
+/* Do not let this clock-only step activate the incompatible stock I2C model. */
+static int shiba_consumer_gate(struct device_node *consumer,
+			       struct device_node *provider)
+{
+	static const char * const names[] = { "ipclk_hsi2c", "gate_hsi2c_clk" };
+	static const u32 ids[] = { SHIBA_USI11_IPCLK, SHIBA_USI11_PCLK };
+	struct of_phandle_args args;
+	struct resource res;
+	unsigned int i;
+	int index, ret;
+
+	if (!of_device_is_available(consumer) ||
+	    !of_device_is_compatible(consumer, "samsung,exynos5-hsi2c") ||
+	    !of_property_read_bool(consumer, "samsung,usi-i2c-v2") ||
+	    of_property_match_string(consumer, "clock-names", "hsi2c") >= 0 ||
+	    of_property_match_string(consumer, "clock-names", "hsi2c_pclk") >= 0)
+		return -EINVAL;
+	ret = of_address_to_resource(consumer, 0, &res);
+	if (ret)
+		return ret;
+	if (resource_type(&res) != IORESOURCE_MEM || res.start != 0x10cb0000 ||
+	    resource_size(&res) != 0x1000)
+		return -EINVAL;
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		index = of_property_match_string(consumer, "clock-names", names[i]);
+		if (index < 0)
+			return index;
+		ret = of_parse_phandle_with_args(consumer, "clocks", "#clock-cells",
+						 index, &args);
+		if (ret)
+			return ret;
+		ret = args.np == provider && args.args_count == 1 &&
+		      args.args[0] == ids[i] ? 0 : -EINVAL;
+		of_node_put(args.np);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static int shiba_peric1_probe(struct platform_device *pdev)
+{
+	static const char * const names[] = { "shiba-usi11-ipclk", "shiba-usi11-pclk" };
+	static const char * const consumer_names[] = { "ipclk_hsi2c", "gate_hsi2c_clk" };
+	struct device *dev = &pdev->dev;
+	struct device_node *np = dev->of_node;
+	struct device_node *osc, *consumer;
+	struct resource peric1 = DEFINE_RES_MEM(SHIBA_CMU_PERIC1, SHIBA_CMU_SIZE);
+	struct resource *res;
+	struct shiba_peric1 *cmu;
+	unsigned long rates[2];
+	u32 oscillator;
+	unsigned int i;
+	int ret;
+
+	if (!of_machine_is_compatible("google,ZUMA SHIBA"))
+		return -ENODEV;
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res || res->start != SHIBA_CMU_TOP || resource_size(res) != SHIBA_CMU_SIZE)
+		return -EINVAL;
+	osc = of_find_node_by_path("/ext_24_5m");
+	if (!osc)
+		return -ENODEV;
+	ret = of_property_read_u32(osc, "clock-frequency", &oscillator);
+	if (!of_device_is_available(osc) || !of_device_is_compatible(osc, "fixed-clock"))
+		ret = -EINVAL;
+	of_node_put(osc);
+	if (ret || oscillator != SHIBA_OSC_RATE)
+		return -EINVAL;
+	consumer = of_find_node_by_path("/hsi2c@10CB0000");
+	if (!consumer)
+		return -ENODEV;
+	ret = shiba_consumer_gate(consumer, np);
+	if (ret)
+		goto put_consumer;
+	cmu = devm_kzalloc(dev, sizeof(*cmu), GFP_KERNEL);
+	if (!cmu) {
+		ret = -ENOMEM;
+		goto put_consumer;
+	}
+	cmu->oscillator = oscillator;
+	cmu->top = devm_ioremap_resource(dev, res);
+	if (IS_ERR(cmu->top)) {
+		ret = PTR_ERR(cmu->top);
+		goto put_consumer;
+	}
+	cmu->peric1 = devm_ioremap_resource(dev, &peric1);
+	if (IS_ERR(cmu->peric1)) {
+		ret = PTR_ERR(cmu->peric1);
+		goto put_consumer;
+	}
+	for (i = 0; i < ARRAY_SIZE(cmu->clocks); i++) {
+		struct clk_init_data init = {
+			.name = names[i],
+			.ops = &shiba_clock_ops,
+			.flags = CLK_GET_RATE_NOCACHE | CLK_IGNORE_UNUSED,
+		};
+
+		cmu->clocks[i].cmu = cmu;
+		cmu->clocks[i].path = i;
+		cmu->clocks[i].hw.init = &init;
+		ret = shiba_inherited_rate(&cmu->clocks[i], &rates[i]);
+		if (ret)
+			goto put_consumer;
+		ret = devm_clk_hw_register(dev, &cmu->clocks[i].hw);
+		if (ret)
+			goto put_consumer;
+	}
+	ret = devm_of_clk_add_hw_provider(dev, shiba_clock_get, cmu);
+	if (ret)
+		goto put_consumer;
+	/* Exercise the stock phandle/name lookup and CCF prepare/enable path. */
+	for (i = 0; i < ARRAY_SIZE(consumer_names); i++) {
+		struct clk *clock = of_clk_get_by_name(consumer, consumer_names[i]);
+
+		if (IS_ERR(clock)) {
+			ret = PTR_ERR(clock);
+			goto put_consumer;
+		}
+		ret = clk_prepare_enable(clock);
+		if (!ret) {
+			if (clk_get_rate(clock) != rates[i])
+				ret = -EAGAIN;
+			clk_disable_unprepare(clock);
+		}
+		clk_put(clock);
+		if (ret)
+			goto put_consumer;
+	}
+	dev_info(dev, "inherited USI11 clocks: ipclk=%lu pclk=%lu; lookup/enable passed; no clock writes\n",
+		 rates[SHIBA_IPCLK], rates[SHIBA_PCLK]);
+put_consumer:
+	of_node_put(consumer);
+	return ret;
+}
+
+static const struct of_device_id shiba_peric1_match[] = {
+	{ .compatible = "samsung,zuma-clock" },
+	{}
+};
+
+static struct platform_driver shiba_peric1_driver = {
+	.probe = shiba_peric1_probe,
+	.driver = {
+		.name = "shiba-peric1-inherited",
+		.of_match_table = shiba_peric1_match,
+	},
+};
+builtin_platform_driver(shiba_peric1_driver);
