@@ -50,7 +50,13 @@ static irqreturn_t shiba_hsi2c_id_irq(int irq, void *data)
 	}
 	id->phase_irqs[id->read]++;
 	id->phase_status[id->read] |= status;
-	allowed = HSI2C_INT_TRANS_DONE | SHIBA_ID_ERRORS;
+	if (!time_before(jiffies, id->deadline)) {
+		id->result = -ETIMEDOUT;
+		goto finish;
+	}
+	/* Raw FIFO-empty status can accompany an enabled completion source. */
+	allowed = HSI2C_INT_TRANS_DONE | SHIBA_ID_ERRORS |
+		  HSI2C_INT_TX_ALMOSTEMPTY;
 	if (id->read)
 		allowed |= HSI2C_INT_RX_ALMOSTFULL | HSI2C_INT_TRAILING;
 	/* Errors must win over simultaneous DONE or available RX data. */
@@ -65,7 +71,7 @@ static irqreturn_t shiba_hsi2c_id_irq(int irq, void *data)
 			id->result = -ENXIO;
 		goto finish;
 	}
-	if (!status || (status & ~allowed)) {
+	if (!(status & ~HSI2C_INT_TX_ALMOSTEMPTY) || (status & ~allowed)) {
 		id->result = -EIO;
 		goto finish;
 	}
@@ -123,7 +129,7 @@ static void shiba_hsi2c_id_stop(struct shiba_hsi2c_id *id)
 static int shiba_hsi2c_id_phase(struct shiba_hsi2c_id *id, bool read)
 {
 	struct exynos5_i2c *i2c = id->i2c;
-	unsigned long flags, left;
+	unsigned long flags, left, now;
 	u32 address, automatic, interrupts;
 	int ret;
 
@@ -170,10 +176,16 @@ static int shiba_hsi2c_id_phase(struct shiba_hsi2c_id *id, bool read)
 		shiba_hsi2c_id_stop(id);
 		return -EIO;
 	}
+	if (!time_before(jiffies, id->deadline)) {
+		spin_unlock_irqrestore(&i2c->lock, flags);
+		shiba_hsi2c_id_stop(id);
+		return -ETIMEDOUT;
+	}
 	writel(automatic | HSI2C_MASTER_RUN, i2c->regs + HSI2C_AUTO_CONF);
 	readl(i2c->regs + HSI2C_AUTO_CONF);
 	spin_unlock_irqrestore(&i2c->lock, flags);
-	left = time_before(jiffies, id->deadline) ? id->deadline - jiffies : 0;
+	now = jiffies;
+	left = time_before(now, id->deadline) ? id->deadline - now : 0;
 	left = left ? wait_for_completion_timeout(&id->complete, left) : 0;
 	shiba_hsi2c_id_stop(id);
 	ret = left ? id->result : -ETIMEDOUT;
