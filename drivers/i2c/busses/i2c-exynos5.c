@@ -174,7 +174,10 @@ enum i2c_type_exynos {
 	I2C_TYPE_ZUMA,
 };
 
+struct zuma_hsi2c_xfer;
+
 struct exynos5_i2c {
+	struct zuma_hsi2c_xfer *zuma_xfer;
 	struct i2c_adapter	adap;
 
 	struct i2c_msg		*msg;
@@ -949,24 +952,6 @@ static const struct i2c_algorithm exynos5_i2c_algorithm = {
 	.functionality = exynos5_i2c_func,
 };
 
-/* Adapter-only bring-up: neither callback may touch clocks, MMIO or IRQs. */
-static int zuma_hsi2c_reject_xfer(struct i2c_adapter *adap,
-				  struct i2c_msg *msgs, int num)
-{
-	return -EOPNOTSUPP;
-}
-
-static u32 zuma_hsi2c_functionality(struct i2c_adapter *adap)
-{
-	return 0;
-}
-
-static const struct i2c_algorithm zuma_hsi2c_adapter_only = {
-	.xfer = zuma_hsi2c_reject_xfer,
-	.xfer_atomic = zuma_hsi2c_reject_xfer,
-	.functionality = zuma_hsi2c_functionality,
-};
-
 static void zuma_hsi2c_mask(struct exynos5_i2c *i2c)
 {
 	writel(0, i2c->regs + HSI2C_INT_ENABLE);
@@ -989,6 +974,53 @@ static void zuma_hsi2c_quiesce(void *data)
 	synchronize_irq(i2c->irq);
 }
 
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ) || IS_ENABLED(CONFIG_SHIBA_HSI2C11_TRANSFERS)
+#include "i2c-exynos5-zuma-xfer.h"
+#endif
+
+/* Atomic calls and the default-off transfer gate never touch hardware. */
+static int zuma_hsi2c_reject_xfer(struct i2c_adapter *adap,
+				  struct i2c_msg *msgs, int num)
+{
+	return -EOPNOTSUPP;
+}
+
+static int zuma_hsi2c_xfer(struct i2c_adapter *adap,
+			   struct i2c_msg *msgs, int num)
+{
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_TRANSFERS)
+	struct exynos5_i2c *i2c = adap->algo_data;
+	int ret;
+
+	if (!i2c || !i2c->zuma_xfer)
+		return -ENODEV;
+	ret = zuma_hsi2c_transfer(i2c->zuma_xfer, msgs, num);
+	return ret ? ret : num;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
+static u32 zuma_hsi2c_functionality(struct i2c_adapter *adap)
+{
+	return IS_ENABLED(CONFIG_SHIBA_HSI2C11_TRANSFERS) ? I2C_FUNC_I2C : 0;
+}
+
+static const struct i2c_adapter_quirks zuma_hsi2c_quirks = {
+	.flags = I2C_AQ_COMB_WRITE_THEN_READ | I2C_AQ_NO_ZERO_LEN,
+	.max_num_msgs = 2,
+	.max_write_len = 32,
+	.max_read_len = 64,
+	.max_comb_1st_msg_len = 32,
+	.max_comb_2nd_msg_len = 64,
+};
+
+static const struct i2c_algorithm zuma_hsi2c_adapter_only = {
+	.xfer = zuma_hsi2c_xfer,
+	.xfer_atomic = zuma_hsi2c_reject_xfer,
+	.functionality = zuma_hsi2c_functionality,
+};
+
 #include "i2c-exynos5-shiba-id.h"
 
 static int zuma_hsi2c_probe(struct platform_device *pdev)
@@ -1005,7 +1037,7 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	unsigned int i;
 	int ret;
 #if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
-	struct shiba_hsi2c_id *id;
+	struct shiba_hsi2c_id id;
 #endif
 
 	if (!shiba_hsi2c11_adapter_ready() ||
@@ -1071,13 +1103,14 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 	i2c->irq = ret;
-#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
-	id = devm_kzalloc(dev, sizeof(*id), GFP_KERNEL);
-	if (!id)
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ) || IS_ENABLED(CONFIG_SHIBA_HSI2C11_TRANSFERS)
+	i2c->zuma_xfer = devm_kzalloc(dev, sizeof(*i2c->zuma_xfer), GFP_KERNEL);
+	if (!i2c->zuma_xfer)
 		return -ENOMEM;
-	id->xfer.i2c = i2c;
-	init_completion(&id->xfer.complete);
-	ret = devm_request_irq(dev, i2c->irq, shiba_hsi2c_id_irq, 0, dev_name(dev), id);
+	i2c->zuma_xfer->i2c = i2c;
+	init_completion(&i2c->zuma_xfer->complete);
+	ret = devm_request_irq(dev, i2c->irq, zuma_hsi2c_xfer_irq, 0,
+			       dev_name(dev), i2c->zuma_xfer);
 #else
 	ret = devm_request_irq(dev, i2c->irq, exynos5_i2c_irq, 0, dev_name(dev), i2c);
 #endif
@@ -1088,8 +1121,9 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
-	ret = shiba_hsi2c_read_identity(id);
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ) && !IS_ENABLED(CONFIG_SHIBA_HSI2C11_REGMAP_READ)
+	id.xfer = i2c->zuma_xfer;
+	ret = shiba_hsi2c_read_identity(&id);
 	if (ret)
 		return dev_err_probe(dev, ret, "one-shot TCPC identity read failed\n");
 #endif
@@ -1100,14 +1134,27 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	i2c->adap.dev.parent = dev;
 	i2c->adap.algo_data = i2c;
 	i2c->adap.class = 0;
+	i2c->adap.retries = 0;
+	i2c->adap.quirks = &zuma_hsi2c_quirks;
 	ret = i2c_add_adapter(&i2c->adap);
 	if (ret)
 		return ret;
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_REGMAP_READ)
+	id.xfer = i2c->zuma_xfer;
+	ret = shiba_hsi2c_read_identity(&id);
+	if (ret) {
+		i2c_del_adapter(&i2c->adap);
+		return dev_err_probe(dev, ret, "one-shot TCPC regmap read failed\n");
+	}
+#endif
 	platform_set_drvdata(pdev, i2c);
 	for (i = 0; i < ARRAY_SIZE(offsets); i++)
 		dev_info(dev, "adapter-only offset=%04x value=%08x\n",
 			 offsets[i], readl(i2c->regs + offsets[i]));
-	dev_info(dev, "adapter-only ready; IRQ masked; clients=0; transfers rejected\n");
+	if (IS_ENABLED(CONFIG_SHIBA_HSI2C11_TRANSFERS))
+		dev_info(dev, "bounded adapter ready; IRQ masked; clients=0; transfers enabled\n");
+	else
+		dev_info(dev, "adapter-only ready; IRQ masked; clients=0; transfers rejected\n");
 	return 0;
 }
 

@@ -17,10 +17,20 @@ config SHIBA_HSI2C11_ADAPTER
 	help
 	  Adapt the stock bootloader-fixed DT in RAM, disable all six HSI2C11
 	  clients, and initialize USI11 and the Zuma I2C controller. Register
-	  one adapter with interrupts masked and both transfer paths rejected.
-	  Peripheral transactions require the separate one-shot identity option.
+	  one adapter with interrupts masked. Both transfer paths reject requests
+	  unless the separate bounded-transfer option enables normal transfers.
+	  Peripheral diagnostics require the separate one-shot identity option.
 	  No recovery pulses or userspace I2C access.
 	  This bounded bring-up experiment is not normal driver support.
+
+config SHIBA_HSI2C11_TRANSFERS
+	bool "Bounded Shiba HSI2C11 I2C transfers"
+	depends on SHIBA_HSI2C11_ADAPTER && SMP
+	help
+	  Route normal I2C transfers through the persistent bounded IRQ engine.
+	  Support up to 32-byte writes, 64-byte reads or same-address write/read.
+	  No atomic transfers, userspace access or peripheral clients are enabled.
+	  Leave disabled outside this debug-only bring-up experiment.
 
 config SHIBA_HSI2C11_ID_READ
 	bool "One-shot Shiba TCPC identity read"
@@ -30,8 +40,9 @@ config SHIBA_HSI2C11_ID_READ
 	  write only the product-ID register pointer 0x02, then read one byte,
 	  unless the revision-read option below selects its two-byte profile.
 	  Use bounded IRQ completion with no retry or manual recovery clocks.
-	  Reset and verify the controller before registering the empty adapter;
-	  both exported transfer callbacks continue to reject all requests.
+	  Reset and verify the controller after the transaction. The direct read
+	  precedes adapter registration; the separate regmap option instead reads
+	  through the registered adapter. Atomic transfers always reject requests.
 	  Leave disabled outside this debug-only bring-up experiment.
 
 config SHIBA_HSI2C11_REV_READ
@@ -41,7 +52,18 @@ config SHIBA_HSI2C11_REV_READ
 	  Select one fixed combined transaction to address 0x25: write only
 	  register pointer 0x04, then read its two-byte little-endian revision.
 	  This replaces the product-ID transaction rather than adding another.
-	  No peripheral policy writes, clients or exported transfers are enabled.
+	  No peripheral policy writes or TCPC drivers are enabled by this option.
+	  Leave disabled outside this debug-only bring-up experiment.
+
+config SHIBA_HSI2C11_REGMAP_READ
+	bool "Read Shiba TCPC revision through regmap and I2C core"
+	depends on SHIBA_HSI2C11_TRANSFERS && SHIBA_HSI2C11_REV_READ
+	select REGMAP_I2C
+	help
+	  Replace the direct revision diagnostic with one fixed read through
+	  regmap, I2C core and the bounded adapter callback. Create a dummy client
+	  after adapter registration and remove it synchronously after the read.
+	  No TCPC driver binds and no peripheral policy registers are written.
 	  Leave disabled outside this debug-only bring-up experiment.
 
 config SHIBA_HSI2C11_SNAPSHOT
