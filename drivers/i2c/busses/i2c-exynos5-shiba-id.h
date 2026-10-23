@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Debug-only, fixed one-byte TCPC identity transaction on qualified USI11. */
+/* Debug-only, fixed TCPC identity transaction on qualified USI11. */
 #ifndef I2C_EXYNOS5_SHIBA_ID_H
 #define I2C_EXYNOS5_SHIBA_ID_H
 
@@ -20,11 +20,13 @@ struct shiba_hsi2c_id {
 	u32 phase_status[2];
 	u32 idle_irqs;
 	int result;
-	u8 value;
+	u16 value;
+	u8 reg;
+	u8 length;
+	u8 received;
 	bool active;
 	bool read;
 	bool transfer_done;
-	bool data_received;
 	bool tx_submitted;
 };
 
@@ -79,17 +81,26 @@ static irqreturn_t shiba_hsi2c_id_irq(int irq, void *data)
 		id->transfer_done = true;
 	fifo = readl(i2c->regs + HSI2C_FIFO_STATUS);
 	if (id->read) {
-		count = HSI2C_RX_FIFO_LVL(fifo);
-		if (count > 1 || (count && id->data_received) ||
-		    (!!count == !!(fifo & HSI2C_RX_FIFO_EMPTY))) {
-			id->result = -EIO;
-			goto finish;
+		for (;;) {
+			count = HSI2C_RX_FIFO_LVL(fifo);
+			if (count + id->received > id->length ||
+			    (!!count == !!(fifo & HSI2C_RX_FIFO_EMPTY))) {
+				id->result = -EIO;
+				goto finish;
+			}
+			if (!count)
+				break;
+			/* Each pop advances received, bounded by one or two bytes. */
+			if (!time_before(jiffies, id->deadline)) {
+				id->result = -ETIMEDOUT;
+				goto finish;
+			}
+			id->value |= (readl(i2c->regs + HSI2C_RX_DATA) & 0xff)
+				     << (id->received * 8);
+			id->received++;
+			fifo = readl(i2c->regs + HSI2C_FIFO_STATUS);
 		}
-		if (count) {
-			id->value = readl(i2c->regs + HSI2C_RX_DATA);
-			id->data_received = true;
-		}
-		if (!id->transfer_done || !id->data_received)
+		if (!id->transfer_done || id->received != id->length)
 			goto unlock;
 	} else {
 		if (!id->transfer_done)
@@ -142,7 +153,8 @@ static int shiba_hsi2c_id_phase(struct shiba_hsi2c_id *id, bool read)
 	}
 	id->read = read;
 	id->transfer_done = false;
-	id->data_received = false;
+	id->received = 0;
+	id->value = 0;
 	id->result = -EINPROGRESS;
 	id->active = true;
 	address = readl(i2c->regs + HSI2C_ADDR);
@@ -155,8 +167,8 @@ static int shiba_hsi2c_id_phase(struct shiba_hsi2c_id *id, bool read)
 	writel(HSI2C_MASTER | (read ? HSI2C_RXCHON : HSI2C_TXCHON),
 	       i2c->regs + HSI2C_CTL);
 	if (!read) {
-		/* Only the product-ID register pointer, never a peripheral value. */
-		writel(0x02, i2c->regs + HSI2C_TX_DATA);
+		/* Only the identity register pointer, never a peripheral value. */
+		writel(id->reg, i2c->regs + HSI2C_TX_DATA);
 		id->tx_submitted = true;
 	}
 	exynos5_i2c_clr_pend_irq(i2c);
@@ -166,7 +178,7 @@ static int shiba_hsi2c_id_phase(struct shiba_hsi2c_id *id, bool read)
 	automatic = readl(i2c->regs + HSI2C_AUTO_CONF);
 	automatic &= ~(GENMASK(15, 0) | HSI2C_READ_WRITE |
 		       HSI2C_STOP_AFTER_TRANS | HSI2C_MASTER_RUN);
-	automatic |= 1;
+	automatic |= read ? id->length : 1;
 	if (read)
 		automatic |= HSI2C_READ_WRITE | HSI2C_STOP_AFTER_TRANS;
 	writel(automatic, i2c->regs + HSI2C_AUTO_CONF);
@@ -189,9 +201,10 @@ static int shiba_hsi2c_id_phase(struct shiba_hsi2c_id *id, bool read)
 	left = left ? wait_for_completion_timeout(&id->complete, left) : 0;
 	shiba_hsi2c_id_stop(id);
 	ret = left ? id->result : -ETIMEDOUT;
-	dev_info(i2c->dev, "id-read phase=%s result=%d irqs=%u status=%08x done=%u data=%u\n",
-		 read ? "rx" : "tx", ret, id->phase_irqs[read],
-		 id->phase_status[read], id->transfer_done, id->data_received);
+	dev_info(i2c->dev, "%s phase=%s result=%d irqs=%u status=%08x done=%u data=%u\n",
+		 id->length == 2 ? "rev-read" : "id-read", read ? "rx" : "tx",
+		 ret, id->phase_irqs[read], id->phase_status[read],
+		 id->transfer_done, id->received);
 	return ret;
 }
 
@@ -219,7 +232,7 @@ static bool shiba_hsi2c_id_mode_valid(struct exynos5_i2c *i2c)
 	       !(readl(i2c->regs + HSI2C_TIMEOUT) & HSI2C_TIMEOUT_EN);
 }
 
-static int shiba_hsi2c_read_pid(struct shiba_hsi2c_id *id)
+static int shiba_hsi2c_read_identity(struct shiba_hsi2c_id *id)
 {
 	struct exynos5_i2c *i2c = id->i2c;
 	struct cpumask affinity;
@@ -229,6 +242,8 @@ static int shiba_hsi2c_read_pid(struct shiba_hsi2c_id *id)
 
 	if (atomic_cmpxchg(&shiba_hsi2c_id_attempted, 0, 1))
 		return -EALREADY;
+	id->reg = IS_ENABLED(CONFIG_SHIBA_HSI2C11_REV_READ) ? 0x04 : 0x02;
+	id->length = IS_ENABLED(CONFIG_SHIBA_HSI2C11_REV_READ) ? 2 : 1;
 	ret = -EIO;
 	spin_lock_irqsave(&i2c->lock, flags);
 	fifo = readl(i2c->regs + HSI2C_FIFO_STATUS);
@@ -262,7 +277,7 @@ static int shiba_hsi2c_read_pid(struct shiba_hsi2c_id *id)
 		ret = shiba_hsi2c_id_phase(id, true);
 	if (!ret)
 		ret = shiba_hsi2c_id_wait_state(id, true);
-	if (!ret && id->value != 0x59 && id->value != 0x79)
+	if (!ret && id->length == 1 && id->value != 0x59 && id->value != 0x79)
 		ret = -ENODEV;
 restore:
 	shiba_hsi2c_id_stop(id);
@@ -283,10 +298,16 @@ restore:
 		ret = -EIO;
 	if (!ret)
 		ret = reset;
-	dev_info(i2c->dev,
-		 "id-read addr=25 reg=02 value=%02x valid=%u result=%d reset=%d write_irqs=%u read_irqs=%u idle_irqs=%u\n",
-		 id->value, id->data_received, ret, reset,
-		 id->phase_irqs[0], id->phase_irqs[1], id->idle_irqs);
+	if (id->length == 2)
+		dev_info(i2c->dev,
+			 "rev-read addr=25 reg=04 value=%04x bytes=%u valid=%u result=%d reset=%d write_irqs=%u read_irqs=%u idle_irqs=%u\n",
+			 id->value, id->received, id->received == id->length,
+			 ret, reset, id->phase_irqs[0], id->phase_irqs[1], id->idle_irqs);
+	else
+		dev_info(i2c->dev,
+			 "id-read addr=25 reg=02 value=%02x valid=%u result=%d reset=%d write_irqs=%u read_irqs=%u idle_irqs=%u\n",
+			 id->value, id->received == id->length, ret, reset,
+			 id->phase_irqs[0], id->phase_irqs[1], id->idle_irqs);
 	return ret;
 }
 #endif

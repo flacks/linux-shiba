@@ -1089,7 +1089,7 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 		return ret;
 
 #if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
-	ret = shiba_hsi2c_read_pid(id);
+	ret = shiba_hsi2c_read_identity(id);
 	if (ret)
 		return dev_err_probe(dev, ret, "one-shot TCPC identity read failed\n");
 #endif
