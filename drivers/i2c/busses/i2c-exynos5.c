@@ -250,8 +250,8 @@ static const struct exynos_hsi2c_variant exynos8895_hsi2c_data = {
 };
 
 static const struct exynos_hsi2c_variant zuma_hsi2c_data = {
-	/* Downstream capacity; FIFO transfers remain unqualified. */
-	.fifo_depth	= 64,
+	/* Conservative downstream bound; larger FIFO capacity is unqualified. */
+	.fifo_depth	= 16,
 	.hw		= I2C_TYPE_ZUMA,
 };
 
@@ -1075,8 +1075,8 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	id = devm_kzalloc(dev, sizeof(*id), GFP_KERNEL);
 	if (!id)
 		return -ENOMEM;
-	id->i2c = i2c;
-	init_completion(&id->complete);
+	id->xfer.i2c = i2c;
+	init_completion(&id->xfer.complete);
 	ret = devm_request_irq(dev, i2c->irq, shiba_hsi2c_id_irq, 0, dev_name(dev), id);
 #else
 	ret = devm_request_irq(dev, i2c->irq, exynos5_i2c_irq, 0, dev_name(dev), i2c);
