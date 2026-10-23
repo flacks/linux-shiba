@@ -8,6 +8,7 @@
  * Unsupported inherited states are refused, rather than repaired here.
  */
 
+#include <linux/soc/samsung/shiba.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/io.h>
@@ -127,30 +128,79 @@ static struct clk_hw *shiba_clock_get(struct of_phandle_args *args, void *data)
 	}
 }
 
-/* Do not let this clock-only step activate the incompatible stock I2C model. */
+static const char * const shiba_stock_clock_names[] = {
+	"ipclk_hsi2c", "gate_hsi2c_clk",
+};
+
+static const char * const shiba_adapter_clock_names[] = {
+	"hsi2c", "hsi2c_pclk",
+};
+
+static int shiba_adapter_topology_gate(struct device_node *consumer)
+{
+	struct device_node *old, *child;
+	struct resource res;
+	unsigned int count = 0;
+	int ret = -EINVAL;
+
+	if (!of_device_is_compatible(consumer, "google,zuma-hsi2c") ||
+	    of_get_child_count(consumer) ||
+	    !of_device_is_available(consumer->parent) ||
+	    !of_device_is_compatible(consumer->parent, "google,zuma-usi") ||
+	    of_address_to_resource(consumer->parent, 0, &res) ||
+	    res.start != 0x10cb00c0 || resource_size(&res) != 0x20)
+		return -EINVAL;
+	old = of_find_node_by_path("/hsi2c@10CB0000");
+	if (!old || of_device_is_available(old))
+		goto out;
+	for_each_child_of_node(old, child) {
+		count++;
+		if (of_device_is_available(child)) {
+			of_node_put(child);
+			goto out;
+		}
+	}
+	if (count == 6)
+		ret = 0;
+out:
+	of_node_put(old);
+	return ret;
+}
+
+/* Never supply aliases that could activate the stock Exynos5 hardware model. */
 static int shiba_consumer_gate(struct device_node *consumer,
 			       struct device_node *provider)
 {
-	static const char * const names[] = { "ipclk_hsi2c", "gate_hsi2c_clk" };
+	bool adapter = IS_ENABLED(CONFIG_SHIBA_HSI2C11_ADAPTER);
+	const char * const *names = adapter ? shiba_adapter_clock_names :
+		shiba_stock_clock_names;
 	static const u32 ids[] = { SHIBA_USI11_IPCLK, SHIBA_USI11_PCLK };
 	struct of_phandle_args args;
 	struct resource res;
 	unsigned int i;
 	int index, ret;
 
-	if (!of_device_is_available(consumer) ||
-	    !of_device_is_compatible(consumer, "samsung,exynos5-hsi2c") ||
-	    !of_property_read_bool(consumer, "samsung,usi-i2c-v2") ||
-	    of_property_match_string(consumer, "clock-names", "hsi2c") >= 0 ||
-	    of_property_match_string(consumer, "clock-names", "hsi2c_pclk") >= 0)
+	if (!of_device_is_available(consumer))
 		return -EINVAL;
+	if (adapter) {
+		if (!shiba_hsi2c11_adapter_ready())
+			return -ENODEV;
+		ret = shiba_adapter_topology_gate(consumer);
+		if (ret)
+			return ret;
+	} else if (!of_device_is_compatible(consumer, "samsung,exynos5-hsi2c") ||
+		   !of_property_read_bool(consumer, "samsung,usi-i2c-v2") ||
+		   of_property_match_string(consumer, "clock-names", "hsi2c") >= 0 ||
+		   of_property_match_string(consumer, "clock-names", "hsi2c_pclk") >= 0) {
+		return -EINVAL;
+	}
 	ret = of_address_to_resource(consumer, 0, &res);
 	if (ret)
 		return ret;
 	if (resource_type(&res) != IORESOURCE_MEM || res.start != 0x10cb0000 ||
-	    resource_size(&res) != 0x1000)
+	    resource_size(&res) != (adapter ? 0xc0 : 0x1000))
 		return -EINVAL;
-	for (i = 0; i < ARRAY_SIZE(names); i++) {
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
 		index = of_property_match_string(consumer, "clock-names", names[i]);
 		if (index < 0)
 			return index;
@@ -170,7 +220,8 @@ static int shiba_consumer_gate(struct device_node *consumer,
 static int shiba_peric1_probe(struct platform_device *pdev)
 {
 	static const char * const names[] = { "shiba-usi11-ipclk", "shiba-usi11-pclk" };
-	static const char * const consumer_names[] = { "ipclk_hsi2c", "gate_hsi2c_clk" };
+	const char * const *consumer_names = IS_ENABLED(CONFIG_SHIBA_HSI2C11_ADAPTER) ?
+		shiba_adapter_clock_names : shiba_stock_clock_names;
 	struct device *dev = &pdev->dev;
 	struct device_node *np = dev->of_node;
 	struct device_node *osc, *consumer;
@@ -196,7 +247,8 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 	of_node_put(osc);
 	if (ret || oscillator != SHIBA_OSC_RATE)
 		return -EINVAL;
-	consumer = of_find_node_by_path("/hsi2c@10CB0000");
+	consumer = of_find_node_by_path(IS_ENABLED(CONFIG_SHIBA_HSI2C11_ADAPTER) ?
+		"/usi@10cb00c0/i2c@10cb0000" : "/hsi2c@10CB0000");
 	if (!consumer)
 		return -ENODEV;
 	ret = shiba_consumer_gate(consumer, np);
@@ -238,8 +290,8 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 	ret = devm_of_clk_add_hw_provider(dev, shiba_clock_get, cmu);
 	if (ret)
 		goto put_consumer;
-	/* Exercise the stock phandle/name lookup and CCF prepare/enable path. */
-	for (i = 0; i < ARRAY_SIZE(consumer_names); i++) {
+	/* Exercise the selected phandle/name lookup and CCF prepare/enable path. */
+	for (i = 0; i < ARRAY_SIZE(cmu->clocks); i++) {
 		struct clk *clock = of_clk_get_by_name(consumer, consumer_names[i]);
 
 		if (IS_ERR(clock)) {

@@ -6,6 +6,7 @@
  * Samsung Exynos USI driver (Universal Serial Interface).
  */
 
+#include <linux/soc/samsung/shiba.h>
 #include <linux/array_size.h>
 #include <linux/clk.h>
 #include <linux/mfd/syscon.h>
@@ -58,6 +59,7 @@ struct exynos_usi_variant {
 	size_t max_mode;		/* last index in exynos_usi_modes[] */
 	size_t num_clks;		/* number of clocks to assert */
 	const char * const *clk_names;	/* clock names to assert */
+	bool preserve_option;		/* inherited HWACG policy */
 };
 
 struct exynos_usi {
@@ -117,7 +119,21 @@ static const struct exynos_usi_variant exynos8895_usi_data = {
 	.clk_names	= exynos850_usi_clk_names,
 };
 
+static const struct exynos_usi_variant zuma_usi_data = {
+	.ver		= USI_VER2,
+	.sw_conf_mask	= USI_V2_SW_CONF_MASK,
+	.min_mode	= USI_MODE_I2C,
+	.max_mode	= USI_MODE_I2C,
+	.num_clks	= ARRAY_SIZE(exynos850_usi_clk_names),
+	.clk_names	= exynos850_usi_clk_names,
+	.preserve_option = true,
+};
+
 static const struct of_device_id exynos_usi_dt_match[] = {
+	{
+		.compatible = "google,zuma-usi",
+		.data = &zuma_usi_data,
+	},
 	{
 		.compatible = "samsung,exynos850-usi",
 		.data = &exynos850_usi_data,
@@ -172,12 +188,15 @@ static int exynos_usi_set_sw_conf(struct exynos_usi *usi, size_t mode)
  */
 static int exynos_usi_enable(const struct exynos_usi *usi)
 {
-	u32 val;
+	u32 val, option = 0;
 	int ret;
 
 	ret = clk_bulk_prepare_enable(usi->data->num_clks, usi->clks);
 	if (ret)
 		return ret;
+
+	if (usi->data->preserve_option)
+		option = readl(usi->regs + USI_OPTION);
 
 	/* Enable USI block */
 	val = readl(usi->regs + USI_CON);
@@ -193,6 +212,18 @@ static int exynos_usi_enable(const struct exynos_usi *usi)
 		writel(val, usi->regs + USI_OPTION);
 	}
 
+	if (usi->data->preserve_option) {
+		val = readl(usi->regs + USI_CON);
+		if ((val & USI_CON_RESET) || readl(usi->regs + USI_OPTION) != option) {
+			/* Probe has no cleanup action yet; leave the child in reset. */
+			writel(val | USI_CON_RESET, usi->regs + USI_CON);
+			readl(usi->regs + USI_CON);
+			ret = -EIO;
+		} else {
+			dev_info(usi->dev, "adapter-only USI CON=%08x OPTION=%08x preserved\n",
+				 val, option);
+		}
+	}
 	clk_bulk_disable_unprepare(usi->data->num_clks, usi->clks);
 
 	return ret;
@@ -230,11 +261,13 @@ static void exynos_usi_unconfigure(void *data)
 	if (ret)
 		return;
 
-	/* Make sure that we've stopped providing the clock to USI IP */
-	val = readl(usi->regs + USI_OPTION);
-	val &= ~USI_OPTION_CLKREQ_ON;
-	val |= USI_OPTION_CLKSTOP_ON;
-	writel(val, usi->regs + USI_OPTION);
+	/* Zuma inherits HWACG policy; cleanup must preserve it too. */
+	if (!usi->data->preserve_option) {
+		val = readl(usi->regs + USI_OPTION);
+		val &= ~USI_OPTION_CLKREQ_ON;
+		val |= USI_OPTION_CLKSTOP_ON;
+		writel(val, usi->regs + USI_OPTION);
+	}
 
 	/* Set USI block state to reset */
 	val = readl(usi->regs + USI_CON);
@@ -262,6 +295,8 @@ static int exynos_usi_parse_dt(struct device_node *np, struct exynos_usi *usi)
 		return PTR_ERR(usi->sysreg);
 
 	usi->clkreq_on = of_property_read_bool(np, "samsung,clkreq-on");
+	if (usi->data->preserve_option && usi->clkreq_on)
+		return -EINVAL;
 
 	return 0;
 }
@@ -285,6 +320,11 @@ static int exynos_usi_get_clocks(struct exynos_usi *usi)
 	return devm_clk_bulk_get(dev, num, usi->clks);
 }
 
+static void exynos_usi_depopulate(void *data)
+{
+	of_platform_depopulate(data);
+}
+
 static int exynos_usi_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -302,6 +342,10 @@ static int exynos_usi_probe(struct platform_device *pdev)
 	usi->data = of_device_get_match_data(dev);
 	if (!usi->data)
 		return -EINVAL;
+	if (usi->data == &zuma_usi_data &&
+	    (!shiba_hsi2c11_adapter_ready() ||
+	     !of_machine_is_compatible("google,ZUMA SHIBA")))
+		return -ENODEV;
 
 	ret = exynos_usi_parse_dt(np, usi);
 	if (ret)
@@ -325,7 +369,10 @@ static int exynos_usi_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	/* Make it possible to embed protocol nodes into USI np */
+	/* Remove even partially populated children before reset or MMIO teardown. */
+	ret = devm_add_action_or_reset(dev, exynos_usi_depopulate, dev);
+	if (ret)
+		return ret;
 	return of_platform_populate(np, NULL, NULL, dev);
 }
 

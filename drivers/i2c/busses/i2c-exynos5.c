@@ -5,6 +5,7 @@
  * Copyright (C) 2013 Samsung Electronics Co., Ltd.
 */
 
+#include <linux/soc/samsung/shiba.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 
@@ -16,6 +17,7 @@
 #include <linux/err.h>
 #include <linux/platform_device.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/slab.h>
 #include <linux/io.h>
 #include <linux/of.h>
@@ -169,6 +171,7 @@ enum i2c_type_exynos {
 	I2C_TYPE_EXYNOS7,
 	I2C_TYPE_EXYNOSAUTOV9,
 	I2C_TYPE_EXYNOS8895,
+	I2C_TYPE_ZUMA,
 };
 
 struct exynos5_i2c {
@@ -246,7 +249,17 @@ static const struct exynos_hsi2c_variant exynos8895_hsi2c_data = {
 	.hw		= I2C_TYPE_EXYNOS8895,
 };
 
+static const struct exynos_hsi2c_variant zuma_hsi2c_data = {
+	/* Downstream capacity; FIFO transfers remain unqualified. */
+	.fifo_depth	= 64,
+	.hw		= I2C_TYPE_ZUMA,
+};
+
 static const struct of_device_id exynos5_i2c_match[] = {
+	{
+		.compatible = "google,zuma-hsi2c",
+		.data = &zuma_hsi2c_data
+	},
 	{
 		.compatible = "samsung,exynos5-hsi2c",
 		.data = &exynos5250_hsi2c_data
@@ -273,6 +286,37 @@ static void exynos5_i2c_clr_pend_irq(struct exynos5_i2c *i2c)
 {
 	writel(readl(i2c->regs + HSI2C_INT_STATUS),
 				i2c->regs + HSI2C_INT_STATUS);
+}
+
+/*
+ * Google soc/gs 057ab18a9cc0e318538b419eafc565a7fbe1d320 uses bitmap
+ * timing, floor(ipclk / (16 * rate)), and masked updates. AutoV9's
+ * divider-minus-one and full-register write are not equivalent.
+ * Limit this first adapter to the captured 400 kHz / 399.36 MHz setup.
+ */
+static int zuma_hsi2c_set_timing(struct exynos5_i2c *i2c)
+{
+	unsigned long rate = clk_get_rate(i2c->clk);
+	u32 div, high, hold, shift, val;
+
+	if (i2c->op_clock != I2C_MAX_FAST_MODE_FREQ || rate != 399360000)
+		return -EINVAL;
+	div = rate / (16 * i2c->op_clock);
+	shift = (9 * rate / 1000000) / ((div + 1) * 10);
+	if (div > 255 || !shift || shift > 8)
+		return -EINVAL;
+	high = (0xffU << shift) & 0xff;
+	hold = (0xffU << (shift - 1)) & 0xff;
+
+	val = readl(i2c->regs + HSI2C_TIMING_FS3);
+	writel((val & ~GENMASK(23, 16)) | (div << 16),
+	       i2c->regs + HSI2C_TIMING_FS3);
+	val = readl(i2c->regs + HSI2C_TIMING_FS2);
+	writel((val & ~GENMASK(7, 0)) | high, i2c->regs + HSI2C_TIMING_FS2);
+	val = readl(i2c->regs + HSI2C_TIMING_FS1);
+	writel((val & ~GENMASK(23, 16)) | (hold << 16),
+	       i2c->regs + HSI2C_TIMING_FS1);
+	return 0;
 }
 
 /*
@@ -438,7 +482,12 @@ static int exynos5_i2c_set_timing(struct exynos5_i2c *i2c, bool hs_timings)
 static int exynos5_hsi2c_clock_setup(struct exynos5_i2c *i2c)
 {
 	/* always set Fast Speed timings */
-	int ret = exynos5_i2c_set_timing(i2c, false);
+	int ret;
+
+	if (i2c->variant->hw == I2C_TYPE_ZUMA)
+		return zuma_hsi2c_set_timing(i2c);
+
+	ret = exynos5_i2c_set_timing(i2c, false);
 
 	if (ret < 0 || i2c->op_clock < I2C_MAX_FAST_MODE_PLUS_FREQ)
 		return ret;
@@ -459,8 +508,8 @@ static void exynos5_i2c_init(struct exynos5_i2c *i2c)
 	i2c_timeout &= ~HSI2C_TIMEOUT_EN;
 	writel(i2c_timeout, i2c->regs + HSI2C_TIMEOUT);
 
-	writel((HSI2C_FUNC_MODE_I2C | HSI2C_MASTER),
-					i2c->regs + HSI2C_CTL);
+	writel(i2c->variant->hw == I2C_TYPE_ZUMA ? HSI2C_MASTER :
+	       (HSI2C_FUNC_MODE_I2C | HSI2C_MASTER), i2c->regs + HSI2C_CTL);
 	writel(HSI2C_TRAILING_COUNT, i2c->regs + HSI2C_TRAILIG_CTL);
 
 	if (i2c->op_clock >= I2C_MAX_FAST_MODE_PLUS_FREQ) {
@@ -472,9 +521,10 @@ static void exynos5_i2c_init(struct exynos5_i2c *i2c)
 	writel(i2c_conf | HSI2C_AUTO_MODE, i2c->regs + HSI2C_CONF);
 }
 
-static void exynos5_i2c_reset(struct exynos5_i2c *i2c)
+static int exynos5_i2c_reset(struct exynos5_i2c *i2c)
 {
 	u32 i2c_ctl;
+	int ret;
 
 	/* Set and clear the bit for reset */
 	i2c_ctl = readl(i2c->regs + HSI2C_CTL);
@@ -485,10 +535,12 @@ static void exynos5_i2c_reset(struct exynos5_i2c *i2c)
 	i2c_ctl &= ~HSI2C_SW_RST;
 	writel(i2c_ctl, i2c->regs + HSI2C_CTL);
 
-	/* We don't expect calculations to fail during the run */
-	exynos5_hsi2c_clock_setup(i2c);
+	ret = exynos5_hsi2c_clock_setup(i2c);
+	if (ret)
+		return ret;
 	/* Initialize the configure registers */
 	exynos5_i2c_init(i2c);
+	return 0;
 }
 
 /*
@@ -512,8 +564,18 @@ static irqreturn_t exynos5_i2c_irq(int irqno, void *dev_id)
 	int_status = readl(i2c->regs + HSI2C_INT_STATUS);
 	writel(int_status, i2c->regs + HSI2C_INT_STATUS);
 
+	/* A spurious/inherited interrupt must never dereference an idle message. */
+	if (!i2c->msg) {
+		writel(0, i2c->regs + HSI2C_INT_ENABLE);
+		readl(i2c->regs + HSI2C_INT_ENABLE);
+		spin_unlock(&i2c->lock);
+		return IRQ_HANDLED;
+	}
+
 	/* handle interrupt related to the transfer status */
 	switch (i2c->variant->hw) {
+	case I2C_TYPE_ZUMA:
+		fallthrough;
 	case I2C_TYPE_EXYNOSAUTOV9:
 		fallthrough;
 	case I2C_TYPE_EXYNOS8895:
@@ -821,7 +883,10 @@ static int exynos5_i2c_xfer_msg(struct exynos5_i2c *i2c,
 		ret = exynos5_i2c_wait_bus_idle(i2c);
 
 	if (ret < 0) {
-		exynos5_i2c_reset(i2c);
+		int reset_ret = exynos5_i2c_reset(i2c);
+
+		if (reset_ret)
+			return reset_ret;
 		if (ret == -ETIMEDOUT)
 			dev_warn(i2c->dev, "%s timeout\n",
 				 (msgs->flags & I2C_M_RD) ? "rx" : "tx");
@@ -884,11 +949,157 @@ static const struct i2c_algorithm exynos5_i2c_algorithm = {
 	.functionality = exynos5_i2c_func,
 };
 
+/* Adapter-only bring-up: neither callback may touch clocks, MMIO or IRQs. */
+static int zuma_hsi2c_reject_xfer(struct i2c_adapter *adap,
+				  struct i2c_msg *msgs, int num)
+{
+	return -EOPNOTSUPP;
+}
+
+static u32 zuma_hsi2c_functionality(struct i2c_adapter *adap)
+{
+	return 0;
+}
+
+static const struct i2c_algorithm zuma_hsi2c_adapter_only = {
+	.xfer = zuma_hsi2c_reject_xfer,
+	.xfer_atomic = zuma_hsi2c_reject_xfer,
+	.functionality = zuma_hsi2c_functionality,
+};
+
+static void zuma_hsi2c_mask(struct exynos5_i2c *i2c)
+{
+	writel(0, i2c->regs + HSI2C_INT_ENABLE);
+	readl(i2c->regs + HSI2C_INT_ENABLE);
+}
+
+static void zuma_hsi2c_disable_clocks(void *data)
+{
+	struct exynos5_i2c *i2c = data;
+
+	clk_disable_unprepare(i2c->clk);
+	clk_disable_unprepare(i2c->pclk);
+}
+
+static void zuma_hsi2c_quiesce(void *data)
+{
+	struct exynos5_i2c *i2c = data;
+
+	zuma_hsi2c_mask(i2c);
+	synchronize_irq(i2c->irq);
+}
+
+static int zuma_hsi2c_probe(struct platform_device *pdev)
+{
+	static const unsigned int offsets[] = {
+		HSI2C_CTL, HSI2C_INT_ENABLE, HSI2C_INT_STATUS, HSI2C_FIFO_STATUS,
+		HSI2C_CONF, HSI2C_AUTO_CONF, HSI2C_TIMEOUT, HSI2C_TRANS_STATUS,
+		HSI2C_TIMING_FS1, HSI2C_TIMING_FS2, HSI2C_TIMING_FS3,
+	};
+	struct device *dev = &pdev->dev;
+	struct device_node *np = dev->of_node;
+	struct exynos5_i2c *i2c;
+	struct resource *res;
+	unsigned int i;
+	int ret;
+
+	if (!shiba_hsi2c11_adapter_ready() ||
+	    !of_machine_is_compatible("google,ZUMA SHIBA") ||
+	    IS_ENABLED(CONFIG_PM_SLEEP) || IS_ENABLED(CONFIG_I2C_CHARDEV) ||
+	    of_get_child_count(np) ||
+	    !of_device_is_compatible(np->parent, "google,zuma-usi"))
+		return -ENODEV;
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res || res->start != 0x10cb0000 || resource_size(res) != 0xc0)
+		return -EINVAL;
+	i2c = devm_kzalloc(dev, sizeof(*i2c), GFP_KERNEL);
+	if (!i2c)
+		return -ENOMEM;
+	i2c->dev = dev;
+	i2c->variant = &zuma_hsi2c_data;
+	spin_lock_init(&i2c->lock);
+	init_completion(&i2c->msg_complete);
+	ret = of_property_read_u32(np, "clock-frequency", &i2c->op_clock);
+	if (ret || i2c->op_clock != I2C_MAX_FAST_MODE_FREQ)
+		return -EINVAL;
+	i2c->clk = devm_clk_get(dev, "hsi2c");
+	if (IS_ERR(i2c->clk))
+		return dev_err_probe(dev, PTR_ERR(i2c->clk), "missing ipclk\n");
+	i2c->pclk = devm_clk_get(dev, "hsi2c_pclk");
+	if (IS_ERR(i2c->pclk))
+		return dev_err_probe(dev, PTR_ERR(i2c->pclk), "missing pclk\n");
+	if (strcmp(__clk_get_name(i2c->clk), "shiba-usi11-ipclk") ||
+	    strcmp(__clk_get_name(i2c->pclk), "shiba-usi11-pclk") ||
+	    clk_get_rate(i2c->clk) != 399360000 ||
+	    clk_get_rate(i2c->pclk) != 66624000)
+		return -EINVAL;
+	ret = clk_prepare_enable(i2c->pclk);
+	if (ret)
+		return ret;
+	ret = clk_prepare_enable(i2c->clk);
+	if (ret) {
+		clk_disable_unprepare(i2c->pclk);
+		return ret;
+	}
+	ret = devm_add_action_or_reset(dev, zuma_hsi2c_disable_clocks, i2c);
+	if (ret)
+		return ret;
+	i2c->regs = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(i2c->regs))
+		return PTR_ERR(i2c->regs);
+
+	/* Mask inherited IRQs before reset and again before handler registration. */
+	zuma_hsi2c_mask(i2c);
+	ret = exynos5_i2c_reset(i2c);
+	zuma_hsi2c_mask(i2c);
+	exynos5_i2c_clr_pend_irq(i2c);
+	if (ret)
+		return ret;
+	if (readl(i2c->regs + HSI2C_INT_ENABLE) ||
+	    readl(i2c->regs + HSI2C_INT_STATUS) ||
+	    readl(i2c->regs + HSI2C_CTL) != HSI2C_MASTER ||
+	    (readl(i2c->regs + HSI2C_AUTO_CONF) & HSI2C_MASTER_RUN) ||
+	    (readl(i2c->regs + HSI2C_TRANS_STATUS) &
+	     (HSI2C_MASTER_BUSY | HSI2C_SLAVE_BUSY)))
+		return -EIO;
+	ret = platform_get_irq(pdev, 0);
+	if (ret < 0)
+		return ret;
+	i2c->irq = ret;
+	ret = devm_request_irq(dev, i2c->irq, exynos5_i2c_irq, 0, dev_name(dev), i2c);
+	if (ret)
+		return ret;
+	/* LIFO devres: mask/sync, free IRQ, unmap, then disable clocks. */
+	ret = devm_add_action_or_reset(dev, zuma_hsi2c_quiesce, i2c);
+	if (ret)
+		return ret;
+
+	strscpy(i2c->adap.name, "zuma-hsi2c-adapter-only", sizeof(i2c->adap.name));
+	i2c->adap.owner = THIS_MODULE;
+	i2c->adap.algo = &zuma_hsi2c_adapter_only;
+	i2c->adap.dev.of_node = np;
+	i2c->adap.dev.parent = dev;
+	i2c->adap.algo_data = i2c;
+	i2c->adap.class = 0;
+	ret = i2c_add_adapter(&i2c->adap);
+	if (ret)
+		return ret;
+	platform_set_drvdata(pdev, i2c);
+	for (i = 0; i < ARRAY_SIZE(offsets); i++)
+		dev_info(dev, "adapter-only offset=%04x value=%08x\n",
+			 offsets[i], readl(i2c->regs + offsets[i]));
+	dev_info(dev, "adapter-only ready; IRQ masked; clients=0; transfers rejected\n");
+	return 0;
+}
+
 static int exynos5_i2c_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
 	struct exynos5_i2c *i2c;
 	int ret;
+
+	if (of_device_get_match_data(&pdev->dev) == &zuma_hsi2c_data)
+		return zuma_hsi2c_probe(pdev);
 
 	i2c = devm_kzalloc(&pdev->dev, sizeof(struct exynos5_i2c), GFP_KERNEL);
 	if (!i2c)
@@ -956,7 +1167,9 @@ static int exynos5_i2c_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_clk;
 
-	exynos5_i2c_reset(i2c);
+	ret = exynos5_i2c_reset(i2c);
+	if (ret)
+		goto err_clk;
 
 	ret = i2c_add_adapter(&i2c->adap);
 	if (ret < 0)
@@ -982,6 +1195,8 @@ static void exynos5_i2c_remove(struct platform_device *pdev)
 	struct exynos5_i2c *i2c = platform_get_drvdata(pdev);
 
 	i2c_del_adapter(&i2c->adap);
+	if (i2c->variant->hw == I2C_TYPE_ZUMA)
+		return;
 
 	clk_unprepare(i2c->clk);
 	clk_unprepare(i2c->pclk);

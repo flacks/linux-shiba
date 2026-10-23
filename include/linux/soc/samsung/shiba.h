@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __LINUX_SOC_SAMSUNG_SHIBA_H
+#define __LINUX_SOC_SAMSUNG_SHIBA_H
+
+#include <linux/types.h>
+
+#ifdef CONFIG_SHIBA_HSI2C11_ADAPTER
+bool shiba_hsi2c11_adapter_ready(void);
+#else
+static inline bool shiba_hsi2c11_adapter_ready(void)
+{
+	return false;
+}
+#endif
+
+#endif

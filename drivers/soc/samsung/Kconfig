@@ -7,6 +7,20 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_HSI2C11_ADAPTER
+	bool "Shiba HSI2C11 adapter-only qualification"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SHIBA_PERIC1_INHERITED_CLOCKS && I2C_EXYNOS5=y
+	depends on !I2C_CHARDEV && !SHIBA_HSI2C11_SNAPSHOT
+	select OF_DYNAMIC
+	select EXYNOS_USI
+	help
+	  Adapt the stock bootloader-fixed DT in RAM, disable all six HSI2C11
+	  clients, and initialize USI11 and the Zuma I2C controller. Register
+	  one adapter with interrupts masked and both transfer paths rejected.
+	  No peripheral transactions, recovery pulses or userspace I2C access.
+	  This bounded bring-up experiment is not normal driver support.
+
 config SHIBA_HSI2C11_SNAPSHOT
 	bool "Read-only Shiba HSI2C11 and USI-v2 state"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
