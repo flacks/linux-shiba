@@ -18,8 +18,20 @@ config SHIBA_HSI2C11_ADAPTER
 	  Adapt the stock bootloader-fixed DT in RAM, disable all six HSI2C11
 	  clients, and initialize USI11 and the Zuma I2C controller. Register
 	  one adapter with interrupts masked and both transfer paths rejected.
-	  No peripheral transactions, recovery pulses or userspace I2C access.
+	  Peripheral transactions require the separate one-shot identity option.
+	  No recovery pulses or userspace I2C access.
 	  This bounded bring-up experiment is not normal driver support.
+
+config SHIBA_HSI2C11_ID_READ
+	bool "One-shot Shiba TCPC product-ID read"
+	depends on SHIBA_HSI2C11_ADAPTER && SMP
+	help
+	  Perform one fixed combined transaction per boot to address 0x25:
+	  write only the product-ID register pointer 0x02, then read one byte.
+	  Use bounded IRQ completion with no retry or manual recovery clocks.
+	  Reset and verify the controller before registering the empty adapter;
+	  both exported transfer callbacks continue to reject all requests.
+	  Leave disabled outside this debug-only bring-up experiment.
 
 config SHIBA_HSI2C11_SNAPSHOT
 	bool "Read-only Shiba HSI2C11 and USI-v2 state"

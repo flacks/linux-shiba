@@ -989,6 +989,8 @@ static void zuma_hsi2c_quiesce(void *data)
 	synchronize_irq(i2c->irq);
 }
 
+#include "i2c-exynos5-shiba-id.h"
+
 static int zuma_hsi2c_probe(struct platform_device *pdev)
 {
 	static const unsigned int offsets[] = {
@@ -1002,6 +1004,9 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	struct resource *res;
 	unsigned int i;
 	int ret;
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
+	struct shiba_hsi2c_id *id;
+#endif
 
 	if (!shiba_hsi2c11_adapter_ready() ||
 	    !of_machine_is_compatible("google,ZUMA SHIBA") ||
@@ -1066,7 +1071,16 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 	i2c->irq = ret;
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
+	id = devm_kzalloc(dev, sizeof(*id), GFP_KERNEL);
+	if (!id)
+		return -ENOMEM;
+	id->i2c = i2c;
+	init_completion(&id->complete);
+	ret = devm_request_irq(dev, i2c->irq, shiba_hsi2c_id_irq, 0, dev_name(dev), id);
+#else
 	ret = devm_request_irq(dev, i2c->irq, exynos5_i2c_irq, 0, dev_name(dev), i2c);
+#endif
 	if (ret)
 		return ret;
 	/* LIFO devres: mask/sync, free IRQ, unmap, then disable clocks. */
@@ -1074,6 +1088,11 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
+	ret = shiba_hsi2c_read_pid(id);
+	if (ret)
+		return dev_err_probe(dev, ret, "one-shot TCPC identity read failed\n");
+#endif
 	strscpy(i2c->adap.name, "zuma-hsi2c-adapter-only", sizeof(i2c->adap.name));
 	i2c->adap.owner = THIS_MODULE;
 	i2c->adap.algo = &zuma_hsi2c_adapter_only;
