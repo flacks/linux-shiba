@@ -183,11 +183,16 @@ static int shiba_hsi2c_id_phase(struct shiba_hsi2c_id *id, bool read)
 	return ret;
 }
 
-static int shiba_hsi2c_id_wait_idle(struct shiba_hsi2c_id *id)
+static int shiba_hsi2c_id_wait_state(struct shiba_hsi2c_id *id, bool stop)
 {
-	/* STOP completion consumes the remaining RX budget, not a new timeout. */
+	u32 state;
+
+	/* Zuma clock stretching uses INIT=1, including before repeated START. */
+	/* State/STOP settling consumes this phase's remaining budget. */
 	while (time_before(jiffies, id->deadline)) {
-		if (!(readl(id->i2c->regs + HSI2C_TRANS_STATUS) & HSI2C_MASTER_BUSY))
+		state = readl(id->i2c->regs + HSI2C_TRANS_STATUS);
+		if ((state & HSI2C_MASTER_ST_MASK) == 1 &&
+		    (!stop || !(state & HSI2C_MASTER_BUSY)))
 			return 0;
 		usleep_range(50, 100);
 	}
@@ -240,9 +245,11 @@ static int shiba_hsi2c_read_pid(struct shiba_hsi2c_id *id)
 		goto restore;
 	ret = shiba_hsi2c_id_phase(id, false);
 	if (!ret)
+		ret = shiba_hsi2c_id_wait_state(id, false);
+	if (!ret)
 		ret = shiba_hsi2c_id_phase(id, true);
 	if (!ret)
-		ret = shiba_hsi2c_id_wait_idle(id);
+		ret = shiba_hsi2c_id_wait_state(id, true);
 	if (!ret && id->value != 0x59 && id->value != 0x79)
 		ret = -ENODEV;
 restore:
