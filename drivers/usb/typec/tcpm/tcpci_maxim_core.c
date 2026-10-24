@@ -406,8 +406,12 @@ static int _max_tcpci_irq(struct max_tcpci_chip *chip, u16 status)
 	if (status & TCPC_ALERT_CC_STATUS) {
 		bool cc_handled = false;
 
-		if (chip->contaminant_state == DETECTED || tcpm_port_is_toggling(chip->port)) {
-			if (!max_contaminant_is_contaminant(chip, false, &cc_handled))
+		if (READ_ONCE(chip->contaminant_state) == DETECTED ||
+		    tcpm_port_is_toggling(chip->port)) {
+			ret = max_contaminant_check(chip, false, &cc_handled);
+			if (ret < 0)
+				return ret;
+			if (!ret)
 				tcpm_port_clean(chip->port);
 		}
 		if (!cc_handled)
@@ -514,8 +518,14 @@ static void max_tcpci_check_contaminant(struct tcpci *tcpci, struct tcpci_data *
 {
 	struct max_tcpci_chip *chip = tdata_to_max_tcpci(tdata);
 	bool cc_handled;
+	int ret;
 
-	if (!max_contaminant_is_contaminant(chip, true, &cc_handled))
+	ret = max_contaminant_check(chip, true, &cc_handled);
+	if (ret < 0) {
+		dev_err_ratelimited(chip->dev, "Contaminant check failed: %d\n", ret);
+		return;
+	}
+	if (!ret)
 		tcpm_port_clean(chip->port);
 }
 
@@ -553,6 +563,7 @@ static int max_tcpci_probe(struct i2c_client *client)
 				     "Regmap init failed\n");
 
 	chip->dev = &client->dev;
+	mutex_init(&chip->contaminant_lock);
 	i2c_set_clientdata(client, chip);
 
 	ret = max_tcpci_read8(chip, TCPC_POWER_STATUS, &power_status);

@@ -7,6 +7,8 @@
 #ifndef TCPCI_MAXIM_H_
 #define TCPCI_MAXIM_H_
 
+#include <linux/mutex.h>
+
 #define VENDOR_CC_STATUS2                       0x85
 #define CC1_VUFP_RD0P5                          BIT(1)
 #define CC2_VUFP_RD0P5                          BIT(5)
@@ -58,6 +60,8 @@ struct max_tcpci_chip {
 	struct device *dev;
 	struct i2c_client *client;
 	struct tcpm_port *port;
+	/* Serializes measurement, recovery and classification publication. */
+	struct mutex contaminant_lock;
 	enum contamiant_state contaminant_state;
 	bool veto_vconn_swap;
 	/* Latched by the IRQ thread; only reprobe clears this state. */
@@ -86,7 +90,7 @@ static inline int max_tcpci_write8(struct max_tcpci_chip *chip, unsigned int reg
 }
 
 /**
- * max_contaminant_is_contaminant - Test if CC was toggled due to contaminant
+ * max_contaminant_check - Test if CC was toggled due to contaminant
  *
  * @chip: Handle to a struct max_tcpci_chip
  * @disconnect_while_debounce: Whether the disconnect was detected when CC
@@ -95,10 +99,12 @@ static inline int max_tcpci_write8(struct max_tcpci_chip *chip, unsigned int reg
  *
  * Determine if a contaminant was detected.
  *
- * Returns: true if a contaminant was detected, false otherwise. cc_handled
- * is updated to reflect whether or not further CC handling is required.
+ * Returns: one if contaminated, zero otherwise, or a negative errno on failure.
+ * Classification and cc_handled are published only on success; cc_handled is
+ * true on error. After a mutating failure, owned register fields are restored
+ * best-effort and restore failures logged without replacing the primary errno.
  */
-bool max_contaminant_is_contaminant(struct max_tcpci_chip *chip, bool disconnect_while_debounce,
-				    bool *cc_handled);
+int max_contaminant_check(struct max_tcpci_chip *chip, bool disconnect_while_debounce,
+			  bool *cc_handled);
 
 #endif  // TCPCI_MAXIM_H_

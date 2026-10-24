@@ -192,6 +192,8 @@ static int max_contaminant_read_comparators(struct max_tcpci_chip *chip, u8 *ven
 	ret = regmap_update_bits(regmap, TCPC_VENDOR_CC_CTRL2, CCLPMODESEL,
 				 FIELD_PREP(CCLPMODESEL,
 					    LOW_POWER_MODE_DISABLE));
+	if (ret < 0)
+		return ret;
 
 	/* Sleep to allow comparators settle */
 	usleep_range(5000, 6000);
@@ -225,7 +227,7 @@ static int max_contaminant_read_comparators(struct max_tcpci_chip *chip, u8 *ven
 	return 0;
 }
 
-static int max_contaminant_detect_contaminant(struct max_tcpci_chip *chip)
+static int max_contaminant_detect_contaminant(struct max_tcpci_chip *chip, bool *changed)
 {
 	int cc1_k, cc2_k, sbu1_k, sbu2_k, ret;
 	u8 vendor_cc_status2_cc1 = 0xff, vendor_cc_status2_cc2 = 0xff;
@@ -234,35 +236,36 @@ static int max_contaminant_detect_contaminant(struct max_tcpci_chip *chip)
 
 	ret = max_tcpci_read8(chip, TCPC_ROLE_CTRL, &role_ctrl);
 	if (ret < 0)
-		return NOT_DETECTED;
+		return ret;
 
 	role_ctrl_backup = role_ctrl;
 	role_ctrl = 0x0F;
+	*changed = true;
 	ret = max_tcpci_write8(chip, TCPC_ROLE_CTRL, role_ctrl);
 	if (ret < 0)
-		return NOT_DETECTED;
+		return ret;
 
 	cc1_k = max_contaminant_read_resistance_kohm(chip, CC1_SCALE2, READ1_SLEEP_MS, false);
 	if (cc1_k < 0)
-		goto exit;
+		return cc1_k;
 
 	cc2_k = max_contaminant_read_resistance_kohm(chip, CC2_SCALE2, READ2_SLEEP_MS, false);
 	if (cc2_k < 0)
-		goto exit;
+		return cc2_k;
 
 	sbu1_k = max_contaminant_read_resistance_kohm(chip, SBU1, READ1_SLEEP_MS, false);
 	if (sbu1_k < 0)
-		goto exit;
+		return sbu1_k;
 
 	sbu2_k = max_contaminant_read_resistance_kohm(chip, SBU2, READ2_SLEEP_MS, false);
 	if (sbu2_k < 0)
-		goto exit;
+		return sbu2_k;
 
 	ret = max_contaminant_read_comparators(chip, &vendor_cc_status2_cc1,
 					       &vendor_cc_status2_cc2);
 
 	if (ret < 0)
-		goto exit;
+		return ret;
 
 	if ((!(CC1_VUFP_RD0P5 & vendor_cc_status2_cc1) ||
 	     !(CC2_VUFP_RD0P5 & vendor_cc_status2_cc2)) &&
@@ -273,14 +276,11 @@ static int max_contaminant_detect_contaminant(struct max_tcpci_chip *chip)
 		inferred_state = DETECTED;
 
 	if (inferred_state == NOT_DETECTED)
-		max_tcpci_write8(chip, TCPC_ROLE_CTRL, role_ctrl_backup);
+		ret = max_tcpci_write8(chip, TCPC_ROLE_CTRL, role_ctrl_backup);
 	else
-		max_tcpci_write8(chip, TCPC_ROLE_CTRL, (TCPC_ROLE_CTRL_DRP | 0xA));
+		ret = max_tcpci_write8(chip, TCPC_ROLE_CTRL, (TCPC_ROLE_CTRL_DRP | 0xA));
 
-	return inferred_state;
-exit:
-	max_tcpci_write8(chip, TCPC_ROLE_CTRL, role_ctrl_backup);
-	return NOT_DETECTED;
+	return ret < 0 ? ret : inferred_state;
 }
 
 static int max_contaminant_enable_dry_detection(struct max_tcpci_chip *chip)
@@ -362,87 +362,118 @@ static int max_contaminant_enable_toggling(struct max_tcpci_chip *chip)
 	return max_tcpci_write8(chip, TCPC_COMMAND, TCPC_CMD_LOOK4CONNECTION);
 }
 
-bool max_contaminant_is_contaminant(struct max_tcpci_chip *chip, bool disconnect_while_debounce,
-				    bool *cc_handled)
+static int max_contaminant_measure(struct max_tcpci_chip *chip, bool disconnect_while_debounce,
+				   bool *cc_handled, enum contamiant_state *state,
+				   bool *changed)
 {
-	u8 cc_status, pwr_cntl;
-	int ret;
+	u8 cc_status, pwr_cntl, role_ctrl;
+	int ret, detected;
 
 	*cc_handled = true;
-
 	ret = max_tcpci_read8(chip, TCPC_CC_STATUS, &cc_status);
 	if (ret < 0)
-		return false;
-
+		return ret;
 	ret = max_tcpci_read8(chip, TCPC_POWER_CTRL, &pwr_cntl);
 	if (ret < 0)
-		return false;
+		return ret;
 
-	if (cc_status & TCPC_CC_STATUS_TOGGLING) {
-		if (chip->contaminant_state == DETECTED)
-			return true;
-		return false;
-	}
+	if (cc_status & TCPC_CC_STATUS_TOGGLING)
+		return *state == DETECTED;
 
-	if (chip->contaminant_state == NOT_DETECTED || chip->contaminant_state == SINK) {
+	if (*state == NOT_DETECTED || *state == SINK) {
 		if (!disconnect_while_debounce)
 			msleep(100);
-
 		ret = max_tcpci_read8(chip, TCPC_CC_STATUS, &cc_status);
 		if (ret < 0)
-			return false;
-
-		if (IS_CC_OPEN(cc_status)) {
-			u8 role_ctrl, role_ctrl_backup;
-
-			ret = max_tcpci_read8(chip, TCPC_ROLE_CTRL, &role_ctrl);
-			if (ret < 0)
-				return false;
-
-			role_ctrl_backup = role_ctrl;
-			role_ctrl |= 0x0F;
-			role_ctrl &= ~(TCPC_ROLE_CTRL_DRP);
-			ret = max_tcpci_write8(chip, TCPC_ROLE_CTRL, role_ctrl);
-			if (ret < 0)
-				return false;
-
-			chip->contaminant_state = max_contaminant_detect_contaminant(chip);
-
-			ret = max_tcpci_write8(chip, TCPC_ROLE_CTRL, role_ctrl_backup);
-			if (ret < 0)
-				return false;
-
-			if (chip->contaminant_state == DETECTED) {
-				max_contaminant_enable_dry_detection(chip);
-				return true;
-			}
-
-			ret = max_contaminant_enable_toggling(chip);
-			if (ret)
-				dev_err(chip->dev,
-					"Failed to enable toggling, ret=%d",
-					ret);
+			return ret;
+		if (!IS_CC_OPEN(cc_status)) {
+			*cc_handled = false;
+			return 0;
 		}
-	} else if (chip->contaminant_state == DETECTED) {
-		if (!(cc_status & TCPC_CC_STATUS_TOGGLING)) {
-			chip->contaminant_state = max_contaminant_detect_contaminant(chip);
-			if (chip->contaminant_state == DETECTED) {
-				max_contaminant_enable_dry_detection(chip);
-				return true;
-			} else {
-				ret = max_contaminant_enable_toggling(chip);
-				if (ret) {
-					dev_err(chip->dev,
-						"Failed to enable toggling, ret=%d",
-						ret);
-					return true;
-				}
-			}
-		}
+
+		ret = max_tcpci_read8(chip, TCPC_ROLE_CTRL, &role_ctrl);
+		if (ret < 0)
+			return ret;
+		*changed = true;
+		ret = max_tcpci_write8(chip, TCPC_ROLE_CTRL,
+				       (role_ctrl | 0x0f) & ~TCPC_ROLE_CTRL_DRP);
+		if (ret < 0)
+			return ret;
+		detected = max_contaminant_detect_contaminant(chip, changed);
+		if (detected < 0)
+			return detected;
+		ret = max_tcpci_write8(chip, TCPC_ROLE_CTRL, role_ctrl);
+		if (ret < 0)
+			return ret;
+	} else {
+		detected = max_contaminant_detect_contaminant(chip, changed);
+		if (detected < 0)
+			return detected;
 	}
 
-	*cc_handled = false;
-	return false;
+	if (detected == DETECTED)
+		ret = max_contaminant_enable_dry_detection(chip);
+	else
+		ret = max_contaminant_enable_toggling(chip);
+	if (ret < 0)
+		return ret;
+
+	*state = detected;
+	*cc_handled = detected == DETECTED;
+	return detected == DETECTED;
+}
+
+/* Restore only fields this sequence can change; ROLE_CTRL is restored last. */
+static const struct {
+	unsigned int reg;
+	u8 mask;
+} max_contaminant_registers[] = {
+	{ TCPC_VENDOR_ADC_CTRL1, ADCINSEL | ADCEN },
+	{ TCPC_VENDOR_CC_CTRL1, CCCOMPEN | CCCONNDRY },
+	{ TCPC_VENDOR_CC_CTRL2, CCLPMODESEL | CCRPCTRL | CCOVPDIS | SBUOVPDIS | SBURPCTRL },
+	{ TCPC_VENDOR_CC_CTRL3, CCWTRDEB | CCWTRSEL | WTRCYCLE },
+	{ TCPC_TCPC_CTRL, TCPC_TCPC_CTRL_ORIENTATION | TCPC_TCPC_CTRL_EN_LK4CONN_ALRT },
+	{ TCPC_ROLE_CTRL, 0xff },
+};
+
+int max_contaminant_check(struct max_tcpci_chip *chip, bool disconnect_while_debounce,
+			  bool *cc_handled)
+{
+	u8 saved[ARRAY_SIZE(max_contaminant_registers)];
+	enum contamiant_state state;
+	bool handled, changed = false;
+	unsigned int i;
+	int ret, restore_ret;
+
+	*cc_handled = true;
+	mutex_lock(&chip->contaminant_lock);
+	state = chip->contaminant_state;
+	for (i = 0; i < ARRAY_SIZE(max_contaminant_registers); i++) {
+		ret = max_tcpci_read8(chip, max_contaminant_registers[i].reg, &saved[i]);
+		if (ret < 0)
+			goto out;
+	}
+
+	ret = max_contaminant_measure(chip, disconnect_while_debounce, &handled, &state, &changed);
+	if (ret < 0 && changed) {
+		/* A failed write may have reached the chip. Try every restore once. */
+		for (i = 0; i < ARRAY_SIZE(max_contaminant_registers); i++) {
+			restore_ret = regmap_update_bits(chip->data.regmap,
+							 max_contaminant_registers[i].reg,
+							 max_contaminant_registers[i].mask,
+							 saved[i]);
+			if (restore_ret < 0)
+				dev_err_ratelimited(chip->dev,
+						    "Contaminant restore reg %#x failed: %d\n",
+						    max_contaminant_registers[i].reg, restore_ret);
+		}
+	} else if (ret >= 0) {
+		WRITE_ONCE(chip->contaminant_state, state);
+		*cc_handled = handled;
+	}
+out:
+	mutex_unlock(&chip->contaminant_lock);
+	return ret;
 }
 
 MODULE_DESCRIPTION("MAXIM TCPC CONTAMINANT Module");
