@@ -60,6 +60,8 @@ struct max_tcpci_chip {
 	struct tcpm_port *port;
 	enum contamiant_state contaminant_state;
 	bool veto_vconn_swap;
+	/* Latched by the IRQ thread; only reprobe clears this state. */
+	bool irq_quarantined;
 	struct regulator *vbus_reg;
 };
 

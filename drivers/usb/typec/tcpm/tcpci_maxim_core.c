@@ -8,8 +8,10 @@
 #include <linux/interrupt.h>
 #include <linux/i2c.h>
 #include <linux/kernel.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/regmap.h>
+#include <linux/string.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/pd.h>
 #include <linux/usb/tcpci.h>
@@ -17,6 +19,10 @@
 #include <linux/usb/typec.h>
 
 #include "tcpci_maxim.h"
+
+/* Bring-up bounds, checked between sleeping status handlers. */
+#define MAX_TCPCI_ALERT_PASSES 32
+#define MAX_TCPCI_ALERT_BUDGET_MS 1000
 
 #define PD_ACTIVITY_TIMEOUT_MS				10000
 
@@ -57,7 +63,7 @@ static struct max_tcpci_chip *tdata_to_max_tcpci(struct tcpci_data *tdata)
 	return container_of(tdata, struct max_tcpci_chip, data);
 }
 
-static void max_tcpci_init_regs(struct max_tcpci_chip *chip)
+static int max_tcpci_init_regs(struct max_tcpci_chip *chip)
 {
 	u16 alert_mask = 0;
 	int ret;
@@ -65,32 +71,32 @@ static void max_tcpci_init_regs(struct max_tcpci_chip *chip)
 	ret = max_tcpci_write16(chip, TCPC_ALERT, 0xffff);
 	if (ret < 0) {
 		dev_err(chip->dev, "Error writing to TCPC_ALERT ret:%d\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = max_tcpci_write16(chip, TCPC_VENDOR_ALERT, 0xffff);
 	if (ret < 0) {
 		dev_err(chip->dev, "Error writing to TCPC_VENDOR_ALERT ret:%d\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = max_tcpci_write8(chip, TCPC_ALERT_EXTENDED, 0xff);
 	if (ret < 0) {
 		dev_err(chip->dev, "Unable to clear TCPC_ALERT_EXTENDED ret:%d\n", ret);
-		return;
+		return ret;
 	}
 
 	/* Enable VSAFE0V detection */
 	ret = max_tcpci_write8(chip, TCPC_EXTENDED_STATUS_MASK, TCPC_EXTENDED_STATUS_VSAFE0V);
 	if (ret < 0) {
 		dev_err(chip->dev, "Unable to unmask TCPC_EXTENDED_STATUS_VSAFE0V ret:%d\n", ret);
-		return;
+		return ret;
 	}
 
 	/* Vconn Over Current Protection */
 	ret = max_tcpci_write8(chip, TCPC_FAULT_STATUS_MASK, TCPC_FAULT_STATUS_MASK_VCONN_OC);
 	if (ret < 0)
-		return;
+		return ret;
 
 	alert_mask = (TCPC_ALERT_TX_SUCCESS | TCPC_ALERT_TX_DISCARDED |
 		      TCPC_ALERT_TX_FAILED | TCPC_ALERT_RX_HARD_RST |
@@ -104,22 +110,24 @@ static void max_tcpci_init_regs(struct max_tcpci_chip *chip)
 	if (ret < 0) {
 		dev_err(chip->dev,
 			"Error enabling TCPC_ALERT: TCPC_ALERT_MASK write failed ret:%d\n", ret);
-		return;
+		return ret;
 	}
 
 	/* Enable vbus voltage monitoring and voltage alerts */
 	ret = max_tcpci_write8(chip, TCPC_POWER_CTRL, 0);
 	if (ret < 0) {
 		dev_err(chip->dev, "Error writing to TCPC_POWER_CTRL ret:%d\n", ret);
-		return;
+		return ret;
 	}
 
 	ret = max_tcpci_write8(chip, TCPC_ALERT_EXTENDED_MASK, TCPC_SINK_FAST_ROLE_SWAP);
 	if (ret < 0)
-		return;
+		return ret;
+
+	return 0;
 }
 
-static void process_rx(struct max_tcpci_chip *chip, u16 status)
+static int process_rx(struct max_tcpci_chip *chip, u16 status)
 {
 	struct pd_message msg;
 	u8 count, frame_type, rx_buf[TCPC_RECEIVE_BUFFER_LEN];
@@ -135,7 +143,7 @@ static void process_rx(struct max_tcpci_chip *chip, u16 status)
 	ret = regmap_raw_read(chip->data.regmap, TCPC_RX_BYTE_CNT, rx_buf, 2);
 	if (ret < 0) {
 		dev_err(chip->dev, "TCPC_RX_BYTE_CNT read failed ret:%d\n", ret);
-		return;
+		return ret;
 	}
 
 	count = rx_buf[TCPC_RECEIVE_BUFFER_COUNT_OFFSET];
@@ -155,16 +163,17 @@ static void process_rx(struct max_tcpci_chip *chip, u16 status)
 
 	if (count == 0 || (frame_type != TCPC_RX_BUF_FRAME_TYPE_SOP &&
 	    frame_type != TCPC_RX_BUF_FRAME_TYPE_SOP1)) {
-		max_tcpci_write16(chip, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
+		ret = max_tcpci_write16(chip, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
 		dev_err(chip->dev, "%s\n", count ==  0 ? "error: count is 0" :
 			"error frame_type is not SOP/SOP'");
-		return;
+		return ret;
 	}
 
-	if (count > sizeof(struct pd_message) + 1 ||
+	if (count < 1 + sizeof(msg.header) ||
+	    count > sizeof(struct pd_message) + 1 ||
 	    count + 1 > TCPC_RECEIVE_BUFFER_LEN) {
 		dev_err(chip->dev, "Invalid TCPC_RX_BYTE_CNT %d\n", count);
-		return;
+		return -EPROTO;
 	}
 
 	/*
@@ -175,24 +184,24 @@ static void process_rx(struct max_tcpci_chip *chip, u16 status)
 	ret = regmap_raw_read(chip->data.regmap, TCPC_RX_BYTE_CNT, rx_buf, count);
 	if (ret < 0) {
 		dev_err(chip->dev, "Error: TCPC_RX_BYTE_CNT read failed: %d\n", ret);
-		return;
+		return ret;
 	}
 
 	rx_buf_ptr = rx_buf + TCPC_RECEIVE_BUFFER_RX_BYTE_BUF_OFFSET;
-	msg.header = cpu_to_le16(*(u16 *)rx_buf_ptr);
+	memcpy(&msg.header, rx_buf_ptr, sizeof(msg.header));
 	rx_buf_ptr = rx_buf_ptr + sizeof(msg.header);
 
 	if (count < TCPC_RECEIVE_BUFFER_RX_BYTE_BUF_OFFSET + sizeof(msg.header) +
 		    pd_header_cnt_le(msg.header) * sizeof(msg.payload[0])) {
-		max_tcpci_write16(chip, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
+		ret = max_tcpci_write16(chip, TCPC_ALERT, TCPC_ALERT_RX_STATUS);
 		dev_err(chip->dev, "Invalid TCPC_RX_BYTE_CNT %d for header cnt %d\n",
 			count, pd_header_cnt_le(msg.header));
-		return;
+		return ret;
 	}
 
 	for (payload_index = 0; payload_index < pd_header_cnt_le(msg.header); payload_index++,
 	     rx_buf_ptr += sizeof(msg.payload[0]))
-		msg.payload[payload_index] = cpu_to_le32(*(u32 *)rx_buf_ptr);
+		memcpy(&msg.payload[payload_index], rx_buf_ptr, sizeof(msg.payload[0]));
 
 	/*
 	 * Read complete, clear RX status alert bit.
@@ -201,9 +210,11 @@ static void process_rx(struct max_tcpci_chip *chip, u16 status)
 	ret = max_tcpci_write16(chip, TCPC_ALERT,
 				TCPC_ALERT_RX_STATUS | (status & TCPC_ALERT_RX_BUF_OVF));
 	if (ret < 0)
-		return;
+		return ret;
 
 	tcpm_pd_receive(chip->port, &msg, rx_type);
+
+	return 0;
 }
 
 static int get_vbus_regulator_handle(struct max_tcpci_chip *chip)
@@ -251,21 +262,23 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 	return ret < 0 ? ret : 1;
 }
 
-static void process_power_status(struct max_tcpci_chip *chip)
+static int process_power_status(struct max_tcpci_chip *chip)
 {
 	u8 pwr_status;
 	int ret;
 
 	ret = max_tcpci_read8(chip, TCPC_POWER_STATUS, &pwr_status);
 	if (ret < 0)
-		return;
+		return ret;
 
 	if (pwr_status == 0xff)
-		max_tcpci_init_regs(chip);
+		return max_tcpci_init_regs(chip);
 	else if (pwr_status & TCPC_POWER_STATUS_SOURCING_VBUS)
 		tcpm_sourcing_vbus(chip->port);
 	else
 		tcpm_vbus_change(chip->port);
+
+	return 0;
 }
 
 static void max_tcpci_frs_sourcing_vbus(struct tcpci *tcpci, struct tcpci_data *tdata)
@@ -278,8 +291,17 @@ static void max_tcpci_frs_sourcing_vbus(struct tcpci *tcpci, struct tcpci_data *
 	max_tcpci_set_vbus(tcpci, tdata, true, false);
 }
 
-static void process_tx(struct max_tcpci_chip *chip, u16 status)
+static int process_tx(struct max_tcpci_chip *chip, u16 status)
 {
+	int ret;
+
+	/* Hard reset restores defaults. Do not report completion if reinit fails. */
+	if ((status & TCPC_ALERT_TX_SUCCESS) && (status & TCPC_ALERT_TX_FAILED)) {
+		ret = max_tcpci_init_regs(chip);
+		if (ret < 0)
+			return ret;
+	}
+
 	if (status & TCPC_ALERT_TX_SUCCESS)
 		tcpm_pd_transmit_complete(chip->port, TCPC_TX_SUCCESS);
 	else if (status & TCPC_ALERT_TX_DISCARDED)
@@ -287,9 +309,7 @@ static void process_tx(struct max_tcpci_chip *chip, u16 status)
 	else if (status & TCPC_ALERT_TX_FAILED)
 		tcpm_pd_transmit_complete(chip->port, TCPC_TX_FAILED);
 
-	/* Reinit regs as Hard reset sets them to default value */
-	if ((status & TCPC_ALERT_TX_SUCCESS) && (status & TCPC_ALERT_TX_FAILED))
-		max_tcpci_init_regs(chip);
+	return 0;
 }
 
 /* Enable USB switches when partner is USB communications capable */
@@ -307,7 +327,7 @@ static void max_tcpci_set_partner_usb_comm_capable(struct tcpci *tcpci, struct t
 		dev_err(chip->dev, "Failed to enable USB switches");
 }
 
-static irqreturn_t _max_tcpci_irq(struct max_tcpci_chip *chip, u16 status)
+static int _max_tcpci_irq(struct max_tcpci_chip *chip, u16 status)
 {
 	u16 mask;
 	int ret;
@@ -368,12 +388,17 @@ static irqreturn_t _max_tcpci_irq(struct max_tcpci_chip *chip, u16 status)
 
 	if (status & TCPC_ALERT_EXTENDED_STATUS) {
 		ret = max_tcpci_read8(chip, TCPC_EXTENDED_STATUS, (u8 *)&reg_status);
-		if (ret >= 0 && (reg_status & TCPC_EXTENDED_STATUS_VSAFE0V))
+		if (ret < 0)
+			return ret;
+		if (reg_status & TCPC_EXTENDED_STATUS_VSAFE0V)
 			tcpm_vbus_change(chip->port);
 	}
 
-	if (status & TCPC_ALERT_RX_STATUS)
-		process_rx(chip, status);
+	if (status & TCPC_ALERT_RX_STATUS) {
+		ret = process_rx(chip, status);
+		if (ret < 0)
+			return ret;
+	}
 
 	if (status & TCPC_ALERT_VBUS_DISCNCT)
 		tcpm_vbus_change(chip->port);
@@ -389,45 +414,71 @@ static irqreturn_t _max_tcpci_irq(struct max_tcpci_chip *chip, u16 status)
 			tcpm_cc_change(chip->port);
 	}
 
-	if (status & TCPC_ALERT_POWER_STATUS)
-		process_power_status(chip);
+	if (status & TCPC_ALERT_POWER_STATUS) {
+		ret = process_power_status(chip);
+		if (ret < 0)
+			return ret;
+	}
 
 	if (status & TCPC_ALERT_RX_HARD_RST) {
+		ret = max_tcpci_init_regs(chip);
+		if (ret < 0)
+			return ret;
 		tcpm_pd_hard_reset(chip->port);
-		max_tcpci_init_regs(chip);
 	}
 
 	if (status & TCPC_ALERT_TX_SUCCESS || status & TCPC_ALERT_TX_DISCARDED || status &
 	    TCPC_ALERT_TX_FAILED)
-		process_tx(chip, status);
+		return process_tx(chip, status);
 
-	return IRQ_HANDLED;
+	return 0;
+}
+
+/* A failed level IRQ must not be unmasked into an immediate retry storm. */
+static void max_tcpci_quarantine_irq(struct max_tcpci_chip *chip, int irq, int error)
+{
+	if (READ_ONCE(chip->irq_quarantined))
+		return;
+
+	WRITE_ONCE(chip->irq_quarantined, true);
+	disable_irq_nosync(irq);
+	dev_err(chip->dev, "ALERT IRQ disabled until reprobe: %d\n", error);
 }
 
 static irqreturn_t max_tcpci_irq(int irq, void *dev_id)
 {
 	struct max_tcpci_chip *chip = dev_id;
+	unsigned long deadline = jiffies + msecs_to_jiffies(MAX_TCPCI_ALERT_BUDGET_MS);
+	unsigned int passes = 0;
 	u16 status;
-	irqreturn_t irq_return = IRQ_HANDLED;
 	int ret;
 
-	if (!chip->port)
+	if (!chip->port || READ_ONCE(chip->irq_quarantined))
 		return IRQ_HANDLED;
 
 	ret = max_tcpci_read16(chip, TCPC_ALERT, &status);
 	if (ret < 0) {
-		dev_err(chip->dev, "ALERT read failed\n");
-		return ret;
+		max_tcpci_quarantine_irq(chip, irq, ret);
+		return IRQ_HANDLED;
 	}
 	while (status) {
-		irq_return = _max_tcpci_irq(chip, status);
-		/* Do not return if a (new) ALERT is set (again). */
-		ret = max_tcpci_read16(chip, TCPC_ALERT, &status);
-		if (ret < 0)
+		if (passes++ == MAX_TCPCI_ALERT_PASSES || time_after_eq(jiffies, deadline)) {
+			max_tcpci_quarantine_irq(chip, irq, -ETIMEDOUT);
 			break;
+		}
+		ret = _max_tcpci_irq(chip, status);
+		if (ret < 0) {
+			max_tcpci_quarantine_irq(chip, irq, ret);
+			break;
+		}
+		ret = max_tcpci_read16(chip, TCPC_ALERT, &status);
+		if (ret < 0) {
+			max_tcpci_quarantine_irq(chip, irq, ret);
+			break;
+		}
 	}
 
-	return irq_return;
+	return IRQ_HANDLED;
 }
 
 static irqreturn_t max_tcpci_isr(int irq, void *dev_id)
@@ -436,7 +487,7 @@ static irqreturn_t max_tcpci_isr(int irq, void *dev_id)
 
 	pm_wakeup_event(chip->dev, PD_ACTIVITY_TIMEOUT_MS);
 
-	if (!chip->port)
+	if (!chip->port || READ_ONCE(chip->irq_quarantined))
 		return IRQ_HANDLED;
 
 	return IRQ_WAKE_THREAD;
@@ -447,9 +498,7 @@ static int max_tcpci_start_toggling(struct tcpci *tcpci, struct tcpci_data *tdat
 {
 	struct max_tcpci_chip *chip = tdata_to_max_tcpci(tdata);
 
-	max_tcpci_init_regs(chip);
-
-	return 0;
+	return max_tcpci_init_regs(chip);
 }
 
 static int tcpci_init(struct tcpci *tcpci, struct tcpci_data *data)
@@ -524,7 +573,10 @@ static int max_tcpci_probe(struct i2c_client *client)
 	chip->data.cable_comm_capable = true;
 	chip->data.attempt_vconn_swap_discovery = max_tcpci_attempt_vconn_swap_discovery;
 
-	max_tcpci_init_regs(chip);
+	ret = max_tcpci_init_regs(chip);
+	if (ret < 0)
+		return dev_err_probe(chip->dev, ret, "Register initialization failed\n");
+
 	chip->tcpci = tcpci_register_port(chip->dev, &chip->data);
 	if (IS_ERR(chip->tcpci))
 		return dev_err_probe(&client->dev, PTR_ERR(chip->tcpci),
