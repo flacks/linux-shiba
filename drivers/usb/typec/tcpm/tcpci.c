@@ -675,6 +675,8 @@ static int tcpci_init(struct tcpc_dev *tcpc)
 		ret = tcpci->data->init(tcpci, tcpci->data);
 		if (ret < 0)
 			return ret;
+		if (ret > 0)
+			return 0;
 	}
 
 	/* Clear all events */
@@ -882,8 +884,11 @@ struct tcpci *tcpci_register_port(struct device *dev, struct tcpci_data *data)
 		tcpci->tcpc.enable_auto_vbus_discharge = tcpci_enable_auto_vbus_discharge;
 		tcpci->tcpc.set_auto_vbus_discharge_threshold =
 			tcpci_set_auto_vbus_discharge_threshold;
-		regmap_update_bits(tcpci->regmap, TCPC_POWER_CTRL, TCPC_POWER_CTRL_BLEED_DISCHARGE,
-				   TCPC_POWER_CTRL_BLEED_DISCHARGE);
+		err = regmap_update_bits(tcpci->regmap, TCPC_POWER_CTRL,
+					 TCPC_POWER_CTRL_BLEED_DISCHARGE,
+					 TCPC_POWER_CTRL_BLEED_DISCHARGE);
+		if (err < 0)
+			return ERR_PTR(err);
 	}
 
 	if (tcpci->data->vbus_vsafe0v)

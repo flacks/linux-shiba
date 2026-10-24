@@ -7867,8 +7867,6 @@ static void tcpm_init(struct tcpm_port *port)
 {
 	enum typec_cc_status cc1, cc2;
 
-	port->tcpc->init(port->tcpc);
-
 	tcpm_reset_port(port);
 
 	/*
@@ -8061,9 +8059,16 @@ static const struct typec_operations tcpm_ops = {
 
 void tcpm_tcpc_reset(struct tcpm_port *port)
 {
+	int ret;
+
 	mutex_lock(&port->lock);
-	/* XXX: Maintain PD connection if possible? */
-	tcpm_init(port);
+	ret = port->tcpc->init(port->tcpc);
+	if (ret < 0)
+		dev_err_ratelimited(port->dev,
+				    "TCPC initialization failed during reset: %d\n", ret);
+	else
+		/* XXX: Maintain PD connection if possible? */
+		tcpm_init(port);
 	mutex_unlock(&port->lock);
 }
 EXPORT_SYMBOL_GPL(tcpm_tcpc_reset);
@@ -8852,7 +8857,7 @@ struct tcpm_port *tcpm_register_port(struct device *dev, struct tcpc_dev *tcpc)
 	struct tcpm_port *port;
 	int err;
 
-	if (!dev || !tcpc ||
+	if (!dev || !tcpc || !tcpc->init ||
 	    !tcpc->get_vbus || !tcpc->set_cc || !tcpc->get_cc ||
 	    !tcpc->set_polarity || !tcpc->set_vconn || !tcpc->set_vbus ||
 	    !tcpc->set_pd_rx || !tcpc->set_roles || !tcpc->pd_transmit)
@@ -8940,6 +8945,13 @@ struct tcpm_port *tcpm_register_port(struct device *dev, struct tcpc_dev *tcpc)
 
 	if (port->pds)
 		port->typec_caps.pd = port->pds[0];
+
+	/* Fail hardware initialization before exposing a Type-C port or policy. */
+	mutex_lock(&port->lock);
+	err = tcpc->init(tcpc);
+	mutex_unlock(&port->lock);
+	if (err < 0)
+		goto out_unregister_pd;
 
 	port->typec_port = typec_register_port(port->dev, &port->typec_caps);
 	if (IS_ERR(port->typec_port)) {

@@ -58,6 +58,9 @@ enum tcpm_transmit_type {
 /**
  * struct tcpc_dev - Port configuration and callback functions
  * @fwnode:	Pointer to port fwnode
+ * @init:	Mandatory; initialize the controller with the port lock held,
+ *		before Type-C registration or after a controller reset. Return zero
+ *		on success or a negative errno on failure.
  * @get_vbus:	Called to read current VBUS state
  * @get_current_limit:
  *		Optional; called by the tcpm core when configured as a snk

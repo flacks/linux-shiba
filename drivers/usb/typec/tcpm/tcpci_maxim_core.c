@@ -504,10 +504,10 @@ static int max_tcpci_start_toggling(struct tcpci *tcpci, struct tcpci_data *tdat
 static int tcpci_init(struct tcpci *tcpci, struct tcpci_data *data)
 {
 	/*
-	 * Generic TCPCI overwrites the regs once this driver initializes
-	 * them. Prevent this by returning -1.
+	 * Registers are initialized by probe, toggling and hard-reset handling.
+	 * Skip the generic TCPCI tail without reporting an initialization error.
 	 */
-	return -1;
+	return 1;
 }
 
 static void max_tcpci_check_contaminant(struct tcpci *tcpci, struct tcpci_data *tdata)

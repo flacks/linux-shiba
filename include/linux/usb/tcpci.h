@@ -176,6 +176,11 @@
 struct tcpci;
 
 /*
+ * @init:
+ *		Optional vendor initialization after the common readiness/fault
+ *		preamble. Return a negative errno on failure, zero to continue the
+ *		generic register sequence, or positive when vendor initialization
+ *		is complete and the generic sequence must be skipped.
  * @TX_BUF_BYTE_x_hidden:
  *		optional; Set when TX_BUF_BYTE_x can only be accessed through I2C_WRITE_BYTE_COUNT.
  * @frs_sourcing_vbus:
