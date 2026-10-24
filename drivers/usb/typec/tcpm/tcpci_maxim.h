@@ -43,6 +43,11 @@
 #define ADCINSEL                                GENMASK(7, 5)
 #define ADCEN                                   BIT(0)
 
+enum max_tcpci_type {
+	MAX_TCPCI_MAX33359,
+	MAX_TCPCI_MAX77759,
+};
+
 enum contamiant_state {
 	NOT_DETECTED,
 	DETECTED,
@@ -60,6 +65,7 @@ struct max_tcpci_chip {
 	struct device *dev;
 	struct i2c_client *client;
 	struct tcpm_port *port;
+	enum max_tcpci_type type;
 	/* Serializes measurement, recovery and classification publication. */
 	struct mutex contaminant_lock;
 	enum contamiant_state contaminant_state;

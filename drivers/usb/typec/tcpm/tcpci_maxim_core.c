@@ -27,6 +27,11 @@
 #define PD_ACTIVITY_TIMEOUT_MS				10000
 
 #define TCPC_VENDOR_ALERT				0x80
+#define TCPC_VENDOR_ALERT_MASK				0x82
+#define TCPC_VENDOR_ALERT_MASK2				0x83
+#define TCPC_VENDOR_VCON_CTRL				0x8b
+#define TCPC_VENDOR_VCON_ILIM_MASK			GENMASK(2, 0)
+#define TCPC_VENDOR_VCON_ILIM_300_MA			0x2
 #define TCPC_VENDOR_USBSW_CTRL				0x93
 #define TCPC_VENDOR_USBSW_CTRL_ENABLE_USB_DATA		0x9
 #define TCPC_VENDOR_USBSW_CTRL_DISABLE_USB_DATA		0
@@ -65,8 +70,19 @@ static struct max_tcpci_chip *tdata_to_max_tcpci(struct tcpci_data *tdata)
 
 static int max_tcpci_init_regs(struct max_tcpci_chip *chip)
 {
+	bool max77759 = chip->type == MAX_TCPCI_MAX77759;
 	u16 alert_mask = 0;
 	int ret;
+
+	if (max77759) {
+		/* Vendor sources have no handler in this driver yet. */
+		ret = max_tcpci_write8(chip, TCPC_VENDOR_ALERT_MASK, 0);
+		if (ret < 0)
+			return ret;
+		ret = max_tcpci_write8(chip, TCPC_VENDOR_ALERT_MASK2, 0);
+		if (ret < 0)
+			return ret;
+	}
 
 	ret = max_tcpci_write16(chip, TCPC_ALERT, 0xffff);
 	if (ret < 0) {
@@ -80,10 +96,12 @@ static int max_tcpci_init_regs(struct max_tcpci_chip *chip)
 		return ret;
 	}
 
-	ret = max_tcpci_write8(chip, TCPC_ALERT_EXTENDED, 0xff);
-	if (ret < 0) {
-		dev_err(chip->dev, "Unable to clear TCPC_ALERT_EXTENDED ret:%d\n", ret);
-		return ret;
+	if (!max77759) {
+		ret = max_tcpci_write8(chip, TCPC_ALERT_EXTENDED, 0xff);
+		if (ret < 0) {
+			dev_err(chip->dev, "Unable to clear TCPC_ALERT_EXTENDED ret:%d\n", ret);
+			return ret;
+		}
 	}
 
 	/* Enable VSAFE0V detection */
@@ -91,6 +109,12 @@ static int max_tcpci_init_regs(struct max_tcpci_chip *chip)
 	if (ret < 0) {
 		dev_err(chip->dev, "Unable to unmask TCPC_EXTENDED_STATUS_VSAFE0V ret:%d\n", ret);
 		return ret;
+	}
+
+	if (max77759) {
+		ret = max_tcpci_write8(chip, TCPC_ALERT_EXTENDED, 0xff);
+		if (ret < 0)
+			return ret;
 	}
 
 	/* Vconn Over Current Protection */
@@ -113,8 +137,14 @@ static int max_tcpci_init_regs(struct max_tcpci_chip *chip)
 		return ret;
 	}
 
-	/* Enable vbus voltage monitoring and voltage alerts */
-	ret = max_tcpci_write8(chip, TCPC_POWER_CTRL, 0);
+	/* MAX77759 also enables bleed discharge, preserving other power fields. */
+	if (max77759)
+		ret = regmap_update_bits(chip->data.regmap, TCPC_POWER_CTRL,
+					 TCPC_POWER_CTRL_VBUS_VOLT_MON | TCPC_DIS_VOLT_ALRM |
+					 TCPC_POWER_CTRL_BLEED_DISCHARGE,
+					 TCPC_POWER_CTRL_BLEED_DISCHARGE);
+	else
+		ret = max_tcpci_write8(chip, TCPC_POWER_CTRL, 0);
 	if (ret < 0) {
 		dev_err(chip->dev, "Error writing to TCPC_POWER_CTRL ret:%d\n", ret);
 		return ret;
@@ -123,6 +153,11 @@ static int max_tcpci_init_regs(struct max_tcpci_chip *chip)
 	ret = max_tcpci_write8(chip, TCPC_ALERT_EXTENDED_MASK, TCPC_SINK_FAST_ROLE_SWAP);
 	if (ret < 0)
 		return ret;
+
+	if (max77759)
+		return regmap_update_bits(chip->data.regmap, TCPC_VENDOR_VCON_CTRL,
+					  TCPC_VENDOR_VCON_ILIM_MASK,
+					  TCPC_VENDOR_VCON_ILIM_300_MA);
 
 	return 0;
 }
@@ -548,6 +583,7 @@ static void max_tcpci_unregister_tcpci_port(void *tcpci)
 
 static int max_tcpci_probe(struct i2c_client *client)
 {
+	const enum max_tcpci_type *type = i2c_get_match_data(client);
 	int ret;
 	struct max_tcpci_chip *chip;
 	u8 power_status;
@@ -557,6 +593,7 @@ static int max_tcpci_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	chip->client = client;
+	chip->type = type ? *type : MAX_TCPCI_MAX33359;
 	chip->data.regmap = devm_regmap_init_i2c(client, &max_tcpci_regmap_config);
 	if (IS_ERR(chip->data.regmap))
 		return dev_err_probe(&client->dev, PTR_ERR(chip->data.regmap),
@@ -570,6 +607,8 @@ static int max_tcpci_probe(struct i2c_client *client)
 	if (ret < 0)
 		return dev_err_probe(&client->dev, ret,
 				     "Failed to read TCPC_POWER_STATUS\n");
+	if (chip->type == MAX_TCPCI_MAX77759 && (power_status & TCPC_POWER_STATUS_UNINIT))
+		return -EPROBE_DEFER;
 
 	/* Chip level tcpci callbacks */
 	chip->data.set_vbus = max_tcpci_set_vbus;
@@ -647,8 +686,12 @@ static const struct i2c_device_id max_tcpci_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, max_tcpci_id);
 
+static const enum max_tcpci_type max33359_type = MAX_TCPCI_MAX33359;
+static const enum max_tcpci_type max77759_type = MAX_TCPCI_MAX77759;
+
 static const struct of_device_id max_tcpci_of_match[] = {
-	{ .compatible = "maxim,max33359", },
+	{ .compatible = "maxim,max77759-tcpci", .data = &max77759_type },
+	{ .compatible = "maxim,max33359", .data = &max33359_type },
 	{},
 };
 MODULE_DEVICE_TABLE(of, max_tcpci_of_match);
