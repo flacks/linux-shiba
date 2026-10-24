@@ -1022,6 +1022,7 @@ static const struct i2c_algorithm zuma_hsi2c_adapter_only = {
 };
 
 #include "i2c-exynos5-shiba-id.h"
+#include "i2c-exynos5-shiba-repeater.h"
 
 static int zuma_hsi2c_probe(struct platform_device *pdev)
 {
@@ -1038,6 +1039,9 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	int ret;
 #if IS_ENABLED(CONFIG_SHIBA_HSI2C11_ID_READ)
 	struct shiba_hsi2c_id id;
+#endif
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_REPEATER_READ)
+	struct shiba_hsi2c_repeater repeater;
 #endif
 
 	if (!shiba_hsi2c11_adapter_ready() ||
@@ -1145,6 +1149,14 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	if (ret) {
 		i2c_del_adapter(&i2c->adap);
 		return dev_err_probe(dev, ret, "one-shot TCPC regmap read failed\n");
+	}
+#endif
+#if IS_ENABLED(CONFIG_SHIBA_HSI2C11_REPEATER_READ)
+	repeater.xfer = i2c->zuma_xfer;
+	ret = shiba_hsi2c_read_repeater(&repeater);
+	if (ret) {
+		i2c_del_adapter(&i2c->adap);
+		return dev_err_probe(dev, ret, "one-shot repeater revision read failed\n");
 	}
 #endif
 	platform_set_drvdata(pdev, i2c);

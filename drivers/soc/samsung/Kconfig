@@ -66,6 +66,19 @@ config SHIBA_HSI2C11_REGMAP_READ
 	  No TCPC driver binds and no peripheral policy registers are written.
 	  Leave disabled outside this debug-only bring-up experiment.
 
+config SHIBA_HSI2C11_REPEATER_READ
+	bool "One-shot Shiba eUSB2 repeater revision through regmap"
+	depends on SHIBA_HSI2C11_TRANSFERS && !SHIBA_HSI2C11_ID_READ
+	select REGMAP_I2C
+	help
+	  Perform one fixed combined transaction per boot to address 0x3e:
+	  write only register pointer 0xb0, then read one revision byte through
+	  regmap, I2C core and the bounded adapter callback. Remove the dummy
+	  client synchronously. This replaces, rather than adds to, the TCPC
+	  identity diagnostic. No repeater driver, policy register, reset GPIO,
+	  tuning, power supply or USB PHY is enabled or changed.
+	  Leave disabled outside this debug-only bring-up experiment.
+
 config SHIBA_HSI2C11_SNAPSHOT
 	bool "Read-only Shiba HSI2C11 and USI-v2 state"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
