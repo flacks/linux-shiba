@@ -310,6 +310,8 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 	}
 	dev_info(dev, "inherited USI11 clocks: ipclk=%lu pclk=%lu; lookup/enable passed; no clock writes\n",
 		 rates[SHIBA_IPCLK], rates[SHIBA_PCLK]);
+	if (shiba_hsi0_clock_snapshot(cmu->top))
+		dev_warn(dev, "HSI0 snapshot unavailable; inherited USI11 clocks retained\n");
 put_consumer:
 	of_node_put(consumer);
 	return ret;

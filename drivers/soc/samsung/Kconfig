@@ -7,6 +7,20 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_HSI0_CLOCK_SNAPSHOT
+	bool "Read-only Shiba HSI0 clock and power snapshot"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SHIBA_PERIC1_INHERITED_CLOCKS
+	select MFD_SYSCON
+	help
+	  Capture two allowlisted HSI0 clock snapshots after the inherited USI11
+	  provider self-check. Borrow its CMU_TOP mapping, reserve CMU_HSI0,
+	  and require the HSI0 power-status bit before reading its registers.
+	  Check PMU configuration/status/isolation before and after each sample.
+	  No clock, power, reset, PHY or peripheral state is changed. A failed
+	  observation does not fail the qualified USI11 provider.
+	  Leave disabled outside this bounded bring-up diagnostic.
+
 config SHIBA_HSI2C11_ADAPTER
 	bool "Shiba HSI2C11 adapter-only qualification"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP

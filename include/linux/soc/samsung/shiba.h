@@ -4,6 +4,15 @@
 
 #include <linux/types.h>
 
+#ifdef CONFIG_SHIBA_HSI0_CLOCK_SNAPSHOT
+int shiba_hsi0_clock_snapshot(void __iomem *top);
+#else
+static inline int shiba_hsi0_clock_snapshot(void __iomem *top)
+{
+	return 0;
+}
+#endif
+
 #ifdef CONFIG_SHIBA_HSI2C11_ADAPTER
 bool shiba_hsi2c11_adapter_ready(void);
 #else
