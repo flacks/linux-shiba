@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/phy/ti,tusb2e11.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Texas Instruments TUSB2E11 eUSB2 repeater
+
+maintainers:
+  - Jean <jean@4ray.co>
+
+description: |
+  Single-port eUSB2 to USB2 repeater controlled over I2C. The PHY consumer
+  must stop the link before exiting the PHY, as a register disable request
+  may take effect only after disconnect. B0 and B1 revisions are supported.
+  Supply references must identify the actual board rails. Omit reset-gpios
+  only when RESETB is strapped or otherwise not software-controlled.
+
+properties:
+  compatible:
+    const: ti,tusb2e11
+
+  reg:
+    maxItems: 1
+
+  '#phy-cells':
+    const: 0
+
+  vdd1v8-supply:
+    description: 1.8 V supply for VDD1V8.
+
+  vdd3v3-supply:
+    description: 3.3 V supply for VDD3V3.
+
+  reset-gpios:
+    description: Active-low RESETB input.
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - '#phy-cells'
+  - vdd1v8-supply
+  - vdd3v3-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        repeater@3e {
+            compatible = "ti,tusb2e11";
+            reg = <0x3e>;
+            #phy-cells = <0>;
+            vdd1v8-supply = <&vdd_1v8>;
+            vdd3v3-supply = <&vdd_3v3>;
+            reset-gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+        };
+    };

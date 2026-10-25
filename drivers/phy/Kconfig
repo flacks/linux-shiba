@@ -161,6 +161,16 @@ config PHY_SNPS_EUSB2
 	  Enable support for the USB high-speed SNPS eUSB2 phy on select
 	  SoCs. The PHY is usually paired with a Synopsys DWC3 USB controller.
 
+config PHY_TUSB2E11
+	tristate "TI TUSB2E11 eUSB2 repeater"
+	depends on I2C && OF && REGULATOR && GPIOLIB
+	select GENERIC_PHY
+	select REGMAP_I2C
+	help
+	  Support TI TUSB2E11 B0/B1 eUSB2 repeaters using a generic PHY.
+	  Board supplies and an optional reset line must describe real hardware.
+	  The consumer must stop the USB link before releasing the PHY.
+
 config PHY_XGENE
 	tristate "APM X-Gene 15Gbps PHY support"
 	depends on HAS_IOMEM && OF && (ARCH_XGENE || COMPILE_TEST)
