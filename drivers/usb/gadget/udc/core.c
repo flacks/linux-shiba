@@ -714,6 +714,10 @@ static int usb_gadget_connect_locked(struct usb_gadget *gadget)
 		goto out;
 	}
 
+	/* VBUS policy is independent of function readiness and explicit connect. */
+	if (!gadget->udc->vbus)
+		goto out;
+
 	if (gadget->connected)
 		goto out;
 
@@ -1193,6 +1197,32 @@ void usb_udc_vbus_handler(struct usb_gadget *gadget, bool status)
 EXPORT_SYMBOL_GPL(usb_udc_vbus_handler);
 
 /**
+ * usb_udc_vbus_handler_sync - apply VBUS policy and wait for connection control
+ * @gadget: registered gadget, whose lifetime is held by the caller
+ * @status: whether a VBUS session is permitted
+ *
+ * Sleepable counterpart of usb_udc_vbus_handler(). Call without locks required
+ * by gadget callbacks. Function readiness, bind and unbind share connect_lock.
+ * Return: zero on success or the controller's connection error.
+ */
+int usb_udc_vbus_handler_sync(struct usb_gadget *gadget, bool status)
+{
+	struct usb_udc *udc = gadget->udc;
+	int ret;
+
+	if (!udc)
+		return -ENODEV;
+
+	mutex_lock(&udc->connect_lock);
+	udc->vbus = status;
+	ret = usb_udc_connect_control_locked(udc);
+	mutex_unlock(&udc->connect_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(usb_udc_vbus_handler_sync);
+
+/**
  * usb_gadget_udc_reset - notifies the udc core that bus reset occurs
  * @gadget: The gadget which bus reset occurs
  * @driver: The gadget driver we want to notify
@@ -1431,6 +1461,7 @@ int usb_add_gadget(struct usb_gadget *gadget)
 	mutex_init(&udc->connect_lock);
 
 	udc->started = false;
+	udc->vbus = !gadget->initial_vbus_absent;
 	/*
 	 * Align decoupled lifecycles: take a UDC reference to ensure it
 	 * remains allocated until the gadget is released, requiring an
@@ -1450,7 +1481,6 @@ int usb_add_gadget(struct usb_gadget *gadget)
 		goto err_unlist_udc;
 
 	usb_gadget_set_state(gadget, USB_STATE_NOTATTACHED);
-	udc->vbus = true;
 
 	ret = ida_alloc(&gadget_id_numbers, GFP_KERNEL);
 	if (ret < 0)
