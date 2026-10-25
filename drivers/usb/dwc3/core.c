@@ -1693,6 +1693,7 @@ static void dwc3_get_software_properties(struct dwc3 *dwc,
 
 	if (properties->needs_full_reinit)
 		dwc->needs_full_reinit = true;
+	dwc->gadget_fail_closed = properties->gadget_fail_closed;
 
 	dwc->gsbuscfg0_reqinfo = DWC3_GSBUSCFG0_REQINFO_UNSPECIFIED;
 

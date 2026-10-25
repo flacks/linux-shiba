@@ -2795,12 +2795,19 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
 
 	usb_gadget_set_state(dwc->gadget, USB_STATE_NOTATTACHED);
 
+	if (ret && dwc->gadget_fail_closed) {
+		dwc->gadget_connect_failed = true;
+		dwc->softconnect = false;
+	}
 	return ret;
 }
 
 static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
 {
-	int ret;
+	int ret, cleanup_ret;
+
+	if (dwc->gadget_fail_closed && dwc->gadget_connect_failed)
+		return -EUCLEAN;
 
 	/*
 	 * In the Synopsys DWC_usb31 1.90a programming guide section
@@ -2810,11 +2817,26 @@ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
 	 */
 	ret = dwc3_core_soft_reset(dwc);
 	if (ret)
-		return ret;
+		goto failed;
 
 	dwc3_event_buffers_setup(dwc);
-	__dwc3_gadget_start(dwc);
-	return dwc3_gadget_run_stop(dwc, true);
+	ret = __dwc3_gadget_start(dwc);
+	if (ret)
+		goto failed;
+	ret = dwc3_gadget_run_stop(dwc, true);
+	if (!ret)
+		return 0;
+
+	/* UDC has not marked connected yet, so it cannot own this rollback. */
+	cleanup_ret = dwc3_gadget_soft_disconnect(dwc);
+	if (cleanup_ret)
+		dev_err(dwc->dev, "connect failed: %d; stop failed: %d\n", ret, cleanup_ret);
+failed:
+	if (dwc->gadget_fail_closed) {
+		dwc->gadget_connect_failed = true;
+		dwc->softconnect = false;
+	}
+	return ret;
 }
 
 static int dwc3_gadget_pullup(struct usb_gadget *g, int is_on)
@@ -4897,6 +4919,7 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 	dwc->gadget->name		= "dwc3-gadget";
 	dwc->gadget->lpm_capable	= !dwc->usb2_gadget_lpm_disable;
 	dwc->gadget->wakeup_capable	= true;
+	dwc->gadget->initial_vbus_absent	= dwc->gadget_fail_closed;
 
 	/*
 	 * FIXME We might be setting max_speed to <SUPER, however versions
