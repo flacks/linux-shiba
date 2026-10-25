@@ -124,3 +124,16 @@ config SHIBA_PERIC1_INHERITED_CLOCKS
 	  This bootstrap provider deliberately leaves the stock I2C consumer
 	  blocked pending USI-v2 and controller-variant support.
 	  Say N unless performing Shiba bring-up with a recovery channel.
+
+config SHIBA_HSI0_USB2_CLOCKS
+	bool "Shiba retained HSI0 USB2 clocks"
+	depends on ARM64 && ARCH_EXYNOS && OF && COMMON_CLK
+	depends on PM && PM_GENERIC_DOMAINS && !PM_SLEEP
+	depends on !SHIBA_HSI0_CLOCK_SNAPSHOT
+	select MFD_SYSCON
+	help
+	  Hold the observed Shiba USB2 gates and derive rates from real oscillator
+	  and ALT input providers. Keep the powered domain and input clocks held
+	  while bound. Refuse unsupported inherited routes; do not retune PLLs,
+	  muxes or dividers. This is not complete Zuma CMU or suspend support.
+	  Say N unless performing Shiba bring-up with a recovery channel.
