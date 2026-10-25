@@ -596,6 +596,7 @@ static int snps_eusb2_hsphy_probe(struct platform_device *pdev)
 		return PTR_ERR(generic_phy);
 	}
 
+	phy->phy = generic_phy;
 	dev_set_drvdata(dev, phy);
 	phy_set_drvdata(generic_phy, phy);
 
