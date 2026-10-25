@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/google,zuma-dwc3-usb2.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Zuma USB2 peripheral controller and BLKCON
+
+maintainers:
+  - Jean Lucas <jean@4ray.co>
+
+description: |
+  Initial USB2 peripheral profile, with separate ownership of DWC3 and BLKCON
+  register windows. The eUSB PHY and repeater own their own resources. Real
+  clocks and the power domain remain held while bound. No host, SuperSpeed,
+  system sleep or autonomous PHY suspend operation is supported by this profile.
+
+allOf:
+  - $ref: snps,dwc3-common.yaml#
+
+properties:
+  compatible:
+    const: google,zuma-dwc3-usb2
+
+  reg:
+    items:
+      - description: DWC3 registers at 0x11210000, size 0x10000
+      - description: BLKCON registers at 0x11100000, size 0x200
+
+  reg-names:
+    items:
+      - const: dwc3
+      - const: blkcon
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: Actual USB20 reference clock
+      - description: USB32DRD link gate
+      - description: HSI0 interconnect bus clock
+
+  clock-names:
+    items:
+      - const: ref
+      - const: link
+      - const: bus
+
+  power-domains:
+    maxItems: 1
+
+  phys:
+    maxItems: 1
+
+  phy-names:
+    const: usb2-phy
+
+  dr_mode:
+    const: peripheral
+
+  maximum-speed:
+    const: high-speed
+
+  usb-role-switch:
+    type: boolean
+  snps,usb2-gadget-lpm-disable: true
+  snps,dis_u2_susphy_quirk: true
+  snps,dis_enblslpm_quirk: true
+
+  google,vbus-source:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      Identity of the TCPC device whose power supply publishes physical VBUS
+      through PRESENT. This is a non-owning notification association, not a
+      power-supply dependency. The controller's role switch must be published
+      before TCPM registers that supply, so a reciprocal probe dependency would
+      prevent bring-up. The glue reads only within a live blocking supply
+      notification and retains no supply or provider pointer. Unknown or failed
+      observations prevent connection. Normal TCPC teardown must revoke its
+      data grant before its provider data is destroyed.
+
+  extcon: false
+  usb-phy: false
+  resets: false
+  role-switch-default-mode: false
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - clocks
+  - clock-names
+  - power-domains
+  - phys
+  - phy-names
+  - dr_mode
+  - maximum-speed
+  - usb-role-switch
+  - google,vbus-source
+  - snps,usb2-gadget-lpm-disable
+  - snps,dis_u2_susphy_quirk
+  - snps,dis_enblslpm_quirk
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    usb@11210000 {
+        compatible = "google,zuma-dwc3-usb2";
+        reg = <0x11210000 0x10000>, <0x11100000 0x200>;
+        reg-names = "dwc3", "blkcon";
+        interrupts = <0 912 4>;
+        clocks = <&usb_ref>, <&usb_link>, <&hsi0_bus>;
+        clock-names = "ref", "link", "bus";
+        power-domains = <&hsi0_domain>;
+        phys = <&eusb2_phy>;
+        phy-names = "usb2-phy";
+        dr_mode = "peripheral";
+        maximum-speed = "high-speed";
+        usb-role-switch;
+        google,vbus-source = <&tcpc>;
+        snps,usb2-gadget-lpm-disable;
+        snps,dis_u2_susphy_quirk;
+        snps,dis_enblslpm_quirk;
+    };
