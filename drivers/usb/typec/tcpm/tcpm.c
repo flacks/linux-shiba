@@ -501,6 +501,8 @@ struct tcpm_port {
 	 * Set to false when vbus falls below vSinkDisconnect max threshold.
 	 */
 	bool vbus_present;
+	/* Latest physical sample: 0/1 or errno, separate from policy state. */
+	int vbus_status;
 
 	/*
 	 * Set to true when vbus is less than VSAFE0V max.
@@ -1263,6 +1265,24 @@ static int tcpm_set_vconn(struct tcpm_port *port, bool enable)
 	}
 
 	return ret;
+}
+
+/* Writers hold port->lock, or have quiesced the port worker at teardown. */
+static void tcpm_set_vbus_status(struct tcpm_port *port, int status)
+{
+	if (READ_ONCE(port->vbus_status) == status)
+		return;
+
+	WRITE_ONCE(port->vbus_status, status);
+	power_supply_changed(port->psy);
+}
+
+static int tcpm_read_vbus(struct tcpm_port *port)
+{
+	int vbus = port->tcpc->get_vbus(port->tcpc);
+
+	tcpm_set_vbus_status(port, vbus < 0 ? vbus : !!vbus);
+	return vbus;
 }
 
 static u32 tcpm_get_current_limit(struct tcpm_port *port)
@@ -7084,10 +7104,12 @@ static void tcpm_pd_event_handler(struct kthread_work *work)
 		if (events & TCPM_RESET_EVENT)
 			_tcpm_pd_hard_reset(port);
 		if (events & TCPM_VBUS_EVENT) {
-			bool vbus;
+			int vbus;
 
-			vbus = port->tcpc->get_vbus(port->tcpc);
-			if (vbus) {
+			vbus = tcpm_read_vbus(port);
+			if (vbus < 0) {
+				tcpm_log(port, "Failed to read VBUS: %d", vbus);
+			} else if (vbus) {
 				_tcpm_pd_vbus_on(port);
 			} else {
 				_tcpm_pd_vbus_off(port);
@@ -7866,6 +7888,7 @@ swap_unlock:
 static void tcpm_init(struct tcpm_port *port)
 {
 	enum typec_cc_status cc1, cc2;
+	int vbus;
 
 	tcpm_reset_port(port);
 
@@ -7874,27 +7897,22 @@ static void tcpm_init(struct tcpm_port *port)
 	 * Should possibly wait for VBUS to settle if it was enabled locally
 	 * since tcpm_reset_port() will disable VBUS.
 	 */
-	port->vbus_present = port->tcpc->get_vbus(port->tcpc);
-	if (port->vbus_present)
-		port->vbus_never_low = true;
+	vbus = tcpm_read_vbus(port);
+	if (vbus < 0) {
+		tcpm_log(port, "Failed to read initial VBUS: %d", vbus);
+	} else {
+		port->vbus_present = !!vbus;
+		if (port->vbus_present)
+			port->vbus_never_low = true;
 
-	/*
-	 * 1. When vbus_present is true, voltage on VBUS is already at VSAFE5V.
-	 * So implicitly vbus_vsafe0v = false.
-	 *
-	 * 2. When vbus_present is false and TCPC does NOT support querying
-	 * vsafe0v status, then, it's best to assume vbus is at VSAFE0V i.e.
-	 * vbus_vsafe0v is true.
-	 *
-	 * 3. When vbus_present is false and TCPC does support querying vsafe0v,
-	 * then, query tcpc for vsafe0v status.
-	 */
-	if (port->vbus_present)
-		port->vbus_vsafe0v = false;
-	else if (!port->tcpc->is_vbus_vsafe0v)
-		port->vbus_vsafe0v = true;
-	else
-		port->vbus_vsafe0v = port->tcpc->is_vbus_vsafe0v(port->tcpc);
+		/* Derive voltage flags only from a successful physical sample. */
+		if (port->vbus_present)
+			port->vbus_vsafe0v = false;
+		else if (!port->tcpc->is_vbus_vsafe0v)
+			port->vbus_vsafe0v = true;
+		else
+			port->vbus_vsafe0v = port->tcpc->is_vbus_vsafe0v(port->tcpc);
+	}
 
 	tcpm_set_state(port, tcpm_default_state(port), 0);
 
@@ -8062,6 +8080,7 @@ void tcpm_tcpc_reset(struct tcpm_port *port)
 	int ret;
 
 	mutex_lock(&port->lock);
+	tcpm_set_vbus_status(port, -ENODATA);
 	ret = port->tcpc->init(port->tcpc);
 	if (ret < 0)
 		dev_err_ratelimited(port->dev,
@@ -8547,6 +8566,7 @@ enum tcpm_psy_online_states {
 
 static enum power_supply_property tcpm_psy_props[] = {
 	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_VOLTAGE_MIN,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX,
@@ -8554,6 +8574,18 @@ static enum power_supply_property tcpm_psy_props[] = {
 	POWER_SUPPLY_PROP_CURRENT_MAX,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 };
+
+static int tcpm_psy_get_present(struct tcpm_port *port,
+				union power_supply_propval *val)
+{
+	int status = READ_ONCE(port->vbus_status);
+
+	if (status < 0)
+		return status;
+
+	val->intval = status;
+	return 0;
+}
 
 static int tcpm_psy_get_online(struct tcpm_port *port,
 			       union power_supply_propval *val)
@@ -8658,6 +8690,9 @@ static int tcpm_psy_get_prop(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		val->intval = port->usb_type;
+		break;
+	case POWER_SUPPLY_PROP_PRESENT:
+		ret = tcpm_psy_get_present(port, val);
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
 		ret = tcpm_psy_get_online(port, val);
@@ -8869,6 +8904,7 @@ struct tcpm_port *tcpm_register_port(struct device *dev, struct tcpc_dev *tcpc)
 
 	port->dev = dev;
 	port->tcpc = tcpc;
+	port->vbus_status = -ENODATA;
 
 	mutex_init(&port->lock);
 	mutex_init(&port->swap_lock);
@@ -8991,6 +9027,7 @@ void tcpm_unregister_port(struct tcpm_port *port)
 	port->registered = false;
 	kthread_destroy_worker(port->wq);
 	port->wq = NULL;
+	tcpm_set_vbus_status(port, -ENODATA);
 
 	hrtimer_cancel(&port->vdm_discovery_timer);
 	hrtimer_cancel(&port->enable_frs_timer);
