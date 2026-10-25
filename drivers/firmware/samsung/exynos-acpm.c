@@ -236,6 +236,8 @@ static int acpm_get_rx(struct acpm_chan *achan, const struct acpm_xfer *xfer,
 
 	rx_front = readl(achan->rx.front);
 	i = readl(achan->rx.rear);
+	if (rx_front >= achan->qlen || i >= achan->qlen)
+		return -EIO;
 
 	tx_seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, xfer->txd[0]);
 
@@ -374,6 +376,8 @@ static int acpm_wait_for_queue_slots(struct acpm_chan *achan, u32 next_tx_front)
 	 */
 	ret = readl_poll_timeout(achan->rx.front, val, next_tx_front != val, 0,
 				 ACPM_TX_TIMEOUT_US);
+	if (val >= achan->qlen)
+		return -EIO;
 	if (ret) {
 		dev_err(achan->acpm->dev, "RX front can not keep up with TX front.\n");
 		return ret;
@@ -381,6 +385,8 @@ static int acpm_wait_for_queue_slots(struct acpm_chan *achan, u32 next_tx_front)
 
 	ret = readl_poll_timeout(achan->tx.rear, val, next_tx_front != val, 0,
 				 ACPM_TX_TIMEOUT_US);
+	if (val >= achan->qlen)
+		return -EIO;
 	if (ret)
 		dev_err(achan->acpm->dev, "TX queue is full.\n");
 
@@ -472,9 +478,11 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 
 	achan = &acpm->chans[xfer->acpm_chan_id];
 
-	if (!xfer->txd ||
-	    (xfer->txcnt * sizeof(*xfer->txd) > achan->mlen) ||
-	    (xfer->rxcnt * sizeof(*xfer->rxd) > achan->mlen))
+	if (achan->qlen < 2 || achan->mlen % sizeof(u32) ||
+	    !xfer->txd || !xfer->txcnt ||
+	    (xfer->rxcnt && !xfer->rxd) ||
+	    xfer->txcnt > achan->mlen / sizeof(*xfer->txd) ||
+	    xfer->rxcnt > achan->mlen / sizeof(*xfer->rxd))
 		return -EINVAL;
 
 	if (!achan->poll_completion) {
@@ -487,6 +495,8 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 
 	scoped_guard(mutex, &achan->tx_lock) {
 		tx_front = readl(achan->tx.front);
+		if (tx_front >= achan->qlen)
+			return -EIO;
 		idx = (tx_front + 1) % achan->qlen;
 
 		ret = acpm_wait_for_queue_slots(achan, idx);
