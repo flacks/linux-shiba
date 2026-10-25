@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/phy/google,zuma-eusb2-phy.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Zuma minor0 Synopsys eUSB2 PHY
+
+maintainers:
+  - Jean <jean@4ray.co>
+
+description: |
+  The minor0 eUSB2 PHY has a separate control window from BLKCON and DWC3.
+  An external eUSB2 repeater is required. The power domain supplies the PHY
+  analog/digital rails; the repeater owns its own board supplies and reset.
+  The initial peripheral profile retains domain power while bound and
+  exclusively holds the reference rate until PHY/repeater cleanup succeeds.
+  It requires inherited UTMI isolation bypass and checks PMU offset 0x3eb0
+  bit0, without writing the PMU. The domain provider must preserve that
+  prerequisite while active. System sleep and isolation transitions are
+  unsupported. BLKCON setup and physical VBUS policy belong to the USB glue.
+
+properties:
+  compatible:
+    const: google,zuma-eusb2-phy
+
+  reg:
+    maxItems: 1
+    description: eUSB control registers at 0x11110000, length 0x200.
+
+  '#phy-cells':
+    const: 0
+
+  clocks:
+    items:
+      - description: Physical eUSB reference clock
+      - description: Clock enabling access to the PHY register interface
+
+  clock-names:
+    items:
+      - const: ref
+      - const: bus
+
+  power-domains:
+    maxItems: 1
+
+  samsung,pmu-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: PMU providing read access to the UTMI isolation state.
+
+  phys:
+    maxItems: 1
+    description: External eUSB2 to USB2 repeater PHY.
+
+  phy-names:
+    const: repeater
+
+required:
+  - compatible
+  - reg
+  - '#phy-cells'
+  - clocks
+  - clock-names
+  - power-domains
+  - samsung,pmu-syscon
+  - phys
+  - phy-names
+
+additionalProperties: false
+
+examples:
+  - |
+    phy@11110000 {
+        compatible = "google,zuma-eusb2-phy";
+        reg = <0x11110000 0x200>;
+        #phy-cells = <0>;
+        clocks = <&cmu_hsi0 0>, <&cmu_hsi0 1>;
+        clock-names = "ref", "bus";
+        power-domains = <&pd_hsi0>;
+        samsung,pmu-syscon = <&pmu>;
+        phys = <&repeater>;
+        phy-names = "repeater";
+    };
