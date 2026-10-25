@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+#ifndef DT_BINDINGS_CLOCK_SHIBA_HSI0_USB2_H
+#define DT_BINDINGS_CLOCK_SHIBA_HSI0_USB2_H
+
+#define SHIBA_HSI0_USB2_REF	0
+#define SHIBA_HSI0_USB2_LINK	1
+#define SHIBA_HSI0_EUSB_APB	2
+#define SHIBA_HSI0_BUS		3
+#define SHIBA_HSI0_USB2_CLOCK_COUNT	4
+
+#endif

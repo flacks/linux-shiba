@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/google,shiba-hsi0-usb2-clocks.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Shiba retained HSI0 USB2 clocks
+
+maintainers:
+  - Jean Lucas <jean@4ray.co>
+
+description: |
+  Initial retained-handoff profile for Pixel 8 USB2, not a complete Zuma CMU.
+  The captured ALT_USER to HSI0_NOC and integer PLL_USB/divider to USB20_REF
+  routes remain unchanged. Real oscillator and pre-gate I_CLK_HSI0_ALT input
+  providers and an attached powered domain are required. Input rates must
+  describe those physical sources; no fixed ALT/reference alias is implied.
+  The provider takes manual lifetime holds on eleven management, link, APB,
+  reference and suspend gates, preserving unrelated register fields. Consumer
+  disable does not release them. No PLL, mux, divider, QCH, PMU or TOP writes,
+  autonomous runtime suspend or system sleep are supported by this profile.
+  The REF_CLK_40, other interconnect/SMMU and alternate DRD paths are separate
+  dependencies. Missing input/domain/rail owners still prevent board activation.
+
+properties:
+  compatible:
+    const: google,shiba-hsi0-usb2-clocks
+
+  reg:
+    maxItems: 1
+    description: CMU_HSI0 at 0x11000000, size 0x8000
+
+  "#clock-cells":
+    const: 1
+    description: Clock IDs are defined in google,shiba-hsi0-usb2.h.
+
+  clocks:
+    items:
+      - description: Actual OSCCLK_HSI0 input to PLL_USB
+      - description: Actual I_CLK_HSI0_ALT input before the local ALT gate
+
+  clock-names:
+    items:
+      - const: oscclk
+      - const: alt
+
+  power-domains:
+    maxItems: 1
+
+  samsung,pmu-syscon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      PMU syscon at 0x15460000/0x10000 for read-only HSI0 configuration/status
+      checks. Its default 32-bit little-endian mapping must not require clocks,
+      resets or hardware locks. Power-domain ownership is independent of these
+      status observations.
+
+  assigned-clocks: false
+  assigned-clock-parents: false
+  assigned-clock-rates: false
+  resets: false
+
+required:
+  - compatible
+  - reg
+  - "#clock-cells"
+  - clocks
+  - clock-names
+  - power-domains
+  - samsung,pmu-syscon
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@11000000 {
+        compatible = "google,shiba-hsi0-usb2-clocks";
+        reg = <0x11000000 0x8000>;
+        #clock-cells = <1>;
+        clocks = <&oscclk_hsi0>, <&hsi0_alt_source>;
+        clock-names = "oscclk", "alt";
+        power-domains = <&hsi0_domain>;
+        samsung,pmu-syscon = <&pmu>;
+    };
