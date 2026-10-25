@@ -2,6 +2,18 @@
 #
 # Phy drivers for Samsung platforms
 #
+config PHY_ZUMA_EUSB2
+	tristate "Google Zuma minor0 eUSB2 PHY"
+	depends on OF && (ARCH_EXYNOS || COMPILE_TEST)
+	depends on PM && PM_GENERIC_DOMAINS && COMMON_CLK && !PM_SLEEP
+	select GENERIC_PHY
+	select MFD_SYSCON
+	help
+	  Support the Zuma minor0 eUSB2 PHY with a required external repeater.
+	  This initial peripheral profile retains domain power while bound and
+	  checks inherited UTMI de-isolation without changing the PMU field.
+	  System sleep, USB3 and BLKCON initialization are outside this driver.
+
 config PHY_EXYNOS_DP_VIDEO
 	tristate "Exynos SoC series Display Port PHY driver"
 	depends on OF
