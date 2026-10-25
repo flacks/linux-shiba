@@ -223,6 +223,18 @@ config USB_DWC3_APPLE
 	  mode on these machines.
 	  Say 'Y' or 'M' if you have such device.
 
+config USB_DWC3_ZUMA
+	bool "Zuma USB2 peripheral bring-up glue"
+	depends on USB_DWC3=y && USB_DWC3_GADGET
+	depends on (ARCH_EXYNOS || COMPILE_TEST) && OF && COMMON_CLK
+	depends on PM && PM_GENERIC_DOMAINS && !PM_SLEEP && POWER_SUPPLY=y
+	select USB_ROLE_SWITCH
+	help
+	  Fixed high-speed peripheral profile for Zuma BLKCON and DWC3.
+	  Requires real clocks, an attached power domain, a USB2 PHY and
+	  physical VBUS notifications independently of the TCPC data grant.
+	  Holds power while bound; system sleep and host mode are unsupported.
+
 config USB_DWC3_GOOGLE
 	tristate "Google Platform"
 	help
