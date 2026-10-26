@@ -39,10 +39,12 @@
  * @intgr_shift:	shift to apply to the value written to IRQ generation
  *			register.
  * @intmr:		offset to the IRQ mask register.
- * @intmr_mask:		value to write to the mask register to mask out all
- *			interrupts.
+ * @intmr_mask:		polling IRQ bits supported by this profile. Legacy
+ *			initialization writes this value to the mask register.
  * @num_chans:		number of channels the mailbox can support (hardware
  *			capability).
+ * @tx_mask:		channel IDs admitted for doorbells.
+ * @preserve_irq_mask:	check polling bits without modifying the IRQ mask.
  */
 struct exynos_mbox_driver_data {
 	u32 intgr;
@@ -50,6 +52,8 @@ struct exynos_mbox_driver_data {
 	u32 intmr;
 	u32 intmr_mask;
 	int num_chans;
+	u32 tx_mask;
+	bool preserve_irq_mask;
 };
 
 /**
@@ -70,6 +74,7 @@ static const struct exynos_mbox_driver_data exynos850_mbox_data = {
 	.intmr = EXYNOS850_MBOX_INTMR1,
 	.intmr_mask = EXYNOS850_MBOX_INTMR1_MASK,
 	.num_chans = EXYNOS850_MBOX_CHAN_COUNT,
+	.tx_mask = EXYNOS850_MBOX_INTMR1_MASK,
 };
 
 static const struct exynos_mbox_driver_data exynos_gs101_mbox_data = {
@@ -78,13 +83,40 @@ static const struct exynos_mbox_driver_data exynos_gs101_mbox_data = {
 	.intmr = EXYNOS_MBOX_INTMR0,
 	.intmr_mask = EXYNOS_MBOX_INTMR0_MASK,
 	.num_chans = EXYNOS_MBOX_CHAN_COUNT,
+	.tx_mask = EXYNOS_MBOX_INTGR1_MASK,
 };
+
+static int exynos_mbox_validate_data(const struct exynos_mbox_driver_data *data)
+{
+	if (data->num_chans < 1 || data->num_chans > 32 ||
+	    data->intgr_shift > 32 - data->num_chans || !data->tx_mask ||
+	    data->tx_mask & ~GENMASK(data->num_chans - 1, 0))
+		return -EINVAL;
+
+	if (data->preserve_irq_mask && data->tx_mask & ~data->intmr_mask)
+		return -EINVAL;
+
+	return 0;
+}
+
+static int exynos_mbox_polling_ready(struct exynos_mbox *exynos_mbox)
+{
+	const struct exynos_mbox_driver_data *data = exynos_mbox->data;
+
+	/* A mask observation does not serialize firmware updates. */
+	if (data->preserve_irq_mask &&
+	    (readl(exynos_mbox->regs + data->intmr) & data->tx_mask) != data->tx_mask)
+		return -EIO;
+
+	return 0;
+}
 
 static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 {
 	struct device *dev = chan->mbox->dev;
 	struct exynos_mbox *exynos_mbox = dev_get_drvdata(dev);
 	struct exynos_mbox_msg *msg = data;
+	int ret;
 
 	if (msg->chan_id >= exynos_mbox->mbox->num_chans) {
 		dev_err(dev, "Invalid channel ID %d\n", msg->chan_id);
@@ -95,6 +127,13 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 		dev_err(dev, "Unsupported channel type [%d]\n", msg->chan_type);
 		return -EINVAL;
 	}
+
+	if (!(exynos_mbox->data->tx_mask & BIT(msg->chan_id)))
+		return -EOPNOTSUPP;
+
+	ret = exynos_mbox_polling_ready(exynos_mbox);
+	if (ret)
+		return ret;
 
 	/* Ring the doorbell */
 	writel(BIT(msg->chan_id) << exynos_mbox->data->intgr_shift,
@@ -148,10 +187,15 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 	struct mbox_controller *mbox;
 	struct mbox_chan *chans;
 	struct clk *pclk;
+	int ret;
 
 	data = device_get_match_data(&pdev->dev);
 	if (!data)
 		return -ENODEV;
+
+	ret = exynos_mbox_validate_data(data);
+	if (ret)
+		return dev_err_probe(dev, ret, "Invalid mailbox policy.\n");
 
 	exynos_mbox = devm_kzalloc(dev, sizeof(*exynos_mbox), GFP_KERNEL);
 	if (!exynos_mbox)
@@ -185,8 +229,14 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, exynos_mbox);
 
-	/* Mask out all interrupts. We support just polling channels for now. */
-	writel(data->intmr_mask, exynos_mbox->regs + data->intmr);
+	if (data->preserve_irq_mask) {
+		ret = exynos_mbox_polling_ready(exynos_mbox);
+		if (ret)
+			return dev_err_probe(dev, ret, "Polling channels are not masked.\n");
+	} else {
+		/* Retain legacy initialization of all polling IRQs. */
+		writel(data->intmr_mask, exynos_mbox->regs + data->intmr);
+	}
 
 	return devm_mbox_controller_register(dev, mbox);
 }
