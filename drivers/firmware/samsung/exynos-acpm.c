@@ -172,6 +172,7 @@ struct acpm_chan {
  * @dev:	pointer to the exynos-acpm device.
  * @handle:	instance of acpm_handle to send to clients.
  * @num_chans:	number of channels available for this controller.
+ * @rx_headroom:	RX-front spacing required before publishing a request.
  */
 struct acpm_info {
 	struct acpm_shmem __iomem *shmem;
@@ -181,16 +182,19 @@ struct acpm_info {
 	struct device *dev;
 	struct acpm_handle handle;
 	u32 num_chans;
+	u8 rx_headroom;
 };
 
 /**
  * struct acpm_match_data - of_device_id data.
  * @initdata_base:	offset in SRAM where the channels configuration resides.
  * @acpm_clk_dev_name:	base name for the ACPM clocks device that we're registering.
+ * @rx_headroom:	RX-front spacing, one or two entries.
  */
 struct acpm_match_data {
 	loff_t initdata_base;
 	const char *acpm_clk_dev_name;
+	u8 rx_headroom;
 };
 
 #define client_to_acpm_chan(c) container_of(c, struct acpm_chan, cl)
@@ -372,13 +376,18 @@ static int acpm_dequeue_by_polling(struct acpm_chan *achan,
  */
 static int acpm_wait_for_queue_slots(struct acpm_chan *achan, u32 next_tx_front)
 {
+	u32 rx_limit = next_tx_front;
 	u32 val, ret;
 
 	/*
-	 * Wait for RX front to keep up with TX front. Make sure there's at
-	 * least one element between them.
+	 * TX always advances one slot. Some firmware needs an additional slot
+	 * between TX front and RX front; advance the wrapped index to avoid
+	 * computing an overflowing TX front + 2.
 	 */
-	ret = readl_poll_timeout(achan->rx.front, val, next_tx_front != val, 0,
+	if (achan->acpm->rx_headroom == 2)
+		rx_limit = (rx_limit + 1) % achan->qlen;
+
+	ret = readl_poll_timeout(achan->rx.front, val, rx_limit != val, 0,
 				 ACPM_TX_TIMEOUT_US);
 	if (val >= achan->qlen)
 		return -EIO;
@@ -482,7 +491,7 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 
 	achan = &acpm->chans[xfer->acpm_chan_id];
 
-	if (achan->qlen < 2 || achan->mlen % sizeof(u32) ||
+	if (achan->qlen <= acpm->rx_headroom || achan->mlen % sizeof(u32) ||
 	    !xfer->txd || !xfer->txcnt ||
 	    (xfer->rxcnt && !xfer->rxd) ||
 	    xfer->txcnt > achan->mlen / sizeof(*xfer->txd) ||
@@ -629,7 +638,8 @@ static int acpm_achan_alloc_cmds(struct acpm_chan *achan)
 	int i;
 
 	/* These geometries cannot reach a transfer through acpm_do_xfer(). */
-	if (!achan->mlen || achan->mlen % sizeof(u32) || achan->qlen < 2)
+	if (!achan->mlen || achan->mlen % sizeof(u32) ||
+	    achan->qlen <= achan->acpm->rx_headroom)
 		return 0;
 
 	cmd_size = sizeof(*(achan->rx_data[0].cmd));
@@ -771,6 +781,9 @@ static int acpm_probe(struct platform_device *pdev)
 	if (!match_data)
 		return dev_err_probe(dev, -EINVAL,
 				     "Failed to get match data.\n");
+	if (match_data->rx_headroom != 1 && match_data->rx_headroom != 2)
+		return dev_err_probe(dev, -EINVAL, "Invalid RX headroom.\n");
+	acpm->rx_headroom = match_data->rx_headroom;
 
 	shmem = of_parse_phandle(dev->of_node, "shmem", 0);
 	ret = of_address_to_resource(shmem, 0, &res);
@@ -940,6 +953,7 @@ EXPORT_SYMBOL_GPL(devm_acpm_get_by_phandle);
 static const struct acpm_match_data acpm_gs101 = {
 	.initdata_base = ACPM_GS101_INITDATA_BASE,
 	.acpm_clk_dev_name = "gs101-acpm-clk",
+	.rx_headroom = 1,
 };
 
 static const struct of_device_id acpm_match[] = {
