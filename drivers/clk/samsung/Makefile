@@ -36,3 +36,4 @@ obj-$(CONFIG_TESLA_FSD_COMMON_CLK)	+= clk-fsd.o
 obj-$(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS) += clk-shiba-peric1.o
 obj-$(CONFIG_SHIBA_HSI0_USB2_CLOCKS) += clk-shiba-hsi0.o
 obj-$(CONFIG_SHIBA_APM_MAILBOX_CLOCK) += clk-shiba-apm.o
+obj-$(CONFIG_SHIBA_APM_BOOT_CLOCK) += clk-shiba-apm-boot.o

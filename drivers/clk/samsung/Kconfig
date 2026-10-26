@@ -150,3 +150,16 @@ config SHIBA_APM_MAILBOX_CLOCK
 	  unchanged. Missing physical input/domain and firmware ownership still
 	  block board activation. Not complete Zuma CMU or suspend support.
 	  Say N unless performing Shiba bring-up with a recovery channel.
+
+config SHIBA_APM_BOOT_CLOCK
+	bool "Shiba read-only APM boot clock"
+	depends on ARM64 && ARCH_EXYNOS && OF && COMMON_CLK && DEBUG_KERNEL
+	depends on SHIBA_BOOT_WDT_HANDOFF && !CPU_IDLE && !PM_SLEEP
+	depends on !SHIBA_APM_CLOCK_SNAPSHOT && !SHIBA_APM_MAILBOX_CLOCK
+	help
+	  Model the captured firmware APM boot route with a private nominal
+	  400 MHz input. Read only; no physical clock or power ownership.
+	  Refuse changed state and stop new accesses 30 seconds after probe.
+	  This cannot abort a hung read. The watchdog option does not prove
+	  runtime arming or register accessibility. Verify recovery separately.
+	  Say N unless performing awake, bounded Shiba boot debugging.

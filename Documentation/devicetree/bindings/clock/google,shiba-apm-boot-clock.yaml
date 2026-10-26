@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/google,shiba-apm-boot-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Shiba read-only APM boot clock
+
+maintainers:
+  - Jean Lucas <jean@4ray.co>
+
+description: |
+  Experimental, awake boot-debug profile of the inherited Pixel 8 CMU_APM
+  mailbox PCLK. A private nominal 400 MHz PLL_ALV_DIV2_APM model supplies
+  the checked FUNC/FUNCSRC and NOC divide-by-one route. Only that PCLK is
+  exported. The input is not measured and provides no physical hold.
+  All registers are read-only and must retain the captured firmware state.
+  New reads stop 30 seconds after probe; this cannot abort a hung bus read.
+  Neither that deadline nor the watchdog configuration proves register
+  accessibility, watchdog arming, firmware exclusion or a powered domain.
+  Future activation requires independent runtime verification of recovery
+  and the access envelope. No system sleep or persistent clock use.
+
+properties:
+  compatible:
+    const: google,shiba-apm-boot-clock
+
+  reg:
+    maxItems: 1
+    description: CMU_APM at 0x15400000, size 0x8000
+
+  "#clock-cells":
+    const: 0
+    description: The single checked nominal boot mailbox PCLK.
+
+  clocks: false
+  clock-names: false
+  power-domains: false
+  power-domain-names: false
+  assigned-clocks: false
+  assigned-clock-parents: false
+  assigned-clock-rates: false
+  resets: false
+  reset-names: false
+
+required:
+  - compatible
+  - reg
+  - "#clock-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@15400000 {
+        compatible = "google,shiba-apm-boot-clock";
+        reg = <0x15400000 0x8000>;
+        #clock-cells = <0>;
+    };
