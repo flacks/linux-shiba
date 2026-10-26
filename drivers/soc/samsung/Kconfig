@@ -7,6 +7,19 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_ACPM_SNAPSHOT
+	bool "Bounded Shiba resident ACPM descriptor snapshot"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SHIBA_BOOT_WDT_HANDOFF && !EXYNOS_ACPM_PROTOCOL && !MAILBOX
+	help
+	  Read two bounded observations of the resident firmware's claimed ACPM
+	  descriptor table on the exact stock Shiba SRAM resource. Validate the
+	  header, cap the channel count at 16, and range-check the complete table.
+	  No queue or indirect offsets are followed. All output follows unmapping
+	  and resource release. No mailbox, clock, power, reset or PMIC operation
+	  is performed. This does not establish firmware coherence or ownership.
+	  Leave disabled outside this temporary bring-up diagnostic.
+
 config SHIBA_HSI0_CLOCK_SNAPSHOT
 	bool "Read-only Shiba HSI0 clock and power snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
