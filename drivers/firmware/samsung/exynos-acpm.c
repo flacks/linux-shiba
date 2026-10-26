@@ -141,6 +141,7 @@ struct acpm_rx_data {
  * @id:		channel ID.
  * @poll_completion:	indicates if the transfer needs to be polled for
  *			completion or interrupt mode is used.
+ * @admitted:	channel may be opened by this controller profile.
  * @bitmap_seqnum: bitmap that tracks the messages on the TX/RX queues.
  * @rx_data:	internal buffer used to drain the RX queue.
  */
@@ -158,6 +159,7 @@ struct acpm_chan {
 	u8 seqnum;
 	u8 id;
 	bool poll_completion;
+	bool admitted;
 
 	DECLARE_BITMAP(bitmap_seqnum, ACPM_SEQNUM_MAX - 1);
 	struct acpm_rx_data rx_data[ACPM_SEQNUM_MAX];
@@ -173,6 +175,7 @@ struct acpm_chan {
  * @handle:	instance of acpm_handle to send to clients.
  * @num_chans:	number of channels available for this controller.
  * @rx_headroom:	RX-front spacing required before publishing a request.
+ * @channel_policy: optional restricted descriptor admission policy.
  */
 struct acpm_info {
 	struct acpm_shmem __iomem *shmem;
@@ -183,18 +186,33 @@ struct acpm_info {
 	struct acpm_handle handle;
 	u32 num_chans;
 	u8 rx_headroom;
+	const struct acpm_channel_policy *channel_policy;
+};
+
+/**
+ * struct acpm_channel_policy - opt-in admission for the 16-channel table ABI.
+ * @mask: nonempty set of queue IDs that this driver may open.
+ *
+ * This does not establish firmware, clock or mailbox IRQ-mask ownership.
+ */
+struct acpm_channel_policy {
+	u32 mask;
 };
 
 /**
  * struct acpm_match_data - of_device_id data.
  * @initdata_base:	offset in SRAM where the channels configuration resides.
- * @acpm_clk_dev_name:	base name for the ACPM clocks device that we're registering.
+ * @acpm_clk_dev_name:	clock child name, or NULL to register no clock child.
  * @rx_headroom:	RX-front spacing, one or two entries.
+ * @channel_policy: NULL preserves legacy descriptor admission.
+ * @populate_children: register child devices described in DT.
  */
 struct acpm_match_data {
 	loff_t initdata_base;
 	const char *acpm_clk_dev_name;
 	u8 rx_headroom;
+	const struct acpm_channel_policy *channel_policy;
+	bool populate_children;
 };
 
 #define client_to_acpm_chan(c) container_of(c, struct acpm_chan, cl)
@@ -491,6 +509,9 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 
 	achan = &acpm->chans[xfer->acpm_chan_id];
 
+	if (!achan->admitted)
+		return -EOPNOTSUPP;
+
 	if (achan->qlen <= acpm->rx_headroom || achan->mlen % sizeof(u32) ||
 	    !xfer->txd || !xfer->txcnt ||
 	    (xfer->rxcnt && !xfer->rxd) ||
@@ -570,16 +591,44 @@ static bool acpm_sram_range(size_t size, size_t offset, size_t count, size_t str
 	return !stride || count <= (size - offset) / stride;
 }
 
+static int acpm_chan_admission(const struct acpm_channel_policy *policy,
+			       const struct acpm_chan_shmem *s, u32 index)
+{
+	if (!policy)
+		return 1;
+
+	if (index >= 16 || s->id != index)
+		return -EINVAL;
+
+	/* reserved[0]/[2] encode field/flags and type in the opt-in table ABI. */
+	if ((s->reserved[0] & ~(BIT(30) | BIT(31))) != BIT(index) ||
+	    (s->reserved[2] != 1 && s->reserved[2] != 2))
+		return -EINVAL;
+
+	if (!(policy->mask & BIT(index)))
+		return 0;
+
+	/* Buffers, late-init and SACPM channels need separate lifecycle owners. */
+	if (s->reserved[2] != 1 || s->reserved[0] & (BIT(30) | BIT(31)) ||
+	    s->poll_completion != 1 || !s->mlen || s->mlen % sizeof(u32))
+		return -EINVAL;
+
+	return 1;
+}
+
 /**
  * acpm_chan_shmem_get_params() - get channel parameters and addresses of the
  * TX/RX queues.
  * @achan:	ACPM channel info.
  * @chan_shmem:	__iomem pointer to a channel described in shared memory.
+ * @index:	descriptor index in the bounded table.
  *
- * Return: 0 on success, -EINVAL for an invalid SRAM range.
+ * Return: 0 on success (including an unopened entry), -EINVAL for an invalid
+ * descriptor or SRAM range.
  */
 static int acpm_chan_shmem_get_params(struct acpm_chan *achan,
-				      struct acpm_chan_shmem __iomem *chan_shmem)
+				      struct acpm_chan_shmem __iomem *chan_shmem,
+				      u32 index)
 {
 	void __iomem *base = achan->acpm->sram_base;
 	size_t size = achan->acpm->sram_size;
@@ -597,6 +646,19 @@ static int acpm_chan_shmem_get_params(struct acpm_chan *achan,
 		.tx_rear = readl(&chan_shmem->tx_rear),
 		.tx_front = readl(&chan_shmem->tx_front),
 	};
+	int ret;
+
+	if (achan->acpm->channel_policy) {
+		s.reserved[0] = readl(&chan_shmem->reserved[0]);
+		s.reserved[2] = readl(&chan_shmem->reserved[2]);
+		if (achan->acpm->channel_policy->mask & BIT(index) &&
+		    s.qlen <= achan->acpm->rx_headroom)
+			return -EINVAL;
+	}
+
+	ret = acpm_chan_admission(achan->acpm->channel_policy, &s, index);
+	if (ret <= 0)
+		return ret;
 
 	if (!acpm_sram_range(size, s.rx_base, s.qlen, s.mlen) ||
 	    !acpm_sram_range(size, s.tx_base, s.qlen, s.mlen) ||
@@ -606,6 +668,7 @@ static int acpm_chan_shmem_get_params(struct acpm_chan *achan,
 	    !acpm_sram_range(size, s.tx_front, 1, sizeof(u32)))
 		return -EINVAL;
 
+	achan->admitted = true;
 	achan->mlen = s.mlen;
 	achan->poll_completion = s.poll_completion;
 	achan->id = s.id;
@@ -687,6 +750,9 @@ static int acpm_channels_init(struct acpm_info *acpm)
 
 	count = readl(&shmem->num_chans);
 	offset = readl(&shmem->chans);
+	if (acpm->channel_policy &&
+	    (!count || count > 16 || acpm->channel_policy->mask >> count))
+		return -EINVAL;
 	if (!acpm_sram_range(acpm->sram_size, offset, count, sizeof(*chans_shmem)))
 		return -EINVAL;
 	acpm->num_chans = count;
@@ -703,9 +769,11 @@ static int acpm_channels_init(struct acpm_info *acpm)
 
 		achan->acpm = acpm;
 
-		ret = acpm_chan_shmem_get_params(achan, chan_shmem);
+		ret = acpm_chan_shmem_get_params(achan, chan_shmem, i);
 		if (ret)
 			return ret;
+		if (!achan->admitted)
+			continue;
 
 		ret = acpm_achan_alloc_cmds(achan);
 		if (ret)
@@ -722,6 +790,8 @@ static int acpm_channels_init(struct acpm_info *acpm)
 	for (i = 0; i < acpm->num_chans; i++) {
 		struct acpm_chan *achan = &acpm->chans[i];
 
+		if (!achan->admitted)
+			continue;
 		achan->cl.dev = dev;
 		achan->chan = mbox_request_channel(&achan->cl, 0);
 		if (IS_ERR(achan->chan))
@@ -784,6 +854,11 @@ static int acpm_probe(struct platform_device *pdev)
 	if (match_data->rx_headroom != 1 && match_data->rx_headroom != 2)
 		return dev_err_probe(dev, -EINVAL, "Invalid RX headroom.\n");
 	acpm->rx_headroom = match_data->rx_headroom;
+	acpm->channel_policy = match_data->channel_policy;
+	if (acpm->channel_policy &&
+	    (!acpm->channel_policy->mask ||
+	     acpm->channel_policy->mask & ~GENMASK(15, 0)))
+		return dev_err_probe(dev, -EINVAL, "Invalid channel mask.\n");
 
 	shmem = of_parse_phandle(dev->of_node, "shmem", 0);
 	ret = of_address_to_resource(shmem, 0, &res);
@@ -816,19 +891,21 @@ static int acpm_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, acpm);
 
-	acpm_clk_pdev = platform_device_register_data(dev,
-						match_data->acpm_clk_dev_name,
-						PLATFORM_DEVID_NONE, NULL, 0);
-	if (IS_ERR(acpm_clk_pdev))
-		return dev_err_probe(dev, PTR_ERR(acpm_clk_pdev),
-				     "Failed to register ACPM clocks device.\n");
+	if (match_data->acpm_clk_dev_name) {
+		acpm_clk_pdev = platform_device_register_data(dev,
+							      match_data->acpm_clk_dev_name,
+							      PLATFORM_DEVID_NONE, NULL, 0);
+		if (IS_ERR(acpm_clk_pdev))
+			return dev_err_probe(dev, PTR_ERR(acpm_clk_pdev),
+					     "Failed to register ACPM clocks device.\n");
 
-	ret = devm_add_action_or_reset(dev, acpm_clk_pdev_unregister,
-				       acpm_clk_pdev);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to add devm action.\n");
+		ret = devm_add_action_or_reset(dev, acpm_clk_pdev_unregister,
+					       acpm_clk_pdev);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to add devm action.\n");
+	}
 
-	return devm_of_platform_populate(dev);
+	return match_data->populate_children ? devm_of_platform_populate(dev) : 0;
 }
 
 /**
@@ -954,6 +1031,7 @@ static const struct acpm_match_data acpm_gs101 = {
 	.initdata_base = ACPM_GS101_INITDATA_BASE,
 	.acpm_clk_dev_name = "gs101-acpm-clk",
 	.rx_headroom = 1,
+	.populate_children = true,
 };
 
 static const struct of_device_id acpm_match[] = {
