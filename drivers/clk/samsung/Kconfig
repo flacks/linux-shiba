@@ -159,7 +159,17 @@ config SHIBA_APM_BOOT_CLOCK
 	help
 	  Model the captured firmware APM boot route with a private nominal
 	  400 MHz input. Read only; no physical clock or power ownership.
-	  Refuse changed state and stop new accesses 30 seconds after probe.
+	  Refuse changed state and stop accesses after the configured window.
 	  This cannot abort a hung read. The watchdog option does not prove
 	  runtime arming or register accessibility. Verify recovery separately.
 	  Say N unless performing awake, bounded Shiba boot debugging.
+
+config SHIBA_APM_BOOT_CLOCK_WINDOW_MS
+	int "Shiba APM boot-clock access window in milliseconds"
+	depends on SHIBA_APM_BOOT_CLOCK
+	range 1000 30000
+	default 30000
+	help
+	  Limit new read-only boot-clock accesses. The confirmed watchdog
+	  stop-feeding cutoff minus five seconds may shorten this window.
+	  This cannot bound a hung bus read or NMI latency.

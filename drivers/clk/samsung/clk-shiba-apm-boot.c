@@ -4,7 +4,9 @@
  * Nominal input/layout: Google soc/gs 057ab18a9cc0e318538b419eafc565a7fbe1d320.
  * No physical clock/domain hold, firmware fence or permanent access contract.
  */
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/debugfs.h>
 #include <linux/io.h>
 #include <linux/irqflags.h>
 #include <linux/module.h>
@@ -12,9 +14,10 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/timekeeping.h>
+#include <linux/soc/samsung/shiba-boot-wdt.h>
 
 #define SHIBA_APM_BOOT_RATE 400000000UL
-#define SHIBA_APM_BOOT_WINDOW (30ULL * NSEC_PER_SEC)
+#define SHIBA_APM_BOOT_WINDOW ((u64)CONFIG_SHIBA_APM_BOOT_CLOCK_WINDOW_MS * NSEC_PER_MSEC)
 #define SHIBA_APM_BOOT_GATE_MASK (BIT(20) | BIT(21) | BIT(28))
 
 static const u32 shiba_apm_boot_offsets[] = {
@@ -28,6 +31,7 @@ struct shiba_apm_boot {
 	u64 expires_ns;
 	bool ready;
 	bool failed;
+	u32 fault;
 	u32 frozen[ARRAY_SIZE(shiba_apm_boot_offsets)];
 };
 
@@ -38,15 +42,28 @@ static int shiba_apm_boot_read(struct shiba_apm_boot *cmu, u32 *state)
 
 	for (i = 0; i < ARRAY_SIZE(shiba_apm_boot_offsets); i++) {
 		/* Exclude ordinary IRQ/preemption delay between check and read. */
+		u64 deadline, now;
+
 		local_irq_save(flags);
-		if (ktime_get_ns() >= cmu->expires_ns) {
+		now = ktime_get_boottime_ns();
+		if (now >= cmu->expires_ns) {
+			local_irq_restore(flags);
+			return -ETIME;
+		}
+		deadline = shiba_boot_wdt_deadline_ns();
+		if (!deadline) {
+			local_irq_restore(flags);
+			return -EHOSTDOWN;
+		}
+		if (deadline <= 5ULL * NSEC_PER_SEC ||
+		    now >= deadline - 5ULL * NSEC_PER_SEC) {
 			local_irq_restore(flags);
 			return -ETIME;
 		}
 		state[i] = readl(cmu->base + shiba_apm_boot_offsets[i]);
 		local_irq_restore(flags);
 	}
-	return ktime_get_ns() >= cmu->expires_ns ? -ETIME : 0;
+	return ktime_get_boottime_ns() >= cmu->expires_ns ? -ETIME : 0;
 }
 
 static int shiba_apm_boot_sample(struct shiba_apm_boot *cmu, u32 *state)
@@ -88,8 +105,10 @@ static int shiba_apm_boot_check(struct shiba_apm_boot *cmu)
 	ret = shiba_apm_boot_sample(cmu, state);
 	if (!ret && memcmp(state, cmu->frozen, sizeof(state)))
 		ret = -EUCLEAN;
-	if (ret)
+	if (ret) {
+		WRITE_ONCE(cmu->fault, -ret);
 		WRITE_ONCE(cmu->failed, true);
+	}
 	return ret;
 }
 
@@ -109,13 +128,27 @@ static unsigned long shiba_apm_boot_recalc(struct clk_hw *hw,
 	struct shiba_apm_boot *cmu = container_of(hw, struct shiba_apm_boot, hw);
 
 	if (parent_rate != SHIBA_APM_BOOT_RATE) {
+		WRITE_ONCE(cmu->fault, EUCLEAN);
 		WRITE_ONCE(cmu->failed, true);
 		return 0;
 	}
 	return shiba_apm_boot_check(cmu) ? 0 : parent_rate;
 }
 
+#ifdef CONFIG_DEBUG_FS
+static void shiba_apm_boot_debug_init(struct clk_hw *hw, struct dentry *dentry)
+{
+	struct shiba_apm_boot *cmu = container_of(hw, struct shiba_apm_boot, hw);
+
+	debugfs_create_u32("boot_fault", 0400, dentry, &cmu->fault);
+	debugfs_create_u64("boot_expiry_ns", 0400, dentry, &cmu->expires_ns);
+}
+#endif
+
 static const struct clk_ops shiba_apm_boot_ops = {
+#ifdef CONFIG_DEBUG_FS
+	.debug_init = shiba_apm_boot_debug_init,
+#endif
 	.prepare = shiba_apm_boot_prepare,
 	.enable = shiba_apm_boot_prepare,
 	.is_enabled = shiba_apm_boot_is_enabled,
@@ -133,8 +166,11 @@ static int shiba_apm_boot_probe(struct platform_device *pdev)
 	struct shiba_apm_boot *cmu;
 	struct resource *res;
 	struct clk_hw *parent;
+	struct clk *test_clock;
+	unsigned long rate;
 	struct clk_init_data init = {};
 	const char *name;
+	u64 deadline, now;
 	u32 cells;
 	unsigned int i;
 	int ret;
@@ -151,13 +187,19 @@ static int shiba_apm_boot_probe(struct platform_device *pdev)
 	if (!res || res->start != 0x15400000 || resource_size(res) != 0x8000 ||
 	    platform_get_resource(pdev, IORESOURCE_MEM, 1))
 		return -EINVAL;
+	deadline = shiba_boot_wdt_deadline_ns();
+	now = ktime_get_boottime_ns();
+	if (deadline <= 5ULL * NSEC_PER_SEC ||
+	    now >= deadline - 5ULL * NSEC_PER_SEC)
+		return -EPROBE_DEFER;
 	cmu = devm_kzalloc(dev, sizeof(*cmu), GFP_KERNEL);
 	if (!cmu)
 		return -ENOMEM;
 	cmu->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(cmu->base))
 		return PTR_ERR(cmu->base);
-	cmu->expires_ns = ktime_get_ns() + SHIBA_APM_BOOT_WINDOW;
+	cmu->expires_ns = min(ktime_get_boottime_ns() + SHIBA_APM_BOOT_WINDOW,
+			      deadline - 5ULL * NSEC_PER_SEC);
 	ret = shiba_apm_boot_sample(cmu, cmu->frozen);
 	if (ret)
 		return ret;
@@ -185,10 +227,28 @@ static int shiba_apm_boot_probe(struct platform_device *pdev)
 	ret = devm_clk_hw_register(dev, &cmu->hw);
 	if (ret)
 		return ret;
+	test_clock = clk_hw_get_clk(&cmu->hw, NULL);
+	if (IS_ERR(test_clock))
+		return PTR_ERR(test_clock);
+	ret = clk_prepare_enable(test_clock);
+	if (!ret) {
+		rate = clk_get_rate(test_clock);
+		clk_disable_unprepare(test_clock);
+		if (rate != SHIBA_APM_BOOT_RATE)
+			ret = -EUCLEAN;
+	}
+	clk_put(test_clock);
+	if (ret)
+		return ret;
 	ret = shiba_apm_boot_prepare(&cmu->hw);
 	if (ret)
 		return ret;
-	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, &cmu->hw);
+	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, &cmu->hw);
+	if (!ret)
+		dev_info(dev, "CCF test accepted nominal_hz=%lu expiry_ns=%llu window_ms=%u\n",
+			 SHIBA_APM_BOOT_RATE, cmu->expires_ns,
+			 CONFIG_SHIBA_APM_BOOT_CLOCK_WINDOW_MS);
+	return ret;
 }
 
 static const struct of_device_id shiba_apm_boot_match[] = {

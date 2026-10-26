@@ -15,7 +15,7 @@ description: |
   the checked FUNC/FUNCSRC and NOC divide-by-one route. Only that PCLK is
   exported. The input is not measured and provides no physical hold.
   All registers are read-only and must retain the captured firmware state.
-  New reads stop 30 seconds after probe; this cannot abort a hung bus read.
+  New reads stop within at most 30 seconds; this cannot abort a hung bus read.
   Neither that deadline nor the watchdog configuration proves register
   accessibility, watchdog arming, firmware exclusion or a powered domain.
   Future activation requires independent runtime verification of recovery

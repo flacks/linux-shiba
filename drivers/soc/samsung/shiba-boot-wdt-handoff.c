@@ -18,6 +18,7 @@
 #include <linux/of_address.h>
 #include <linux/timekeeping.h>
 #include <linux/workqueue.h>
+#include <linux/soc/samsung/shiba-boot-wdt.h>
 
 #define SHIBA_WDT_BASE		0x10060000
 #define SHIBA_WDT_SIZE		0x100
@@ -39,6 +40,21 @@ static void __iomem *shiba_wdt_base;
 static u64 shiba_wdt_deadline_ms;
 static u32 shiba_wdt_last_count;
 static unsigned int shiba_wdt_feeds;
+static bool shiba_wdt_feed_confirmed;
+
+u64 shiba_boot_wdt_deadline_ns(void)
+{
+	/* Pair with feed publication before reading the immutable cutoff. */
+	if (!smp_load_acquire(&shiba_wdt_feed_confirmed))
+		return 0;
+	return READ_ONCE(shiba_wdt_deadline_ms) * NSEC_PER_MSEC;
+}
+
+static void shiba_wdt_stop_publishing(void)
+{
+	/* Withdraw before stop logging/unmapping; this is not a reader drain. */
+	smp_store_release(&shiba_wdt_feed_confirmed, false);
+}
 
 static struct shiba_wdt_state shiba_wdt_read(void)
 {
@@ -60,6 +76,7 @@ static bool shiba_wdt_can_feed(struct shiba_wdt_state state, u32 previous)
 
 static void shiba_wdt_release(void)
 {
+	shiba_wdt_stop_publishing();
 	iounmap(shiba_wdt_base);
 	shiba_wdt_base = NULL;
 	release_mem_region(SHIBA_WDT_BASE, SHIBA_WDT_SIZE);
@@ -80,6 +97,7 @@ static void shiba_wdt_feed_work(struct work_struct *work)
 		goto expired;
 	state = shiba_wdt_read();
 	if (!shiba_wdt_can_feed(state, shiba_wdt_last_count)) {
+		shiba_wdt_stop_publishing();
 		pr_warn("stopped: state changed or count not decreasing; feeds=%u control=%08x reload=%08x count=%08x window=%08x\n",
 			shiba_wdt_feeds, state.control, state.reload,
 			state.count, state.window);
@@ -98,6 +116,7 @@ static void shiba_wdt_feed_work(struct work_struct *work)
 	shiba_wdt_feeds++;
 	if (after <= state.count || after > state.reload ||
 	    after < state.reload - 16) {
+		shiba_wdt_stop_publishing();
 		pr_warn("stopped: feed readback failed; feeds=%u before=%08x after=%08x\n",
 			shiba_wdt_feeds, state.count, after);
 		goto release;
@@ -105,6 +124,8 @@ static void shiba_wdt_feed_work(struct work_struct *work)
 	shiba_wdt_last_count = after;
 	pr_info("feed=%u uptime_ms=%llu before=%08x after=%08x deadline_ms=%llu\n",
 		shiba_wdt_feeds, now, state.count, after, shiba_wdt_deadline_ms);
+	/* Publish the initialized cutoff only after verified feed readback. */
+	smp_store_release(&shiba_wdt_feed_confirmed, true);
 	now = ktime_to_ms(ktime_get_boottime());
 	if (now >= shiba_wdt_deadline_ms)
 		goto expired;
@@ -113,6 +134,7 @@ static void shiba_wdt_feed_work(struct work_struct *work)
 	return;
 
 expired:
+	shiba_wdt_stop_publishing();
 	pr_info("expired uptime_ms=%llu feeds=%u; inherited watchdog left running\n",
 		now, shiba_wdt_feeds);
 release:
