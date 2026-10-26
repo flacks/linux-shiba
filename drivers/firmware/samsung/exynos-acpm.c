@@ -16,6 +16,8 @@
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ioport.h>
+#include <linux/limits.h>
 #include <linux/ktime.h>
 #include <linux/mailbox/exynos-message.h>
 #include <linux/mailbox_client.h>
@@ -165,6 +167,7 @@ struct acpm_chan {
  * struct acpm_info - driver's private data.
  * @shmem:	pointer to the SRAM configuration data.
  * @sram_base:	base address of SRAM.
+ * @sram_size:	validated SRAM extent in bytes.
  * @chans:	pointer to the ACPM channel parameters retrieved from SRAM.
  * @dev:	pointer to the exynos-acpm device.
  * @handle:	instance of acpm_handle to send to clients.
@@ -173,6 +176,7 @@ struct acpm_chan {
 struct acpm_info {
 	struct acpm_shmem __iomem *shmem;
 	void __iomem *sram_base;
+	size_t sram_size;
 	struct acpm_chan *chans;
 	struct device *dev;
 	struct acpm_handle handle;
@@ -550,34 +554,64 @@ void acpm_set_xfer(struct acpm_xfer *xfer, u32 *cmd, size_t cmdcnt,
 	}
 }
 
+static bool acpm_sram_range(size_t size, size_t offset, size_t count, size_t stride)
+{
+	if (!IS_ALIGNED(offset, sizeof(u32)) || offset > size)
+		return false;
+	return !stride || count <= (size - offset) / stride;
+}
+
 /**
  * acpm_chan_shmem_get_params() - get channel parameters and addresses of the
  * TX/RX queues.
  * @achan:	ACPM channel info.
  * @chan_shmem:	__iomem pointer to a channel described in shared memory.
+ *
+ * Return: 0 on success, -EINVAL for an invalid SRAM range.
  */
-static void acpm_chan_shmem_get_params(struct acpm_chan *achan,
-				struct acpm_chan_shmem __iomem *chan_shmem)
+static int acpm_chan_shmem_get_params(struct acpm_chan *achan,
+				      struct acpm_chan_shmem __iomem *chan_shmem)
 {
 	void __iomem *base = achan->acpm->sram_base;
+	size_t size = achan->acpm->sram_size;
 	struct acpm_queue *rx = &achan->rx;
 	struct acpm_queue *tx = &achan->tx;
+	struct acpm_chan_shmem s = {
+		.id = readl(&chan_shmem->id),
+		.mlen = readl(&chan_shmem->mlen),
+		.poll_completion = readl(&chan_shmem->poll_completion),
+		.qlen = readl(&chan_shmem->qlen),
+		.rx_base = readl(&chan_shmem->rx_base),
+		.rx_rear = readl(&chan_shmem->rx_rear),
+		.rx_front = readl(&chan_shmem->rx_front),
+		.tx_base = readl(&chan_shmem->tx_base),
+		.tx_rear = readl(&chan_shmem->tx_rear),
+		.tx_front = readl(&chan_shmem->tx_front),
+	};
 
-	achan->mlen = readl(&chan_shmem->mlen);
-	achan->poll_completion = readl(&chan_shmem->poll_completion);
-	achan->id = readl(&chan_shmem->id);
-	achan->qlen = readl(&chan_shmem->qlen);
+	if (!acpm_sram_range(size, s.rx_base, s.qlen, s.mlen) ||
+	    !acpm_sram_range(size, s.tx_base, s.qlen, s.mlen) ||
+	    !acpm_sram_range(size, s.rx_rear, 1, sizeof(u32)) ||
+	    !acpm_sram_range(size, s.rx_front, 1, sizeof(u32)) ||
+	    !acpm_sram_range(size, s.tx_rear, 1, sizeof(u32)) ||
+	    !acpm_sram_range(size, s.tx_front, 1, sizeof(u32)))
+		return -EINVAL;
 
-	tx->base = base + readl(&chan_shmem->rx_base);
-	tx->rear = base + readl(&chan_shmem->rx_rear);
-	tx->front = base + readl(&chan_shmem->rx_front);
+	achan->mlen = s.mlen;
+	achan->poll_completion = s.poll_completion;
+	achan->id = s.id;
+	achan->qlen = s.qlen;
 
-	rx->base = base + readl(&chan_shmem->tx_base);
-	rx->rear = base + readl(&chan_shmem->tx_rear);
-	rx->front = base + readl(&chan_shmem->tx_front);
+	tx->base = base + s.rx_base;
+	tx->rear = base + s.rx_rear;
+	tx->front = base + s.rx_front;
+	rx->base = base + s.tx_base;
+	rx->rear = base + s.tx_rear;
+	rx->front = base + s.tx_front;
 
 	dev_vdbg(achan->acpm->dev, "ID = %d poll = %d, mlen = %d, qlen = %d\n",
 		 achan->id, achan->poll_completion, achan->mlen, achan->qlen);
+	return 0;
 }
 
 /**
@@ -594,7 +628,8 @@ static int acpm_achan_alloc_cmds(struct acpm_chan *achan)
 	size_t cmd_size, cmdcnt;
 	int i;
 
-	if (achan->mlen == 0)
+	/* These geometries cannot reach a transfer through acpm_do_xfer(). */
+	if (!achan->mlen || achan->mlen % sizeof(u32) || achan->qlen < 2)
 		return 0;
 
 	cmd_size = sizeof(*(achan->rx_data[0].cmd));
@@ -618,7 +653,7 @@ static int acpm_achan_alloc_cmds(struct acpm_chan *achan)
 static void acpm_free_mbox_chans(void *data)
 {
 	struct acpm_info *acpm = data;
-	int i;
+	u32 i;
 
 	for (i = 0; i < acpm->num_chans; i++)
 		if (!IS_ERR_OR_NULL(acpm->chans[i].chan))
@@ -637,28 +672,30 @@ static int acpm_channels_init(struct acpm_info *acpm)
 	struct acpm_shmem __iomem *shmem = acpm->shmem;
 	struct acpm_chan_shmem __iomem *chans_shmem;
 	struct device *dev = acpm->dev;
-	int i, ret;
+	u32 offset, count, i;
+	int ret;
 
-	acpm->num_chans = readl(&shmem->num_chans);
+	count = readl(&shmem->num_chans);
+	offset = readl(&shmem->chans);
+	if (!acpm_sram_range(acpm->sram_size, offset, count, sizeof(*chans_shmem)))
+		return -EINVAL;
+	acpm->num_chans = count;
 	acpm->chans = devm_kcalloc(dev, acpm->num_chans, sizeof(*acpm->chans),
 				   GFP_KERNEL);
 	if (!acpm->chans)
 		return -ENOMEM;
 
-	ret = devm_add_action_or_reset(dev, acpm_free_mbox_chans, acpm);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to add mbox free action.\n");
-
-	chans_shmem = acpm->sram_base + readl(&shmem->chans);
+	chans_shmem = acpm->sram_base + offset;
 
 	for (i = 0; i < acpm->num_chans; i++) {
 		struct acpm_chan_shmem __iomem *chan_shmem = &chans_shmem[i];
 		struct acpm_chan *achan = &acpm->chans[i];
-		struct mbox_client *cl = &achan->cl;
 
 		achan->acpm = acpm;
 
-		acpm_chan_shmem_get_params(achan, chan_shmem);
+		ret = acpm_chan_shmem_get_params(achan, chan_shmem);
+		if (ret)
+			return ret;
 
 		ret = acpm_achan_alloc_cmds(achan);
 		if (ret)
@@ -666,10 +703,17 @@ static int acpm_channels_init(struct acpm_info *acpm)
 
 		mutex_init(&achan->rx_lock);
 		mutex_init(&achan->tx_lock);
+	}
 
-		cl->dev = dev;
+	/* Discover every range before acquiring transport; release it before buffers. */
+	ret = devm_add_action_or_reset(dev, acpm_free_mbox_chans, acpm);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to add mbox free action.\n");
+	for (i = 0; i < acpm->num_chans; i++) {
+		struct acpm_chan *achan = &acpm->chans[i];
 
-		achan->chan = mbox_request_channel(cl, 0);
+		achan->cl.dev = dev;
+		achan->chan = mbox_request_channel(&achan->cl, 0);
 		if (IS_ERR(achan->chan))
 			return PTR_ERR(achan->chan);
 	}
@@ -723,6 +767,11 @@ static int acpm_probe(struct platform_device *pdev)
 	if (!acpm)
 		return -ENOMEM;
 
+	match_data = of_device_get_match_data(dev);
+	if (!match_data)
+		return dev_err_probe(dev, -EINVAL,
+				     "Failed to get match data.\n");
+
 	shmem = of_parse_phandle(dev->of_node, "shmem", 0);
 	ret = of_address_to_resource(shmem, 0, &res);
 	of_node_put(shmem);
@@ -731,15 +780,17 @@ static int acpm_probe(struct platform_device *pdev)
 				     "Failed to get shared memory.\n");
 
 	size = resource_size(&res);
+	/* The firmware offsets and existing runtime slot products are u32. */
+	if (resource_type(&res) != IORESOURCE_MEM ||
+	    !IS_ALIGNED(res.start, sizeof(u32)) || size > U32_MAX ||
+	    match_data->initdata_base < 0 || (u64)match_data->initdata_base > size ||
+	    !acpm_sram_range(size, match_data->initdata_base, 1, sizeof(*acpm->shmem)))
+		return dev_err_probe(dev, -EINVAL, "Invalid shared memory extent.\n");
+	acpm->sram_size = size;
 	acpm->sram_base = devm_ioremap(dev, res.start, size);
 	if (!acpm->sram_base)
 		return dev_err_probe(dev, -ENOMEM,
 				     "Failed to ioremap shared memory.\n");
-
-	match_data = of_device_get_match_data(dev);
-	if (!match_data)
-		return dev_err_probe(dev, -EINVAL,
-				     "Failed to get match data.\n");
 
 	acpm->shmem = acpm->sram_base + match_data->initdata_base;
 	acpm->dev = dev;
