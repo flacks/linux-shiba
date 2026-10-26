@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/google,shiba-apm-mailbox-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Google Shiba retained APM mailbox clock
+
+maintainers:
+  - Jean Lucas <jean@4ray.co>
+
+description: |
+  Narrow retained-handoff profile for the Pixel 8 CMU_APM mailbox PCLK.
+  FUNC selects FUNCSRC, FUNCSRC selects PLL_ALV_DIV2_APM, NOC divides by one,
+  and the mailbox QCH is in software-request mode with request asserted.
+  A real external PLL_ALV_DIV2_APM provider and real attached powered domain
+  must hold the physical path independently of this mailbox transport.
+  A nominal fixed-frequency alias or dummy power domain is insufficient.
+  The provider retains input enable/rate and domain usage references while
+  bound, takes manual holds on only the FUNC and mailbox PCLK gates, and
+  preserves the inherited PLL, mux, divider, controller and QCH policy.
+  No runtime suspend, system sleep or generic Zuma CMU support is implied.
+  Board activation additionally requires firmware ownership of this path and
+  the separate receive IRQ/mask contract; this node does not establish them.
+
+properties:
+  compatible:
+    const: google,shiba-apm-mailbox-clock
+
+  reg:
+    maxItems: 1
+    description: CMU_APM at 0x15400000, size 0x8000
+
+  "#clock-cells":
+    const: 0
+    description: The single retained mailbox PCLK.
+
+  clocks:
+    items:
+      - description: Actual PLL_ALV_DIV2_APM input before the local FUNC path
+
+  clock-names:
+    const: pll-alv-div2
+
+  power-domains:
+    maxItems: 1
+    description: |
+      Real owner of register accessibility and retained power for this path.
+      Must not require this mailbox provider in order to resume or retain it.
+
+  assigned-clocks: false
+  assigned-clock-parents: false
+  assigned-clock-rates: false
+  resets: false
+
+required:
+  - compatible
+  - reg
+  - "#clock-cells"
+  - clocks
+  - clock-names
+  - power-domains
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@15400000 {
+        compatible = "google,shiba-apm-mailbox-clock";
+        reg = <0x15400000 0x8000>;
+        #clock-cells = <0>;
+        clocks = <&pll_alv_div2_apm>;
+        clock-names = "pll-alv-div2";
+        power-domains = <&apm_domain>;
+    };

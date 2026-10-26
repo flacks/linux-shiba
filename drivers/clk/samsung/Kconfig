@@ -137,3 +137,16 @@ config SHIBA_HSI0_USB2_CLOCKS
 	  while bound. Refuse unsupported inherited routes; do not retune PLLs,
 	  muxes or dividers. This is not complete Zuma CMU or suspend support.
 	  Say N unless performing Shiba bring-up with a recovery channel.
+
+config SHIBA_APM_MAILBOX_CLOCK
+	bool "Shiba retained APM mailbox clock"
+	depends on ARM64 && ARCH_EXYNOS && OF && COMMON_CLK
+	depends on PM && PM_GENERIC_DOMAINS && !PM_SLEEP
+	depends on !SHIBA_APM_CLOCK_SNAPSHOT
+	help
+	  Hold only the observed Shiba FUNC and mailbox PCLK gates with a real
+	  PLL_ALV_DIV2_APM input and retained powered domain. Refuse unsupported
+	  inherited routes; leave PLL, mux, divider, controller and QCH state
+	  unchanged. Missing physical input/domain and firmware ownership still
+	  block board activation. Not complete Zuma CMU or suspend support.
+	  Say N unless performing Shiba bring-up with a recovery channel.
