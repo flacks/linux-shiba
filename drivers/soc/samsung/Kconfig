@@ -7,6 +7,20 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_APM_CLOCK_SNAPSHOT
+	bool "Bounded Shiba CMU_APM configuration snapshot"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SHIBA_BOOT_WDT_HANDOFF && !EXYNOS_ACPM_PROTOCOL && !MAILBOX
+	help
+	  Read seven source-identified CMU_APM control registers twice on the
+	  exact stock Shiba/TOP/mailbox DT resource identities. Reserve only
+	  CMU_APM, release it before printing, and report observed changes.
+	  No mailbox, SRAM, PMU, queue, clock, power or IRQ state is changed.
+	  This is not a clock provider, live rate measurement or lifetime hold.
+	  CMU reads rely on the stock AP-accessible boot handoff; absence of
+	  observed changes does not establish firmware or power ownership.
+	  Leave disabled outside this temporary bring-up diagnostic.
+
 config SHIBA_ACPM_SNAPSHOT
 	bool "Bounded Shiba resident ACPM descriptor snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP

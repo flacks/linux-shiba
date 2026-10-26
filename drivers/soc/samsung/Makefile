@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
 
+obj-$(CONFIG_SHIBA_APM_CLOCK_SNAPSHOT) += shiba-apm-clock-snapshot.o
 obj-$(CONFIG_SHIBA_ACPM_SNAPSHOT) += shiba-acpm-snapshot.o
 obj-$(CONFIG_SHIBA_HSI2C11_ADAPTER) += shiba-hsi2c11-adapter.o
 obj-$(CONFIG_SHIBA_HSI0_CLOCK_SNAPSHOT) += shiba-hsi0-clock-snapshot.o
