@@ -120,25 +120,32 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 
 	if (msg->chan_id >= exynos_mbox->mbox->num_chans) {
 		dev_err(dev, "Invalid channel ID %d\n", msg->chan_id);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out;
 	}
 
 	if (msg->chan_type != EXYNOS_MBOX_CHAN_TYPE_DOORBELL) {
 		dev_err(dev, "Unsupported channel type [%d]\n", msg->chan_type);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out;
 	}
 
-	if (!(exynos_mbox->data->tx_mask & BIT(msg->chan_id)))
-		return -EOPNOTSUPP;
+	if (!(exynos_mbox->data->tx_mask & BIT(msg->chan_id))) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
 
 	ret = exynos_mbox_polling_ready(exynos_mbox);
 	if (ret)
-		return ret;
+		goto out;
 
 	/* Ring the doorbell */
 	writel(BIT(msg->chan_id) << exynos_mbox->data->intgr_shift,
 	       exynos_mbox->regs + exynos_mbox->data->intgr);
 
+out:
+	/* Nonzero callback returns retain the request for a later core retry. */
+	msg->result = ret;
 	return 0;
 }
 

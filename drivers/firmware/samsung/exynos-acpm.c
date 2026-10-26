@@ -125,6 +125,9 @@ struct acpm_rx_data {
  * struct acpm_chan - driver internal representation of a channel.
  * @cl:		mailbox client.
  * @chan:	mailbox channel.
+ * @mbox_msg:	persistent doorbell request, protected by tx_lock.
+ * @tx_slots:	empty mailbox queue capacity recorded at binding.
+ * @transport_dead: latched transport failure or retirement; no automatic retry.
  * @acpm:	pointer to driver private data.
  * @tx:		TX queue. The enqueue is done by the host.
  *			- front index is written by the host.
@@ -148,6 +151,9 @@ struct acpm_rx_data {
 struct acpm_chan {
 	struct mbox_client cl;
 	struct mbox_chan *chan;
+	struct exynos_mbox_msg mbox_msg;
+	unsigned int tx_slots;
+	bool transport_dead;
 	struct acpm_info *acpm;
 	struct acpm_queue tx;
 	struct acpm_queue rx;
@@ -489,6 +495,85 @@ static int acpm_wait_for_message_response(struct acpm_chan *achan,
 	return acpm_dequeue_by_polling(achan, xfer);
 }
 
+/* Caller holds tx_lock. Normal teardown still requires quiesced consumers. */
+static void acpm_close_mbox(struct acpm_chan *achan)
+{
+	struct mbox_chan *chan = achan->chan;
+
+	achan->transport_dead = true;
+	achan->chan = NULL;
+	/* Abort directly: an ACK would submit the next queued request first. */
+	if (!IS_ERR_OR_NULL(chan))
+		mbox_free_channel(chan);
+}
+
+/* Probe-time binding only; a failed transport requires a fresh instance. */
+static int acpm_request_mbox(struct acpm_chan *achan)
+{
+	struct mbox_chan *chan;
+
+	if (achan->transport_dead)
+		return -ESHUTDOWN;
+
+	achan->cl.dev = achan->acpm->dev;
+	/* Restore ACK mode if this virtual channel was previously freed. */
+	achan->cl.knows_txdone = true;
+	chan = mbox_request_channel(&achan->cl, 0);
+	if (IS_ERR(chan))
+		return PTR_ERR(chan);
+
+	achan->chan = chan;
+	/* Fresh binding resets the core queue. This does not count active_req. */
+	achan->tx_slots = mbox_chan_tx_slots_available(chan);
+	if (!achan->tx_slots) {
+		guard(mutex)(&achan->tx_lock);
+		acpm_close_mbox(achan);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+/* Caller holds tx_lock; Exynos consumes each typed request synchronously. */
+static int acpm_send_doorbell(struct acpm_chan *achan, unsigned int id)
+{
+	struct exynos_mbox_msg *msg = &achan->mbox_msg;
+	int ret;
+
+	msg->chan_id = id;
+	msg->chan_type = EXYNOS_MBOX_CHAN_TYPE_DOORBELL;
+	msg->result = -EINPROGRESS;
+	ret = mbox_send_message(achan->chan, msg);
+	if (ret < 0)
+		goto abort;
+
+	/* A nonnegative token proves queue acceptance, not provider execution. */
+	switch (msg->result) {
+	case 0:
+		break;
+	case -EINVAL:
+	case -EOPNOTSUPP:
+	case -EIO:
+		ret = msg->result;
+		goto abort;
+	default:
+		ret = -EIO;
+		goto abort;
+	}
+	if (mbox_chan_tx_slots_available(achan->chan) != achan->tx_slots) {
+		ret = -EIO;
+		goto abort;
+	}
+
+	mbox_client_txdone(achan->chan, 0);
+	return 0;
+
+abort:
+	/* SRAM publication may already be visible; do not replay or roll it back. */
+	acpm_close_mbox(achan);
+	return ret;
+}
+
 /**
  * acpm_do_xfer() - do one transfer.
  * @handle:	pointer to the acpm handle.
@@ -499,7 +584,6 @@ static int acpm_wait_for_message_response(struct acpm_chan *achan,
 int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 {
 	struct acpm_info *acpm = handle_to_acpm_info(handle);
-	struct exynos_mbox_msg msg;
 	struct acpm_chan *achan;
 	u32 idx, tx_front;
 	int ret;
@@ -524,10 +608,15 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 		return -EOPNOTSUPP;
 	}
 
-	msg.chan_id = xfer->acpm_chan_id;
-	msg.chan_type = EXYNOS_MBOX_CHAN_TYPE_DOORBELL;
-
 	scoped_guard(mutex, &achan->tx_lock) {
+		if (achan->transport_dead || !achan->chan)
+			return -ESHUTDOWN;
+		/* Only this serialized producer may use the freshly bound queue. */
+		if (mbox_chan_tx_slots_available(achan->chan) != achan->tx_slots) {
+			acpm_close_mbox(achan);
+			return -EIO;
+		}
+
 		tx_front = readl(achan->tx.front);
 		if (tx_front >= achan->qlen)
 			return -EIO;
@@ -548,11 +637,9 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 		/* Advance TX front. */
 		writel(idx, achan->tx.front);
 
-		ret = mbox_send_message(achan->chan, (void *)&msg);
-		if (ret < 0)
+		ret = acpm_send_doorbell(achan, xfer->acpm_chan_id);
+		if (ret)
 			return ret;
-
-		mbox_client_txdone(achan->chan, 0);
 	}
 
 	return acpm_wait_for_message_response(achan, xfer);
@@ -728,9 +815,14 @@ static void acpm_free_mbox_chans(void *data)
 	struct acpm_info *acpm = data;
 	u32 i;
 
-	for (i = 0; i < acpm->num_chans; i++)
-		if (!IS_ERR_OR_NULL(acpm->chans[i].chan))
-			mbox_free_channel(acpm->chans[i].chan);
+	for (i = 0; i < acpm->num_chans; i++) {
+		struct acpm_chan *achan = &acpm->chans[i];
+
+		if (!achan->admitted)
+			continue;
+		guard(mutex)(&achan->tx_lock);
+		acpm_close_mbox(achan);
+	}
 }
 
 /**
@@ -792,10 +884,9 @@ static int acpm_channels_init(struct acpm_info *acpm)
 
 		if (!achan->admitted)
 			continue;
-		achan->cl.dev = dev;
-		achan->chan = mbox_request_channel(&achan->cl, 0);
-		if (IS_ERR(achan->chan))
-			return PTR_ERR(achan->chan);
+		ret = acpm_request_mbox(achan);
+		if (ret)
+			return ret;
 	}
 
 	return 0;
