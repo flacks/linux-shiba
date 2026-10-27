@@ -139,7 +139,6 @@ struct acpm_rx_data {
  *			- rear index is written by the host.
  * @tx_lock:	protects TX queue.
  * @rx_lock:	protects legacy polling capture and sequence slots.
- * @rx_atomic_lock: protects the same state for a bounded RX profile.
  * @qlen:	queue length. Applies to both TX/RX queues.
  * @mlen:	message length. Applies to both TX/RX queues.
  * @seqnum:	sequence number of the last message enqueued on TX queue.
@@ -161,7 +160,6 @@ struct acpm_chan {
 	struct acpm_queue rx;
 	struct mutex tx_lock;
 	struct mutex rx_lock;
-	raw_spinlock_t rx_atomic_lock;
 
 	unsigned int qlen;
 	unsigned int mlen;
@@ -186,6 +184,8 @@ struct acpm_chan {
  * @rx_headroom:	RX-front spacing required before publishing a request.
  * @channel_policy: optional restricted descriptor admission policy.
  * @rx_limits: optional receive work limits for the restricted table ABI.
+ * @rx_atomic_lock: bounded-profile controller RX/slot/publication guard.
+ * @rx_error: first terminal bounded-profile error, protected by rx_atomic_lock.
  */
 struct acpm_info {
 	struct acpm_shmem __iomem *shmem;
@@ -198,6 +198,8 @@ struct acpm_info {
 	u8 rx_headroom;
 	const struct acpm_channel_policy *channel_policy;
 	const struct acpm_rx_limits *rx_limits;
+	raw_spinlock_t rx_atomic_lock;
+	int rx_error;
 };
 
 /**
@@ -255,7 +257,7 @@ struct acpm_match_data {
 static void acpm_rx_lock(struct acpm_chan *achan, unsigned long *flags)
 {
 	if (achan->acpm->rx_limits)
-		raw_spin_lock_irqsave(&achan->rx_atomic_lock, *flags);
+		raw_spin_lock_irqsave(&achan->acpm->rx_atomic_lock, *flags);
 	else
 		mutex_lock(&achan->rx_lock);
 }
@@ -263,7 +265,7 @@ static void acpm_rx_lock(struct acpm_chan *achan, unsigned long *flags)
 static void acpm_rx_unlock(struct acpm_chan *achan, unsigned long flags)
 {
 	if (achan->acpm->rx_limits)
-		raw_spin_unlock_irqrestore(&achan->rx_atomic_lock, flags);
+		raw_spin_unlock_irqrestore(&achan->acpm->rx_atomic_lock, flags);
 	else
 		mutex_unlock(&achan->rx_lock);
 }
@@ -273,6 +275,18 @@ DEFINE_LOCK_GUARD_1(acpm_rx, struct acpm_chan,
 		    acpm_rx_unlock(_T->lock, _T->flags),
 		    unsigned long flags
 );
+
+/* Caller holds the selected RX guard; retirement never reclaims wire slots. */
+static int acpm_rx_fail_locked(struct acpm_chan *achan, int error)
+{
+	struct acpm_info *acpm = achan->acpm;
+
+	if (!acpm->rx_limits)
+		return error;
+	if (!acpm->rx_error)
+		acpm->rx_error = error;
+	return acpm->rx_error;
+}
 
 /**
  * acpm_get_saved_rx() - get the response if it was already saved.
@@ -310,12 +324,14 @@ static int acpm_capture_rx(struct acpm_chan *achan)
 	struct acpm_rx_data *rx_data;
 	u32 front, rear, seqnum;
 
+	if (achan->acpm->rx_limits && achan->acpm->rx_error)
+		return achan->acpm->rx_error;
 	if (achan->qlen < 2 || !achan->mlen || achan->mlen % sizeof(u32))
-		return -EIO;
+		return acpm_rx_fail_locked(achan, -EIO);
 	front = readl(achan->rx.front);
 	rear = readl(achan->rx.rear);
 	if (front >= achan->qlen || rear >= achan->qlen)
-		return -EIO;
+		return acpm_rx_fail_locked(achan, -EIO);
 	if (front == rear)
 		return 0;
 
@@ -323,18 +339,18 @@ static int acpm_capture_rx(struct acpm_chan *achan)
 		addr = achan->rx.base + (size_t)achan->mlen * rear;
 		seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, readl(addr));
 		if (!seqnum || !test_bit(seqnum - 1, achan->bitmap_seqnum))
-			return -EIO;
+			return acpm_rx_fail_locked(achan, -EIO);
 		rx_data = &achan->rx_data[seqnum - 1];
 		if (rx_data->completed)
-			return -EIO;
+			return acpm_rx_fail_locked(achan, -EIO);
 		if (rx_data->rxcnt > achan->mlen / sizeof(u32) ||
 		    rx_data->rxcnt > rx_data->cmdcnt ||
 		    (rx_data->rxcnt && !rx_data->cmd))
-			return -EIO;
+			return acpm_rx_fail_locked(achan, -EIO);
 		if (rx_data->rxcnt) {
 			__ioread32_copy(rx_data->cmd, addr, rx_data->rxcnt);
 			if (FIELD_GET(ACPM_PROTOCOL_SEQNUM, rx_data->cmd[0]) != seqnum)
-				return -EIO;
+				return acpm_rx_fail_locked(achan, -EIO);
 		}
 		/* Publish the copied payload before the polling waiter observes it. */
 		smp_store_release(&rx_data->completed, true);
@@ -371,6 +387,43 @@ static int acpm_get_rx(struct acpm_chan *achan, const struct acpm_xfer *xfer,
 	return 0;
 }
 
+/* Caller holds the controller RX guard; success linearizes copy and release. */
+static int acpm_complete_rx_locked(struct acpm_chan *achan,
+				   const struct acpm_xfer *xfer, u32 seqnum)
+{
+	if (achan->acpm->rx_error)
+		return achan->acpm->rx_error;
+	if (!achan->rx_data[seqnum - 1].completed)
+		return -EINPROGRESS;
+	acpm_get_saved_rx(achan, xfer, seqnum);
+	clear_bit_unlock(seqnum - 1, achan->bitmap_seqnum);
+	return 0;
+}
+
+static int acpm_dequeue_bounded(struct acpm_chan *achan,
+				const struct acpm_xfer *xfer)
+{
+	u32 seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, xfer->txd[0]);
+	ktime_t timeout = ktime_add_us(ktime_get(), ACPM_POLL_TIMEOUT_US);
+	int ret;
+
+	do {
+		scoped_guard(acpm_rx, achan) {
+			ret = acpm_capture_rx(achan);
+			if (!ret)
+				ret = acpm_complete_rx_locked(achan, xfer, seqnum);
+		}
+		if (ret != -EINPROGRESS)
+			return ret;
+		udelay(20);
+	} while (ktime_before(ktime_get(), timeout));
+
+	/* Resolve completion or another error before committing a timeout. */
+	guard(acpm_rx)(achan);
+	ret = acpm_complete_rx_locked(achan, xfer, seqnum);
+	return ret == -EINPROGRESS ? acpm_rx_fail_locked(achan, -ETIME) : ret;
+}
+
 /**
  * acpm_dequeue_by_polling() - RX dequeue by polling.
  * @achan:	ACPM channel info.
@@ -386,6 +439,9 @@ static int acpm_dequeue_by_polling(struct acpm_chan *achan,
 	ktime_t timeout;
 	u32 seqnum;
 	int ret;
+
+	if (achan->acpm->rx_limits)
+		return acpm_dequeue_bounded(achan, xfer);
 
 	seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, xfer->txd[0]);
 
@@ -477,6 +533,8 @@ static int acpm_prepare_xfer_locked(struct acpm_chan *achan,
 	unsigned long size = ACPM_SEQNUM_MAX - 1;
 	unsigned long bit = achan->seqnum;
 
+	if (achan->acpm->rx_limits && achan->acpm->rx_error)
+		return achan->acpm->rx_error;
 	bit = find_next_zero_bit(achan->bitmap_seqnum, size, bit);
 	if (bit >= size) {
 		bit = find_first_zero_bit(achan->bitmap_seqnum, size);
@@ -520,8 +578,24 @@ static int acpm_prepare_xfer(struct acpm_chan *achan,
 	if (ret == -EBUSY)
 		dev_err_ratelimited(achan->acpm->dev,
 				    "ACPM sequence number pool exhausted\n");
-	WARN_ON_ONCE(ret == -EIO);
+	WARN_ON_ONCE(!achan->acpm->rx_limits && ret == -EIO);
 	return ret;
+}
+
+/* Caller holds TX mutex; claim and SRAM publication precede retirement or fail. */
+static int acpm_enqueue_bounded(struct acpm_chan *achan,
+				const struct acpm_xfer *xfer, u32 front, u32 next)
+{
+	int ret;
+
+	guard(acpm_rx)(achan);
+	ret = acpm_prepare_xfer_locked(achan, xfer);
+	if (ret)
+		return ret;
+	__iowrite32_copy(achan->tx.base + (size_t)achan->mlen * front,
+			 xfer->txd, xfer->txcnt);
+	writel(next, achan->tx.front);
+	return 0;
 }
 
 /**
@@ -545,6 +619,10 @@ static void acpm_close_mbox(struct acpm_chan *achan)
 {
 	struct mbox_chan *chan = achan->chan;
 
+	if (achan->acpm->rx_limits) {
+		guard(acpm_rx)(achan);
+		acpm_rx_fail_locked(achan, -ESHUTDOWN);
+	}
 	achan->transport_dead = true;
 	achan->chan = NULL;
 	/* Abort directly: an ACK would submit the next queued request first. */
@@ -654,6 +732,11 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 	}
 
 	scoped_guard(mutex, &achan->tx_lock) {
+		if (acpm->rx_limits) {
+			guard(acpm_rx)(achan);
+			if (acpm->rx_error)
+				return acpm->rx_error;
+		}
 		if (achan->transport_dead || !achan->chan)
 			return -ESHUTDOWN;
 		/* Only this serialized producer may use the freshly bound queue. */
@@ -668,20 +751,30 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 		idx = (tx_front + 1) % achan->qlen;
 
 		ret = acpm_wait_for_queue_slots(achan, idx);
-		if (ret)
+		if (ret) {
+			if (acpm->rx_limits) {
+				guard(acpm_rx)(achan);
+				if (acpm->rx_error)
+					return acpm->rx_error;
+			}
 			return ret;
+		}
 
-		ret = acpm_prepare_xfer(achan, xfer);
-		if (ret)
-			return ret;
+		if (acpm->rx_limits) {
+			ret = acpm_enqueue_bounded(achan, xfer, tx_front, idx);
+			if (ret)
+				return ret;
+		} else {
+			ret = acpm_prepare_xfer(achan, xfer);
+			if (ret)
+				return ret;
+			/* Write TX command and advance TX front. */
+			__iowrite32_copy(achan->tx.base + achan->mlen * tx_front,
+					 xfer->txd, xfer->txcnt);
+			writel(idx, achan->tx.front);
+		}
 
-		/* Write TX command. */
-		__iowrite32_copy(achan->tx.base + achan->mlen * tx_front,
-				 xfer->txd, xfer->txcnt);
-
-		/* Advance TX front. */
-		writel(idx, achan->tx.front);
-
+		/* An already-published request may ring after RX retirement. */
 		ret = acpm_send_doorbell(achan, xfer->acpm_chan_id);
 		if (ret)
 			return ret;
@@ -1042,7 +1135,6 @@ static int acpm_channels_init(struct acpm_info *acpm)
 			return ret;
 
 		mutex_init(&achan->rx_lock);
-		raw_spin_lock_init(&achan->rx_atomic_lock);
 		mutex_init(&achan->tx_lock);
 	}
 
@@ -1118,6 +1210,7 @@ static int acpm_probe(struct platform_device *pdev)
 	acpm->rx_headroom = match_data->rx_headroom;
 	acpm->channel_policy = match_data->channel_policy;
 	acpm->rx_limits = match_data->rx_limits;
+	raw_spin_lock_init(&acpm->rx_atomic_lock);
 	if (acpm->channel_policy &&
 	    (!acpm->channel_policy->mask ||
 	     acpm->channel_policy->mask & ~GENMASK(15, 0)))
