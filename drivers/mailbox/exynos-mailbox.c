@@ -5,18 +5,25 @@
  * Copyright 2024 Linaro Ltd.
  */
 
+#include <linux/align.h>
 #include <linux/bitops.h>
 #include <linux/bits.h>
 #include <linux/clk.h>
 #include <linux/io.h>
+#include <linux/ioport.h>
+#include <linux/interrupt.h>
 #include <linux/mailbox_controller.h>
 #include <linux/mailbox/exynos-message.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 
 #define EXYNOS_MBOX_INTMR0		0x28	/* Interrupt Mask Register 0 */
+#define EXYNOS_MBOX_INTCR0		0x24	/* Interrupt Clear Register 0 */
+#define EXYNOS_MBOX_INTSR0		0x2c	/* Raw Interrupt Status 0 */
+#define EXYNOS_MBOX_INTMSR0		0x30	/* Masked Interrupt Status 0 */
 #define EXYNOS_MBOX_INTGR1		0x40	/* Interrupt Generation Register 1 */
 
 #define EXYNOS_MBOX_INTMR0_MASK		GENMASK(15, 0)
@@ -45,6 +52,7 @@
  *			capability).
  * @tx_mask:		channel IDs admitted for doorbells.
  * @preserve_irq_mask:	check polling bits without modifying the IRQ mask.
+ * @rx_mask:		opt-in aggregate RX logical IDs; zero keeps TX-only ABI.
  */
 struct exynos_mbox_driver_data {
 	u32 intgr;
@@ -54,6 +62,7 @@ struct exynos_mbox_driver_data {
 	int num_chans;
 	u32 tx_mask;
 	bool preserve_irq_mask;
+	u32 rx_mask;
 };
 
 /**
@@ -61,11 +70,28 @@ struct exynos_mbox_driver_data {
  * @regs:	mailbox registers base address.
  * @mbox:	pointer to the mailbox controller.
  * @data:	pointer to driver platform-specific data.
+ * @rx_lock:	serializes RX state and opt-in TX doorbells.
+ * @rx_enabled:	the aggregate RX endpoint is running.
+ * @rx_retired:	latches retirement; a new controller instance is required.
+ * @rx_bound:	the aggregate endpoint holds a client reference.
+ * @irq:		dedicated aggregate RX interrupt.
+ * @rx_pending:	owned logical IDs handed from hard IRQ to its thread.
+ * @rx_fault:	latched negative errno for lost receive ownership.
+ * @rx_fault_reported: the fault notification was handed to the bound client.
  */
 struct exynos_mbox {
 	void __iomem *regs;
 	struct mbox_controller *mbox;
 	const struct exynos_mbox_driver_data *data;
+	/* Protects RX lifetime, pending IDs and opt-in TX doorbells. */
+	spinlock_t rx_lock;
+	bool rx_enabled;
+	bool rx_retired;
+	bool rx_bound;
+	int irq;
+	u32 rx_pending;
+	int rx_fault;
+	bool rx_fault_reported;
 };
 
 static const struct exynos_mbox_driver_data exynos850_mbox_data = {
@@ -95,6 +121,14 @@ static int exynos_mbox_validate_data(const struct exynos_mbox_driver_data *data)
 
 	if (data->preserve_irq_mask && data->tx_mask & ~data->intmr_mask)
 		return -EINVAL;
+	if (data->rx_mask) {
+		if (!data->preserve_irq_mask || data->num_chans != 16 ||
+		    data->intgr != EXYNOS_MBOX_INTGR1 || data->intgr_shift ||
+		    data->intmr != EXYNOS_MBOX_INTMR0 ||
+		    data->rx_mask & ~GENMASK(data->num_chans - 1, 0) ||
+		    data->rx_mask & data->tx_mask)
+			return -EINVAL;
+	}
 
 	return 0;
 }
@@ -102,13 +136,168 @@ static int exynos_mbox_validate_data(const struct exynos_mbox_driver_data *data)
 static int exynos_mbox_polling_ready(struct exynos_mbox *exynos_mbox)
 {
 	const struct exynos_mbox_driver_data *data = exynos_mbox->data;
+	u32 mask;
 
 	/* A mask observation does not serialize firmware updates. */
-	if (data->preserve_irq_mask &&
-	    (readl(exynos_mbox->regs + data->intmr) & data->tx_mask) != data->tx_mask)
-		return -EIO;
+	if (data->preserve_irq_mask) {
+		mask = readl(exynos_mbox->regs + data->intmr);
+		if (data->rx_mask &&
+		    (mask & GENMASK(15, 0)) != (~data->rx_mask & GENMASK(15, 0)))
+			return -EIO;
+		if (!data->rx_mask && (mask & data->tx_mask) != data->tx_mask)
+			return -EIO;
+	}
 
 	return 0;
+}
+
+/* Caller holds rx_lock. IRQ shutdown waits for any current callback separately. */
+static void exynos_mbox_rx_retire(struct exynos_mbox *b)
+{
+	b->rx_retired = true;
+	b->rx_pending = 0;
+	b->rx_fault = -EIO;
+	if (b->rx_enabled) {
+		b->rx_enabled = false;
+		disable_irq_nosync(b->irq);
+	}
+}
+
+static int exynos_mbox_rx_startup(struct mbox_chan *chan)
+{
+	struct exynos_mbox *b = dev_get_drvdata(chan->mbox->dev);
+	unsigned long flags;
+	int ret = 0;
+
+	if (chan != &b->mbox->chans[b->data->num_chans])
+		return 0;
+	if (!chan->cl || !chan->cl->rx_callback)
+		return -EINVAL;
+
+	spin_lock_irqsave(&b->rx_lock, flags);
+	if (b->rx_retired)
+		ret = -ESHUTDOWN;
+	else if (b->rx_bound)
+		ret = -EBUSY;
+	else
+		ret = exynos_mbox_polling_ready(b);
+	if (!ret) {
+		b->rx_bound = true;
+		b->rx_enabled = true;
+	}
+	spin_unlock_irqrestore(&b->rx_lock, flags);
+	if (!ret)
+		enable_irq(b->irq);
+	return ret;
+}
+
+static void exynos_mbox_rx_shutdown(struct mbox_chan *chan)
+{
+	struct exynos_mbox *b = dev_get_drvdata(chan->mbox->dev);
+	unsigned long flags;
+	bool enabled;
+
+	if (chan != &b->mbox->chans[b->data->num_chans])
+		return;
+	spin_lock_irqsave(&b->rx_lock, flags);
+	b->rx_retired = true;
+	b->rx_bound = false;
+	enabled = b->rx_enabled;
+	b->rx_enabled = false;
+	spin_unlock_irqrestore(&b->rx_lock, flags);
+	if (enabled)
+		disable_irq_nosync(b->irq);
+	synchronize_irq(b->irq);
+}
+
+static void exynos_mbox_rx_stop(void *data)
+{
+	struct exynos_mbox *b = data;
+
+	exynos_mbox_rx_shutdown(&b->mbox->chans[b->data->num_chans]);
+}
+
+static irqreturn_t exynos_mbox_rx_irq(int irq, void *data)
+{
+	struct exynos_mbox *b = data;
+	unsigned long flags;
+	u32 pending = 0;
+	bool fault = false;
+
+	spin_lock_irqsave(&b->rx_lock, flags);
+	if (b->rx_enabled && b->rx_bound && !b->rx_retired) {
+		if (exynos_mbox_polling_ready(b)) {
+			fault = true;
+		} else {
+			pending = readl(b->regs + EXYNOS_MBOX_INTMSR0);
+			fault = pending & ~b->data->rx_mask;
+		}
+		if (fault)
+			exynos_mbox_rx_retire(b);
+		else
+			b->rx_pending |= pending;
+	}
+	spin_unlock_irqrestore(&b->rx_lock, flags);
+	return fault || pending ? IRQ_WAKE_THREAD : IRQ_NONE;
+}
+
+static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
+{
+	struct exynos_mbox *b = data;
+	struct mbox_chan *chan = &b->mbox->chans[b->data->num_chans];
+	struct exynos_mbox_rx_msg msg = { .phase = EXYNOS_MBOX_RX_PENDING };
+	unsigned long flags;
+	bool acked = false;
+	u32 pending = 0;
+
+	spin_lock_irqsave(&b->rx_lock, flags);
+	if (b->rx_bound && b->rx_fault && !b->rx_fault_reported) {
+		msg.phase = EXYNOS_MBOX_RX_FAULT;
+		msg.result = b->rx_fault;
+		b->rx_fault_reported = true;
+	} else if (b->rx_enabled && b->rx_bound && !b->rx_retired) {
+		pending = b->rx_pending;
+	}
+	b->rx_pending = 0;
+	spin_unlock_irqrestore(&b->rx_lock, flags);
+	if (msg.phase == EXYNOS_MBOX_RX_FAULT) {
+		mbox_chan_received_data(chan, &msg);
+		return IRQ_HANDLED;
+	}
+	if (!pending)
+		return IRQ_HANDLED;
+
+	msg.pending = pending;
+	mbox_chan_received_data(chan, &msg);
+	spin_lock_irqsave(&b->rx_lock, flags);
+	if (b->rx_enabled && !b->rx_retired) {
+		if (exynos_mbox_polling_ready(b)) {
+			exynos_mbox_rx_retire(b);
+		} else {
+			writel(pending, b->regs + EXYNOS_MBOX_INTCR0);
+			/* Raw status flushes W1C; reassertion is not an ACK failure. */
+			readl(b->regs + EXYNOS_MBOX_INTSR0);
+			acked = true;
+		}
+	}
+	if (b->rx_bound && b->rx_fault && !b->rx_fault_reported) {
+		msg.pending = 0;
+		msg.phase = EXYNOS_MBOX_RX_FAULT;
+		msg.result = b->rx_fault;
+		b->rx_fault_reported = true;
+	} else {
+		msg.phase = EXYNOS_MBOX_RX_PENDING;
+	}
+	spin_unlock_irqrestore(&b->rx_lock, flags);
+	if (acked) {
+		msg.pending = pending;
+		msg.result = 0;
+		msg.phase = EXYNOS_MBOX_RX_RESCAN;
+		mbox_chan_received_data(chan, &msg);
+	} else if (msg.phase == EXYNOS_MBOX_RX_FAULT) {
+		mbox_chan_received_data(chan, &msg);
+	}
+	return IRQ_HANDLED;
 }
 
 static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
@@ -116,9 +305,17 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 	struct device *dev = chan->mbox->dev;
 	struct exynos_mbox *exynos_mbox = dev_get_drvdata(dev);
 	struct exynos_mbox_msg *msg = data;
+	unsigned long flags;
+	bool wake = false;
 	int ret;
 
-	if (msg->chan_id >= exynos_mbox->mbox->num_chans) {
+	if (exynos_mbox->data->rx_mask &&
+	    chan == &exynos_mbox->mbox->chans[exynos_mbox->data->num_chans]) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
+	if (msg->chan_id >= exynos_mbox->data->num_chans) {
 		dev_err(dev, "Invalid channel ID %d\n", msg->chan_id);
 		ret = -EINVAL;
 		goto out;
@@ -135,13 +332,29 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 		goto out;
 	}
 
-	ret = exynos_mbox_polling_ready(exynos_mbox);
-	if (ret)
-		goto out;
-
-	/* Ring the doorbell */
-	writel(BIT(msg->chan_id) << exynos_mbox->data->intgr_shift,
-	       exynos_mbox->regs + exynos_mbox->data->intgr);
+	if (exynos_mbox->data->rx_mask) {
+		spin_lock_irqsave(&exynos_mbox->rx_lock, flags);
+		if (!exynos_mbox->rx_enabled || exynos_mbox->rx_retired) {
+			ret = -ESHUTDOWN;
+		} else {
+			ret = exynos_mbox_polling_ready(exynos_mbox);
+			if (ret) {
+				exynos_mbox_rx_retire(exynos_mbox);
+				wake = true;
+			} else {
+				writel(BIT(msg->chan_id) << exynos_mbox->data->intgr_shift,
+				       exynos_mbox->regs + exynos_mbox->data->intgr);
+			}
+		}
+		spin_unlock_irqrestore(&exynos_mbox->rx_lock, flags);
+		if (wake)
+			irq_wake_thread(exynos_mbox->irq, exynos_mbox);
+	} else {
+		ret = exynos_mbox_polling_ready(exynos_mbox);
+		if (!ret)
+			writel(BIT(msg->chan_id) << exynos_mbox->data->intgr_shift,
+			       exynos_mbox->regs + exynos_mbox->data->intgr);
+	}
 
 out:
 	/* Nonzero callback returns retain the request for a later core retry. */
@@ -153,10 +366,23 @@ static const struct mbox_chan_ops exynos_mbox_chan_ops = {
 	.send_data = exynos_mbox_send_data,
 };
 
+static const struct mbox_chan_ops exynos_mbox_rx_chan_ops = {
+	.send_data = exynos_mbox_send_data,
+	.startup = exynos_mbox_rx_startup,
+	.shutdown = exynos_mbox_rx_shutdown,
+};
+
 static struct mbox_chan *exynos_mbox_of_xlate(struct mbox_controller *mbox,
 					      const struct of_phandle_args *sp)
 {
+	struct exynos_mbox *exynos_mbox = dev_get_drvdata(mbox->dev);
 	int i;
+
+	if (exynos_mbox->data->rx_mask) {
+		if (sp->args_count != 1 || sp->args[0] >= mbox->num_chans)
+			return ERR_PTR(-EINVAL);
+		return &mbox->chans[sp->args[0]];
+	}
 
 	if (sp->args_count != 0)
 		return ERR_PTR(-EINVAL);
@@ -194,7 +420,8 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 	struct mbox_controller *mbox;
 	struct mbox_chan *chans;
 	struct clk *pclk;
-	int ret;
+	struct resource *res;
+	int ret, irq = 0;
 
 	data = device_get_match_data(&pdev->dev);
 	if (!data)
@@ -203,6 +430,15 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 	ret = exynos_mbox_validate_data(data);
 	if (ret)
 		return dev_err_probe(dev, ret, "Invalid mailbox policy.\n");
+	if (data->rx_mask) {
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+		if (!res || res->end < res->start || !IS_ALIGNED(res->start, sizeof(u32)) ||
+		    resource_size(res) < EXYNOS_MBOX_INTGR1 + sizeof(u32))
+			return -EINVAL;
+		irq = platform_get_irq(pdev, 0);
+		if (irq < 0)
+			return irq;
+	}
 
 	exynos_mbox = devm_kzalloc(dev, sizeof(*exynos_mbox), GFP_KERNEL);
 	if (!exynos_mbox)
@@ -212,7 +448,8 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 	if (!mbox)
 		return -ENOMEM;
 
-	chans = devm_kcalloc(dev, data->num_chans, sizeof(*chans), GFP_KERNEL);
+	chans = devm_kcalloc(dev, data->num_chans + !!data->rx_mask,
+			     sizeof(*chans), GFP_KERNEL);
 	if (!chans)
 		return -ENOMEM;
 
@@ -226,10 +463,12 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 				     "Failed to enable clock.\n");
 
 	exynos_mbox->data = data;
-	mbox->num_chans = data->num_chans;
+	exynos_mbox->irq = irq;
+	spin_lock_init(&exynos_mbox->rx_lock);
+	mbox->num_chans = data->num_chans + !!data->rx_mask;
 	mbox->chans = chans;
 	mbox->dev = dev;
-	mbox->ops = &exynos_mbox_chan_ops;
+	mbox->ops = data->rx_mask ? &exynos_mbox_rx_chan_ops : &exynos_mbox_chan_ops;
 	mbox->of_xlate = exynos_mbox_of_xlate;
 
 	exynos_mbox->mbox = mbox;
@@ -245,7 +484,18 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 		writel(data->intmr_mask, exynos_mbox->regs + data->intmr);
 	}
 
-	return devm_mbox_controller_register(dev, mbox);
+	if (data->rx_mask) {
+		ret = devm_request_threaded_irq(dev, irq, exynos_mbox_rx_irq,
+						exynos_mbox_rx_thread,
+						IRQF_ONESHOT | IRQF_NO_AUTOEN,
+						dev_name(dev), exynos_mbox);
+		if (ret)
+			return ret;
+	}
+	ret = devm_mbox_controller_register(dev, mbox);
+	if (ret || !data->rx_mask)
+		return ret;
+	return devm_add_action_or_reset(dev, exynos_mbox_rx_stop, exynos_mbox);
 }
 
 static struct platform_driver exynos_mbox_driver = {

@@ -22,4 +22,25 @@ struct exynos_mbox_msg {
 	int result;
 };
 
+enum exynos_mbox_rx_phase {
+	EXYNOS_MBOX_RX_PENDING,
+	EXYNOS_MBOX_RX_RESCAN,
+	EXYNOS_MBOX_RX_FAULT,
+};
+
+/*
+ * Aggregate RX notification; callbacks retain no pointer to this stack object.
+ * PENDING runs before W1C so a client can copy buffer payloads. RESCAN follows
+ * W1C and a posted-write flush; the client must recheck/drain queue SRAM before
+ * returning, covering arrivals between its first inspection and the clear.
+ * Callbacks obey the mailbox API's atomic-context contract. Process copied RAM
+ * later; do not defer the SRAM rescan or free the RX endpoint in its callback.
+ * FAULT carries a negative result and no pending bits; the instance is retired.
+ */
+struct exynos_mbox_rx_msg {
+	unsigned int pending;
+	enum exynos_mbox_rx_phase phase;
+	int result;
+};
+
 #endif /* _LINUX_EXYNOS_MESSAGE_H_ */
