@@ -199,6 +199,8 @@ struct acpm_info {
  * struct acpm_channel_policy - opt-in admission for the 16-channel table ABI.
  * @mask: nonempty set of queue IDs that this driver may open.
  *
+ * Admitted payloads and index words must be disjoint from one another and the
+ * configuration header/table. Unopened queue and buffer offsets remain opaque.
  * This does not establish firmware, clock or mailbox IRQ-mask ownership.
  */
 struct acpm_channel_policy {
@@ -678,6 +680,84 @@ static bool acpm_sram_range(size_t size, size_t offset, size_t count, size_t str
 	return !stride || count <= (size - offset) / stride;
 }
 
+struct acpm_sram_span {
+	size_t offset;
+	size_t size;
+};
+
+static bool acpm_spans_overlap(const struct acpm_sram_span *a,
+			       const struct acpm_sram_span *b)
+{
+	if (!a->size || !b->size)
+		return false;
+	if (a->offset <= b->offset)
+		return b->offset - a->offset < a->size;
+	return a->offset - b->offset < b->size;
+}
+
+static void acpm_chan_spans(const struct acpm_chan *achan,
+			    struct acpm_sram_span spans[6])
+{
+	const void __iomem *addresses[] = {
+		achan->tx.base, achan->rx.base, achan->tx.front,
+		achan->tx.rear, achan->rx.front, achan->rx.rear,
+	};
+	u32 i;
+
+	/* All extents have already passed acpm_sram_range(). */
+	for (i = 0; i < 6; i++) {
+		spans[i].offset = (const u8 __iomem *)addresses[i] -
+				 (const u8 __iomem *)achan->acpm->sram_base;
+		spans[i].size = i < 2 ? (size_t)achan->qlen * achan->mlen : sizeof(u32);
+	}
+}
+
+static int acpm_validate_layout(struct acpm_info *acpm, u32 table_offset)
+{
+	struct acpm_sram_span metadata[] = {
+		{
+			.offset = (u8 __iomem *)acpm->shmem - (u8 __iomem *)acpm->sram_base,
+			.size = sizeof(*acpm->shmem),
+		}, {
+			.offset = table_offset,
+			.size = (size_t)acpm->num_chans * sizeof(struct acpm_chan_shmem),
+		},
+	};
+	struct acpm_sram_span spans[6], previous[6];
+	u32 i, j, k, n;
+
+	if (!acpm->channel_policy)
+		return 0;
+
+	/* Validate cached admitted geometry, not firmware coherence or opaque buffers. */
+	if (acpm_spans_overlap(&metadata[0], &metadata[1]))
+		return -EINVAL;
+
+	for (i = 0; i < acpm->num_chans; i++) {
+		if (!acpm->chans[i].admitted)
+			continue;
+		acpm_chan_spans(&acpm->chans[i], spans);
+		for (j = 0; j < 6; j++) {
+			for (k = 0; k < 2; k++)
+				if (acpm_spans_overlap(&spans[j], &metadata[k]))
+					return -EINVAL;
+			for (k = 0; k < j; k++)
+				if (acpm_spans_overlap(&spans[j], &spans[k]))
+					return -EINVAL;
+		}
+		for (n = 0; n < i; n++) {
+			if (!acpm->chans[n].admitted)
+				continue;
+			acpm_chan_spans(&acpm->chans[n], previous);
+			for (j = 0; j < 6; j++)
+				for (k = 0; k < 6; k++)
+					if (acpm_spans_overlap(&spans[j], &previous[k]))
+						return -EINVAL;
+		}
+	}
+	return 0;
+}
+
 static int acpm_chan_admission(const struct acpm_channel_policy *policy,
 			       const struct acpm_chan_shmem *s, u32 index)
 {
@@ -864,6 +944,15 @@ static int acpm_channels_init(struct acpm_info *acpm)
 		ret = acpm_chan_shmem_get_params(achan, chan_shmem, i);
 		if (ret)
 			return ret;
+	}
+
+	ret = acpm_validate_layout(acpm, offset);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < acpm->num_chans; i++) {
+		struct acpm_chan *achan = &acpm->chans[i];
+
 		if (!achan->admitted)
 			continue;
 
