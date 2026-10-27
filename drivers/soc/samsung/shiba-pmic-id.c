@@ -190,7 +190,7 @@ static int __init shiba_pmic_indices(struct shiba_pmic_io *io, u32 *v)
 static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 					 struct shiba_pmic_result *r)
 {
-	u32 initial[4], current[4], tx_next, rx_next, status, mask;
+	u32 initial[4], observed[4], tx_next, rx_next, status, mask;
 	unsigned int i, poll;
 	int ret;
 
@@ -215,8 +215,8 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	if (!ret)
 		ret = shiba_pmic_context(io, r, false);
 	if (!ret)
-		ret = shiba_pmic_indices(io, current);
-	if (ret || memcmp(initial, current, sizeof(initial)))
+		ret = shiba_pmic_indices(io, observed);
+	if (ret || memcmp(initial, observed, sizeof(initial)))
 		return ret ?: -EAGAIN;
 	ret = pmic_read(io, io->mbox, 0x2c, &status);
 	if (ret || status & PMIC_BIT)
@@ -235,8 +235,8 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	if (!ret)
 		ret = shiba_pmic_context(io, r, false);
 	if (!ret)
-		ret = shiba_pmic_indices(io, current);
-	if (ret || memcmp(initial, current, sizeof(initial)))
+		ret = shiba_pmic_indices(io, observed);
+	if (ret || memcmp(initial, observed, sizeof(initial)))
 		return ret ?: -EAGAIN;
 	ret = pmic_read(io, io->mbox, 0x2c, &status);
 	if (ret || status & PMIC_BIT)
@@ -261,7 +261,7 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	r->doorbell = true;
 	r->phase = 5;
 	for (poll = 0; poll < 4096; poll++) {
-		ret = shiba_pmic_indices(io, current);
+		ret = shiba_pmic_indices(io, observed);
 		if (!ret)
 			ret = pmic_read(io, io->mbox, 0x28, &mask);
 		if (!ret)
@@ -269,11 +269,11 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 		if (ret)
 			return ret;
 		r->mask_after = mask;
-		if (mask != io->mask || current[1] != tx_next || current[2] != initial[2] ||
-		    (current[0] != initial[0] && current[0] != tx_next) ||
-		    (current[3] != initial[3] && current[3] != rx_next))
+		if (mask != io->mask || observed[1] != tx_next || observed[2] != initial[2] ||
+		    (observed[0] != initial[0] && observed[0] != tx_next) ||
+		    (observed[3] != initial[3] && observed[3] != rx_next))
 			return -EUCLEAN;
-		if (current[0] == tx_next && current[3] == rx_next && status & PMIC_BIT)
+		if (observed[0] == tx_next && observed[3] == rx_next && status & PMIC_BIT)
 			break;
 		usleep_range(20, 40);
 	}
@@ -296,9 +296,9 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	if (r->response[0] != r->request[0] || r->response[2] != r->request[2] ||
 	    r->response[3] != r->request[3] || r->response[1] & 0x00ff00ff)
 		return -EPROTO;
-	ret = shiba_pmic_indices(io, current);
-	if (ret || current[0] != tx_next || current[1] != tx_next ||
-	    current[2] != initial[2] || current[3] != rx_next)
+	ret = shiba_pmic_indices(io, observed);
+	if (ret || observed[0] != tx_next || observed[1] != tx_next ||
+	    observed[2] != initial[2] || observed[3] != rx_next)
 		return ret ?: -EAGAIN;
 	ret = shiba_pmic_context(io, r, false);
 	if (!ret)
@@ -321,9 +321,9 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	ret = pmic_read(io, io->mbox, 0x2c, &status);
 	if (ret || status & PMIC_BIT)
 		return ret ?: -EAGAIN;
-	ret = shiba_pmic_indices(io, current);
-	if (ret || current[0] != tx_next || current[1] != tx_next ||
-	    current[2] != rx_next || current[3] != rx_next)
+	ret = shiba_pmic_indices(io, observed);
+	if (ret || observed[0] != tx_next || observed[1] != tx_next ||
+	    observed[2] != rx_next || observed[3] != rx_next)
 		return ret ?: -EAGAIN;
 	ret = shiba_pmic_context(io, r, false);
 	if (!ret)
