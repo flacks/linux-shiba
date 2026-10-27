@@ -7,6 +7,25 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_PMIC_ID
+	bool "Single bounded Shiba S2MPG14 CHIPID transaction"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
+	depends on SHIBA_BOOT_WDT_HANDOFF && !EXYNOS_ACPM_PROTOCOL && !MAILBOX
+	depends on !SHIBA_APM_CLOCK_SNAPSHOT && !SHIBA_APM_BOOT_CLOCK
+	depends on !SHIBA_APM_MAILBOX_CLOCK && !SHIBA_ACPM_INVENTORY && !SHIBA_ACPM_SNAPSHOT
+	depends on !SHIBA_MAILBOX_HANDOFF
+	help
+	  Issue one fixed IPC2/Speedy0 common-register 0x0b read on exact stock
+	  Shiba resources and the measured channel2 layout. Require empty rings,
+	  two-element headroom, supported inherited clocks and a verified
+	  watchdog feed. Check the same 250ms/five-second-cutoff access window
+	  before each MMIO read/write. Preserve the interrupt mask; ACK only
+	  bit2 after the matched response. Errors are terminal, with no retry,
+	  ring repair or reusable provider. No PMIC write or IRQ is requested.
+	  Boot observations and software checks do not establish sustained
+	  firmware/clock ownership or abort hung MMIO. RAM diagnostics only.
+
 config SHIBA_MAILBOX_HANDOFF
 	bool "Bounded read-only Shiba mailbox handoff capture"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
