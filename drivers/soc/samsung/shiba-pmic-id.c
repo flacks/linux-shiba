@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * One boot-only S2MPG14 CHIPID read, not a reusable ACPM provider.
+ * Fixed boot-only S2MPG14 reads, not a reusable ACPM provider.
  * ABI: Google soc/gs 057ab18a9cc0e318538b419eafc565a7fbe1d320;
  * channel2 layout measured by Shiba captures33/49, access observed by55.
  * No retry, mask/clock/power write, foreign queue drain or IRQ registration.
  * Boot access and software deadlines do not fence firmware or hung MMIO.
  */
-#define pr_fmt(fmt) "shiba-pmic-id: " fmt
+#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+#define PMIC_DIAG_NAME "shiba-pmic-rails"
+#else
+#define PMIC_DIAG_NAME "shiba-pmic-id"
+#endif
+#define pr_fmt(fmt) PMIC_DIAG_NAME ": " fmt
 
 #include <linux/delay.h>
 #include <linux/init.h>
@@ -47,18 +52,28 @@ static const u32 pmic_indices[] = {
 	PMIC_TX_REAR, PMIC_TX_FRONT, PMIC_RX_REAR, PMIC_RX_FRONT,
 };
 
+#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+/* FUNC_READ, Speedy0, PMIC bank1; unique sequence60..63, no reuse. */
+static const u32 pmic_commands[] = {
+	0x003c013d, 0x003d0133, 0x003e0132, 0x003f0144,
+};
+#else
+static const u32 pmic_commands[] = {0x003f000b};
+#endif
+
 struct shiba_pmic_io {
 	void __iomem *cmu, *mbox, *sram;
 	u64 watchdog, expires;
 	u32 route[ARRAY_SIZE(pmic_cmu_offsets)], mask;
-	unsigned int writes;
+	unsigned int writes, completed;
 };
 
 struct shiba_pmic_result {
 	u64 uptime_ms;
 	u32 request[4], response[4], mask_after, status_after;
 	u32 route_after[ARRAY_SIZE(pmic_cmu_offsets)];
-	unsigned int phase, words;
+	unsigned int phase, words, writes;
+	int result;
 	bool published, doorbell, consumed, ack;
 };
 
@@ -188,14 +203,15 @@ static int __init shiba_pmic_indices(struct shiba_pmic_io *io, u32 *v)
 }
 
 static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
-					 struct shiba_pmic_result *r)
+					 struct shiba_pmic_result *r,
+					 u32 command)
 {
 	u32 initial[4], observed[4], tx_next, rx_next, status, mask;
 	unsigned int i, poll;
 	int ret;
 
 	r->phase = 1;
-	ret = shiba_pmic_context(io, r, true);
+	ret = shiba_pmic_context(io, r, !io->completed);
 	if (!ret)
 		ret = shiba_pmic_layout(io);
 	if (!ret)
@@ -221,8 +237,8 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	ret = pmic_read(io, io->mbox, 0x2c, &status);
 	if (ret || status & PMIC_BIT)
 		return ret ?: -EBUSY;
-	/* FUNC_READ=0, TOP=0, Speedy0, CHIPID=0x0b; one sequence, no reuse. */
-	r->request[0] = 0x003f000b;
+	/* Only the compile-time fixed request list reaches this boot-only path. */
+	r->request[0] = command;
 	r->request[3] = ktime_get_boottime_ns() / NSEC_PER_MSEC;
 	r->phase = 2;
 	for (i = 0; i < 4; i++) {
@@ -368,14 +384,42 @@ put:
 	return ret;
 }
 
+static void __init shiba_pmic_log(const struct shiba_pmic_io *io,
+				  const struct shiba_pmic_result *r,
+				  unsigned int sample)
+{
+	unsigned int i;
+
+#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+	pr_info("sample=%u type=1 reg=%02x\n", sample, pmic_commands[sample] & 0xff);
+#endif
+	pr_info("transaction result=%d phase=%u uptime_ms=%llu words=%u writes=%u published=%u doorbell=%u consumed=%u ack=%u mask=%08x mask_after=%08x status_after=%08x\n",
+		r->result, r->phase, r->uptime_ms, r->words, r->writes, r->published,
+		r->doorbell, r->consumed, r->ack, io->mask, r->mask_after, r->status_after);
+	pr_info("request=%08x,%08x,%08x,%08x response=%08x,%08x,%08x,%08x\n",
+		r->request[0], r->request[1], r->request[2], r->request[3],
+		r->response[0], r->response[1], r->response[2], r->response[3]);
+	for (i = 0; i < ARRAY_SIZE(pmic_cmu_offsets); i++)
+		pr_info("route offset=%04x before=%08x after=%08x\n",
+			pmic_cmu_offsets[i], io->route[i], r->route_after[i]);
+#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+	pr_info("sample_complete sample=%u result=%d channel=2 speedy=0 type=1 reg=%02x value_valid=%u value=%02x firmware_return=%02x\n",
+		sample, r->result, pmic_commands[sample] & 0xff, !r->result,
+		(r->response[1] >> 8) & 0xff, r->response[1] >> 24);
+#else
+	pr_info("complete result=%d channel=2 speedy=0 type=0 reg=0b value_valid=%u value=%02x firmware_return=%02x; one request, no retry\n",
+		r->result, !r->result, (r->response[1] >> 8) & 0xff, r->response[1] >> 24);
+#endif
+}
+
 static int __init shiba_pmic_id_init(void)
 {
 	struct shiba_pmic_io io = {};
-	struct shiba_pmic_result r = {};
+	struct shiba_pmic_result r[ARRAY_SIZE(pmic_commands)] = {};
 	const resource_size_t bases[] = {PMIC_CMU_BASE, PMIC_MBOX_BASE, PMIC_SRAM_BASE};
 	const resource_size_t sizes[] = {PMIC_CMU_SIZE, PMIC_MBOX_SIZE, PMIC_SRAM_SIZE};
 	void __iomem *maps[3] = {};
-	unsigned int claimed = 0, mapped = 0, i;
+	unsigned int claimed = 0, mapped = 0, attempted = 0, i, before;
 	u64 now;
 	int ret;
 
@@ -399,7 +443,7 @@ static int __init shiba_pmic_id_init(void)
 	if (now >= io.expires)
 		return -ETIME;
 	for (i = 0; i < 3; i++) {
-		if (!request_mem_region(bases[i], sizes[i], "shiba-pmic-id")) {
+		if (!request_mem_region(bases[i], sizes[i], PMIC_DIAG_NAME)) {
 			ret = -EBUSY;
 			goto cleanup;
 		}
@@ -416,8 +460,17 @@ static int __init shiba_pmic_id_init(void)
 	io.cmu = maps[0];
 	io.mbox = maps[1];
 	io.sram = maps[2];
-	r.uptime_ms = ktime_get_boottime_ns() / NSEC_PER_MSEC;
-	ret = shiba_pmic_transaction(&io, &r);
+	for (i = 0; i < ARRAY_SIZE(pmic_commands); i++) {
+		r[i].uptime_ms = ktime_get_boottime_ns() / NSEC_PER_MSEC;
+		before = io.writes;
+		attempted++;
+		ret = shiba_pmic_transaction(&io, &r[i], pmic_commands[i]);
+		r[i].result = ret;
+		r[i].writes = io.writes - before;
+		if (ret)
+			break;
+		io.completed++;
+	}
 cleanup:
 	while (mapped)
 		iounmap(maps[--mapped]);
@@ -425,17 +478,16 @@ cleanup:
 		claimed--;
 		release_mem_region(bases[claimed], sizes[claimed]);
 	}
-	pr_info("transaction result=%d phase=%u uptime_ms=%llu words=%u writes=%u published=%u doorbell=%u consumed=%u ack=%u mask=%08x mask_after=%08x status_after=%08x\n",
-		ret, r.phase, r.uptime_ms, r.words, io.writes, r.published, r.doorbell,
-		r.consumed, r.ack, io.mask, r.mask_after, r.status_after);
-	pr_info("request=%08x,%08x,%08x,%08x response=%08x,%08x,%08x,%08x\n",
-		r.request[0], r.request[1], r.request[2], r.request[3],
-		r.response[0], r.response[1], r.response[2], r.response[3]);
-	for (i = 0; i < ARRAY_SIZE(pmic_cmu_offsets); i++)
-		pr_info("route offset=%04x before=%08x after=%08x\n",
-			pmic_cmu_offsets[i], io.route[i], r.route_after[i]);
-	pr_info("complete result=%d channel=2 speedy=0 type=0 reg=0b value_valid=%u value=%02x firmware_return=%02x; one request, no retry\n",
-		ret, !ret, (r.response[1] >> 8) & 0xff, r.response[1] >> 24);
+#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+	for (i = 0; i < attempted; i++)
+		shiba_pmic_log(&io, &r[i], i);
+	pr_info("complete result=%d requested=4 attempted=%u completed=%u writes=%u; fixed rail reads, no retry\n",
+		ret, attempted, io.completed, io.writes);
+#else
+	if (!attempted)
+		r[0].result = ret;
+	shiba_pmic_log(&io, &r[0], 0);
+#endif
 	return ret;
 }
 late_initcall(shiba_pmic_id_init);

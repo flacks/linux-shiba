@@ -7,6 +7,24 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_PMIC_RAILS_READ
+	bool "Fixed bounded Shiba S2MPG14 USB-rail control reads"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
+	depends on SHIBA_BOOT_WDT_HANDOFF && !EXYNOS_ACPM_PROTOCOL && !MAILBOX
+	depends on !SHIBA_APM_CLOCK_SNAPSHOT && !SHIBA_APM_BOOT_CLOCK
+	depends on !SHIBA_APM_MAILBOX_CLOCK && !SHIBA_ACPM_INVENTORY && !SHIBA_ACPM_SNAPSHOT
+	depends on !SHIBA_MAILBOX_HANDOFF && !SHIBA_PMIC_ID
+	help
+	  Read four fixed PMIC bank1 registers for USB LDO19/9/8 control
+	  state, including the separate LDO8 enable field. Unique sequence
+	  numbers share one 250ms/five-second-cutoff budget and inherited
+	  route/mask baseline. Continue only after a completely verified
+	  matched response; any failure terminates the batch. At most32 IPC
+	  stores, no PMIC register, mask, clock or power writes, no retry,
+	  ring repair, IRQ or reusable provider. This observes programmed
+	  selectors and modes, not measured output. RAM diagnostics only.
+
 config SHIBA_PMIC_ID
 	bool "Single bounded Shiba S2MPG14 CHIPID transaction"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
