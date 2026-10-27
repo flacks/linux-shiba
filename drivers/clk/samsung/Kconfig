@@ -142,13 +142,15 @@ config SHIBA_APM_MAILBOX_CLOCK
 	bool "Shiba retained APM mailbox clock"
 	depends on ARM64 && ARCH_EXYNOS && OF && COMMON_CLK
 	depends on PM && PM_GENERIC_DOMAINS && !PM_SLEEP
+	depends on !CPU_IDLE && !HOTPLUG_CPU
 	depends on !SHIBA_APM_CLOCK_SNAPSHOT
 	help
 	  Hold only the observed Shiba FUNC and mailbox PCLK gates with a real
 	  PLL_ALV_DIV2_APM input and retained powered domain. Refuse unsupported
 	  inherited routes; leave PLL, mux, divider, controller and QCH state
 	  unchanged. Missing physical input/domain and firmware ownership still
-	  block board activation. Not complete Zuma CMU or suspend support.
+	  block board activation. CPU idle, CPU hotplug and system sleep remain
+	  excluded until firmware mailbox ownership is coordinated.
 	  Say N unless performing Shiba bring-up with a recovery channel.
 
 config SHIBA_APM_BOOT_CLOCK
