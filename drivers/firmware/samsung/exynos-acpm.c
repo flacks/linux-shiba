@@ -29,6 +29,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/types.h>
 
 #include "exynos-acpm.h"
@@ -137,7 +138,8 @@ struct acpm_rx_data {
  *			- front index is written by the firmware.
  *			- rear index is written by the host.
  * @tx_lock:	protects TX queue.
- * @rx_lock:	protects RX capture and sequence-slot initialization/consumption.
+ * @rx_lock:	protects legacy polling capture and sequence slots.
+ * @rx_atomic_lock: protects the same state for a bounded RX profile.
  * @qlen:	queue length. Applies to both TX/RX queues.
  * @mlen:	message length. Applies to both TX/RX queues.
  * @seqnum:	sequence number of the last message enqueued on TX queue.
@@ -159,6 +161,7 @@ struct acpm_chan {
 	struct acpm_queue rx;
 	struct mutex tx_lock;
 	struct mutex rx_lock;
+	raw_spinlock_t rx_atomic_lock;
 
 	unsigned int qlen;
 	unsigned int mlen;
@@ -182,6 +185,7 @@ struct acpm_chan {
  * @num_chans:	number of channels available for this controller.
  * @rx_headroom:	RX-front spacing required before publishing a request.
  * @channel_policy: optional restricted descriptor admission policy.
+ * @rx_limits: optional receive work limits for the restricted table ABI.
  */
 struct acpm_info {
 	struct acpm_shmem __iomem *shmem;
@@ -193,6 +197,7 @@ struct acpm_info {
 	u32 num_chans;
 	u8 rx_headroom;
 	const struct acpm_channel_policy *channel_policy;
+	const struct acpm_rx_limits *rx_limits;
 };
 
 /**
@@ -208,11 +213,30 @@ struct acpm_channel_policy {
 };
 
 /**
+ * struct acpm_rx_limits - explicit work limits for an opt-in RX profile.
+ * @max_qlen: maximum number of entries in each admitted ring.
+ * @max_message_words: maximum message/cache size in 32-bit words.
+ * @max_batch_messages: maximum sum of qlen - 1 over admitted channels.
+ * @max_batch_words: maximum sum of (qlen - 1) * message words.
+ *
+ * Limits come from match data, never firmware. They bound one front snapshot
+ * per admitted channel, not repeated rescans, MMIO latency or interrupt rate.
+ * No current compatible selects these limits or an aggregate RX consumer.
+ */
+struct acpm_rx_limits {
+	u32 max_qlen;
+	u32 max_message_words;
+	u32 max_batch_messages;
+	u32 max_batch_words;
+};
+
+/**
  * struct acpm_match_data - of_device_id data.
  * @initdata_base:	offset in SRAM where the channels configuration resides.
  * @acpm_clk_dev_name:	clock child name, or NULL to register no clock child.
  * @rx_headroom:	RX-front spacing, one or two entries.
  * @channel_policy: NULL preserves legacy descriptor admission.
+ * @rx_limits: NULL preserves unbounded, mutex-protected legacy polling.
  * @populate_children: register child devices described in DT.
  */
 struct acpm_match_data {
@@ -220,11 +244,35 @@ struct acpm_match_data {
 	const char *acpm_clk_dev_name;
 	u8 rx_headroom;
 	const struct acpm_channel_policy *channel_policy;
+	const struct acpm_rx_limits *rx_limits;
 	bool populate_children;
 };
 
 #define client_to_acpm_chan(c) container_of(c, struct acpm_chan, cl)
 #define handle_to_acpm_info(h) container_of(h, struct acpm_info, handle)
+
+/* The immutable profile selects one lock for the channel's entire lifetime. */
+static void acpm_rx_lock(struct acpm_chan *achan, unsigned long *flags)
+{
+	if (achan->acpm->rx_limits)
+		raw_spin_lock_irqsave(&achan->rx_atomic_lock, *flags);
+	else
+		mutex_lock(&achan->rx_lock);
+}
+
+static void acpm_rx_unlock(struct acpm_chan *achan, unsigned long flags)
+{
+	if (achan->acpm->rx_limits)
+		raw_spin_unlock_irqrestore(&achan->rx_atomic_lock, flags);
+	else
+		mutex_unlock(&achan->rx_lock);
+}
+
+DEFINE_LOCK_GUARD_1(acpm_rx, struct acpm_chan,
+		    acpm_rx_lock(_T->lock, &_T->flags),
+		    acpm_rx_unlock(_T->lock, _T->flags),
+		    unsigned long flags
+);
 
 /**
  * acpm_get_saved_rx() - get the response if it was already saved.
@@ -232,7 +280,7 @@ struct acpm_match_data {
  * @xfer:	reference to the transfer to get response for.
  * @tx_seqnum:	xfer TX sequence number.
  *
- * Caller holds rx_lock through response copy and sequence-slot release.
+ * Caller holds the profile's RX lock through copy and sequence-slot release.
  */
 static void acpm_get_saved_rx(struct acpm_chan *achan,
 			      const struct acpm_xfer *xfer, u32 tx_seqnum)
@@ -250,9 +298,10 @@ static void acpm_get_saved_rx(struct acpm_chan *achan,
 }
 
 /*
- * Caller holds rx_lock. Capture one front snapshot into persistent sequence-slot
- * buffers, never caller memory. Work is bounded by the validated ring geometry;
- * this mutex-protected path has no IRQ latency budget or firmware ownership proof.
+ * Caller holds the profile's RX lock. Capture one front snapshot into persistent
+ * sequence-slot buffers, never caller memory. An opt-in profile bounds geometry
+ * before binding. Legacy polling retains its mutex and allocation-sized limits.
+ * Neither path establishes firmware ownership or a measured IRQ latency budget.
  * A failed batch may have published a valid prefix, but never advances RX rear.
  */
 static int acpm_capture_rx(struct acpm_chan *achan)
@@ -311,7 +360,7 @@ static int acpm_get_rx(struct acpm_chan *achan, const struct acpm_xfer *xfer,
 	int ret;
 
 	*native_match = false;
-	guard(mutex)(&achan->rx_lock);
+	guard(acpm_rx)(achan);
 	ret = acpm_capture_rx(achan);
 	if (ret)
 		return ret;
@@ -353,7 +402,7 @@ static int acpm_dequeue_by_polling(struct acpm_chan *achan,
 		 * synchronized.
 		 */
 		if (smp_load_acquire(&achan->rx_data[seqnum - 1].completed)) {
-			guard(mutex)(&achan->rx_lock);
+			guard(acpm_rx)(achan);
 			/* Retrieve payload if another thread cached it for us */
 			if (!native_match)
 				acpm_get_saved_rx(achan, xfer, seqnum);
@@ -414,31 +463,25 @@ static int acpm_wait_for_queue_slots(struct acpm_chan *achan, u32 next_tx_front)
 }
 
 /**
- * acpm_prepare_xfer() - prepare a transfer before writing the message to the
- * TX queue.
+ * acpm_prepare_xfer_locked() - initialize a sequence slot under the RX lock.
  * @achan:	ACPM channel info.
  * @xfer:	reference to the transfer being prepared.
  *
  * Return: 0 on success, -errno otherwise.
  */
-static int acpm_prepare_xfer(struct acpm_chan *achan,
-			     const struct acpm_xfer *xfer)
+static int acpm_prepare_xfer_locked(struct acpm_chan *achan,
+				    const struct acpm_xfer *xfer)
 {
 	struct acpm_rx_data *rx_data;
 	u32 *txd = (u32 *)xfer->txd;
 	unsigned long size = ACPM_SEQNUM_MAX - 1;
 	unsigned long bit = achan->seqnum;
 
-	/* Lock order is tx_lock then rx_lock; capture never takes tx_lock. */
-	guard(mutex)(&achan->rx_lock);
 	bit = find_next_zero_bit(achan->bitmap_seqnum, size, bit);
 	if (bit >= size) {
 		bit = find_first_zero_bit(achan->bitmap_seqnum, size);
-		if (bit >= size) {
-			dev_err_ratelimited(achan->acpm->dev,
-					    "ACPM sequence number pool exhausted\n");
+		if (bit >= size)
 			return -EBUSY;
-		}
 	}
 
 	/*
@@ -447,7 +490,7 @@ static int acpm_prepare_xfer(struct acpm_chan *achan,
 	 * A loop is unnecessary because allocations are strictly serialized
 	 * by tx_lock.
 	 */
-	if (WARN_ON_ONCE(test_and_set_bit_lock(bit, achan->bitmap_seqnum)))
+	if (test_and_set_bit_lock(bit, achan->bitmap_seqnum))
 		return -EIO;
 
 	/* Flag the index based on seqnum. (seqnum: 1~63, bitmap: 0~62) */
@@ -463,6 +506,22 @@ static int acpm_prepare_xfer(struct acpm_chan *achan,
 	rx_data->rxcnt = xfer->rxcnt;
 
 	return 0;
+}
+
+static int acpm_prepare_xfer(struct acpm_chan *achan,
+			     const struct acpm_xfer *xfer)
+{
+	int ret;
+
+	/* Lock order is TX mutex then RX lock; capture never takes TX mutex. */
+	scoped_guard(acpm_rx, achan)
+		ret = acpm_prepare_xfer_locked(achan, xfer);
+	/* Diagnostics may stall on a console; keep them outside the atomic lock. */
+	if (ret == -EBUSY)
+		dev_err_ratelimited(achan->acpm->dev,
+				    "ACPM sequence number pool exhausted\n");
+	WARN_ON_ONCE(ret == -EIO);
+	return ret;
 }
 
 /**
@@ -767,6 +826,41 @@ static int acpm_chan_admission(const struct acpm_channel_policy *policy,
 	return 1;
 }
 
+/* Validate all admitted geometry before allocating caches or binding transport. */
+static int acpm_validate_rx_limits(const struct acpm_info *acpm)
+{
+	const struct acpm_rx_limits *limits = acpm->rx_limits;
+	u32 messages, words, i;
+
+	if (!limits)
+		return 0;
+	if (!acpm->channel_policy || limits->max_qlen < 2 ||
+	    !limits->max_message_words || !limits->max_batch_messages ||
+	    !limits->max_batch_words)
+		return -EINVAL;
+
+	messages = limits->max_batch_messages;
+	words = limits->max_batch_words;
+	for (i = 0; i < acpm->num_chans; i++) {
+		const struct acpm_chan *achan = &acpm->chans[i];
+		u32 entries, message_words;
+
+		if (!achan->admitted)
+			continue;
+		if (achan->qlen < 2 || achan->qlen > limits->max_qlen ||
+		    !achan->mlen || achan->mlen % sizeof(u32) ||
+		    achan->mlen / sizeof(u32) > limits->max_message_words)
+			return -EINVAL;
+		entries = achan->qlen - 1;
+		message_words = achan->mlen / sizeof(u32);
+		if (entries > messages || entries > words / message_words)
+			return -EINVAL;
+		messages -= entries;
+		words -= entries * message_words;
+	}
+	return 0;
+}
+
 /**
  * acpm_chan_shmem_get_params() - get channel parameters and addresses of the
  * TX/RX queues.
@@ -933,6 +1027,9 @@ static int acpm_channels_init(struct acpm_info *acpm)
 	ret = acpm_validate_layout(acpm, offset);
 	if (ret)
 		return ret;
+	ret = acpm_validate_rx_limits(acpm);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < acpm->num_chans; i++) {
 		struct acpm_chan *achan = &acpm->chans[i];
@@ -945,6 +1042,7 @@ static int acpm_channels_init(struct acpm_info *acpm)
 			return ret;
 
 		mutex_init(&achan->rx_lock);
+		raw_spin_lock_init(&achan->rx_atomic_lock);
 		mutex_init(&achan->tx_lock);
 	}
 
@@ -1019,6 +1117,7 @@ static int acpm_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -EINVAL, "Invalid RX headroom.\n");
 	acpm->rx_headroom = match_data->rx_headroom;
 	acpm->channel_policy = match_data->channel_policy;
+	acpm->rx_limits = match_data->rx_limits;
 	if (acpm->channel_policy &&
 	    (!acpm->channel_policy->mask ||
 	     acpm->channel_policy->mask & ~GENMASK(15, 0)))
