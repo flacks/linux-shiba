@@ -21,6 +21,22 @@ config SHIBA_APM_CLOCK_SNAPSHOT
 	  observed changes does not establish firmware or power ownership.
 	  Leave disabled outside this temporary bring-up diagnostic.
 
+config SHIBA_ACPM_INVENTORY
+	bool "Bounded Shiba firmware plugin and buffer inventory"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SHIBA_BOOT_WDT_HANDOFF && !EXYNOS_ACPM_PROTOCOL && !MAILBOX
+	depends on !SHIBA_ACPM_SNAPSHOT
+	help
+	  Interpret two bounded samples of firmware-claimed plugin/name and
+	  named-buffer metadata on the exact stock Shiba SRAM resource. Cap
+	  plugins at 16, names at 32 bytes, list nodes at 32 and word reads at
+	  1536 per sample. Reject out-of-range pointers, duplicate nodes/cycles,
+	  excessive work and observed metadata changes. Payload addresses remain
+	  opaque. No queue, mailbox, clock, reset, PMIC or firmware write occurs.
+	  Unmap and release SRAM before printing hexadecimal metadata names.
+	  The reference ABI, power, coherence and ownership remain unproven.
+	  Leave disabled outside this temporary bring-up diagnostic.
+
 config SHIBA_ACPM_SNAPSHOT
 	bool "Bounded Shiba resident ACPM descriptor snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
