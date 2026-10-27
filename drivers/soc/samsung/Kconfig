@@ -7,6 +7,24 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_MAILBOX_HANDOFF
+	bool "Bounded read-only Shiba mailbox handoff capture"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
+	depends on SHIBA_BOOT_WDT_HANDOFF && !EXYNOS_ACPM_PROTOCOL && !MAILBOX
+	depends on !SHIBA_APM_CLOCK_SNAPSHOT && !SHIBA_APM_BOOT_CLOCK
+	depends on !SHIBA_APM_MAILBOX_CLOCK && !SHIBA_ACPM_INVENTORY && !SHIBA_ACPM_SNAPSHOT
+	help
+	  After a verified watchdog feed, sample the inherited APM clock route
+	  and mailbox interrupt mask/raw/masked status twice, 100 ms apart.
+	  Check readiness and a one-second deadline before every MMIO read;
+	  stop at least five seconds before the published stop-feeding cutoff.
+	  Reserve both exact Shiba resources and release them before printing.
+	  No IRQ, ACK, mask, doorbell, SRAM, PMIC or clock/power write occurs.
+	  Sequential observations do not establish coherence, atomic status,
+	  firmware ownership or a physical lifetime hold. Software checks cannot
+	  abort a hung MMIO read. Leave disabled outside this RAM diagnostic.
+
 config SHIBA_APM_CLOCK_SNAPSHOT
 	bool "Bounded Shiba CMU_APM configuration snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
