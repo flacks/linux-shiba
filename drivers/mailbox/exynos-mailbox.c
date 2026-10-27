@@ -9,6 +9,7 @@
 #include <linux/bitops.h>
 #include <linux/bits.h>
 #include <linux/clk.h>
+#include <linux/errno.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
 #include <linux/interrupt.h>
@@ -246,9 +247,12 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 {
 	struct exynos_mbox *b = data;
 	struct mbox_chan *chan = &b->mbox->chans[b->data->num_chans];
-	struct exynos_mbox_rx_msg msg = { .phase = EXYNOS_MBOX_RX_PENDING };
+	struct exynos_mbox_rx_msg msg = {
+		.phase = EXYNOS_MBOX_RX_PENDING,
+		.client_result = -EINPROGRESS,
+	};
 	unsigned long flags;
-	bool acked = false;
+	bool acked = false, notify_fault = false;
 	u32 pending = 0;
 
 	spin_lock_irqsave(&b->rx_lock, flags);
@@ -272,7 +276,7 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 	mbox_chan_received_data(chan, &msg);
 	spin_lock_irqsave(&b->rx_lock, flags);
 	if (b->rx_enabled && !b->rx_retired) {
-		if (exynos_mbox_polling_ready(b)) {
+		if (msg.client_result || exynos_mbox_polling_ready(b)) {
 			exynos_mbox_rx_retire(b);
 		} else {
 			writel(pending, b->regs + EXYNOS_MBOX_INTCR0);
@@ -281,23 +285,33 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 			acked = true;
 		}
 	}
-	if (b->rx_bound && b->rx_fault && !b->rx_fault_reported) {
-		msg.pending = 0;
-		msg.phase = EXYNOS_MBOX_RX_FAULT;
-		msg.result = b->rx_fault;
-		b->rx_fault_reported = true;
-	} else {
-		msg.phase = EXYNOS_MBOX_RX_PENDING;
-	}
 	spin_unlock_irqrestore(&b->rx_lock, flags);
 	if (acked) {
-		msg.pending = pending;
-		msg.result = 0;
-		msg.phase = EXYNOS_MBOX_RX_RESCAN;
+		msg = (struct exynos_mbox_rx_msg) {
+			.pending = pending,
+			.phase = EXYNOS_MBOX_RX_RESCAN,
+			.client_result = -EINPROGRESS,
+		};
 		mbox_chan_received_data(chan, &msg);
-	} else if (msg.phase == EXYNOS_MBOX_RX_FAULT) {
-		mbox_chan_received_data(chan, &msg);
+		spin_lock_irqsave(&b->rx_lock, flags);
+		if (b->rx_enabled && !b->rx_retired && msg.client_result)
+			exynos_mbox_rx_retire(b);
+		spin_unlock_irqrestore(&b->rx_lock, flags);
 	}
+
+	spin_lock_irqsave(&b->rx_lock, flags);
+	if (b->rx_bound && b->rx_fault && !b->rx_fault_reported) {
+		msg = (struct exynos_mbox_rx_msg) {
+			.phase = EXYNOS_MBOX_RX_FAULT,
+			.result = b->rx_fault,
+			.client_result = -EINPROGRESS,
+		};
+		b->rx_fault_reported = true;
+		notify_fault = true;
+	}
+	spin_unlock_irqrestore(&b->rx_lock, flags);
+	if (notify_fault)
+		mbox_chan_received_data(chan, &msg);
 	return IRQ_HANDLED;
 }
 

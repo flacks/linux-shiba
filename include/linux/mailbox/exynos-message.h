@@ -35,12 +35,19 @@ enum exynos_mbox_rx_phase {
  * returning, covering arrivals between its first inspection and the clear.
  * Callbacks obey the mailbox API's atomic-context contract. Process copied RAM
  * later; do not defer the SRAM rescan or free the RX endpoint in its callback.
+ * For PENDING and RESCAN, set client_result to zero only after successful
+ * synchronous inspection/draining. It starts at -EINPROGRESS for each phase;
+ * any nonzero value retires RX and blocks TX. PENDING failure prevents W1C;
+ * RESCAN failure cannot undo the clear and stops subsequent traffic instead.
+ * pending, phase and result are provider inputs; client edits are ignored.
  * FAULT carries a negative result and no pending bits; the instance is retired.
+ * client_result is ignored for FAULT. No callback may reopen the instance.
  */
 struct exynos_mbox_rx_msg {
 	unsigned int pending;
 	enum exynos_mbox_rx_phase phase;
 	int result;
+	int client_result;
 };
 
 #endif /* _LINUX_EXYNOS_MESSAGE_H_ */
