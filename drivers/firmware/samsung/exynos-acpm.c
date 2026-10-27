@@ -137,7 +137,7 @@ struct acpm_rx_data {
  *			- front index is written by the firmware.
  *			- rear index is written by the host.
  * @tx_lock:	protects TX queue.
- * @rx_lock:	protects RX queue.
+ * @rx_lock:	protects RX capture and sequence-slot initialization/consumption.
  * @qlen:	queue length. Applies to both TX/RX queues.
  * @mlen:	message length. Applies to both TX/RX queues.
  * @seqnum:	sequence number of the last message enqueued on TX queue.
@@ -231,6 +231,8 @@ struct acpm_match_data {
  * @achan:	ACPM channel info.
  * @xfer:	reference to the transfer to get response for.
  * @tx_seqnum:	xfer TX sequence number.
+ *
+ * Caller holds rx_lock through response copy and sequence-slot release.
  */
 static void acpm_get_saved_rx(struct acpm_chan *achan,
 			      const struct acpm_xfer *xfer, u32 tx_seqnum)
@@ -247,98 +249,76 @@ static void acpm_get_saved_rx(struct acpm_chan *achan,
 		memcpy(xfer->rxd, rx_data->cmd, xfer->rxcnt * sizeof(*xfer->rxd));
 }
 
+/*
+ * Caller holds rx_lock. Capture one front snapshot into persistent sequence-slot
+ * buffers, never caller memory. Work is bounded by the validated ring geometry;
+ * this mutex-protected path has no IRQ latency budget or firmware ownership proof.
+ * A failed batch may have published a valid prefix, but never advances RX rear.
+ */
+static int acpm_capture_rx(struct acpm_chan *achan)
+{
+	const void __iomem *addr;
+	struct acpm_rx_data *rx_data;
+	u32 front, rear, seqnum;
+
+	if (achan->qlen < 2 || !achan->mlen || achan->mlen % sizeof(u32))
+		return -EIO;
+	front = readl(achan->rx.front);
+	rear = readl(achan->rx.rear);
+	if (front >= achan->qlen || rear >= achan->qlen)
+		return -EIO;
+	if (front == rear)
+		return 0;
+
+	do {
+		addr = achan->rx.base + (size_t)achan->mlen * rear;
+		seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, readl(addr));
+		if (!seqnum || !test_bit(seqnum - 1, achan->bitmap_seqnum))
+			return -EIO;
+		rx_data = &achan->rx_data[seqnum - 1];
+		if (rx_data->completed)
+			return -EIO;
+		if (rx_data->rxcnt > achan->mlen / sizeof(u32) ||
+		    rx_data->rxcnt > rx_data->cmdcnt ||
+		    (rx_data->rxcnt && !rx_data->cmd))
+			return -EIO;
+		if (rx_data->rxcnt) {
+			__ioread32_copy(rx_data->cmd, addr, rx_data->rxcnt);
+			if (FIELD_GET(ACPM_PROTOCOL_SEQNUM, rx_data->cmd[0]) != seqnum)
+				return -EIO;
+		}
+		/* Publish the copied payload before the polling waiter observes it. */
+		smp_store_release(&rx_data->completed, true);
+		rear = (rear + 1) % achan->qlen;
+	} while (rear != front);
+
+	writel(front, achan->rx.rear);
+	return 0;
+}
+
 /**
- * acpm_get_rx() - get response from RX queue.
+ * acpm_get_rx() - capture responses and retrieve this caller's saved response.
  * @achan:	ACPM channel info.
  * @xfer:	reference to the transfer to get response for.
- * @native_match: pointer to a boolean set to true if the thread natively
- *                processed its own sequence number during this call.
+ * @native_match: response was copied to this caller while holding rx_lock.
  *
  * Return: 0 on success, -errno otherwise.
  */
 static int acpm_get_rx(struct acpm_chan *achan, const struct acpm_xfer *xfer,
 		       bool *native_match)
 {
-	u32 rx_front, rx_seqnum, tx_seqnum, seqnum;
-	const void __iomem *base, *addr;
-	struct acpm_rx_data *rx_data;
-	u32 i, val, mlen;
+	u32 seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, xfer->txd[0]);
+	int ret;
 
 	*native_match = false;
-
 	guard(mutex)(&achan->rx_lock);
-
-	rx_front = readl(achan->rx.front);
-	i = readl(achan->rx.rear);
-	if (rx_front >= achan->qlen || i >= achan->qlen)
-		return -EIO;
-
-	tx_seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, xfer->txd[0]);
-
-	if (i == rx_front)
-		return 0;
-
-	base = achan->rx.base;
-	mlen = achan->mlen;
-
-	/* Drain RX queue. */
-	do {
-		/* Read RX seqnum. */
-		addr = base + mlen * i;
-		val = readl(addr);
-
-		rx_seqnum = FIELD_GET(ACPM_PROTOCOL_SEQNUM, val);
-		if (!rx_seqnum)
-			return -EIO;
-		/*
-		 * mssg seqnum starts with value 1, whereas the driver considers
-		 * the first mssg at index 0.
-		 */
-		seqnum = rx_seqnum - 1;
-		rx_data = &achan->rx_data[seqnum];
-
-		if (rx_data->rxcnt) {
-			if (rx_seqnum == tx_seqnum) {
-				__ioread32_copy(xfer->rxd, addr, xfer->rxcnt);
-				/*
-				 * Signal completion to the polling thread.
-				 * Pairs with smp_load_acquire() in polling
-				 * loop.
-				 */
-				smp_store_release(&rx_data->completed, true);
-				*native_match = true;
-			} else {
-				/*
-				 * The RX data corresponds to another request.
-				 * Save the data to drain the queue, but don't
-				 * clear yet the bitmap. It will be cleared
-				 * after the response is copied to the request.
-				 */
-				__ioread32_copy(rx_data->cmd, addr,
-						rx_data->rxcnt);
-				/*
-				 * Signal completion to the polling thread.
-				 * Pairs with smp_load_acquire() in polling
-				 * loop.
-				 */
-				smp_store_release(&rx_data->completed, true);
-			}
-		} else {
-			/*
-			 * Signal completion to the polling thread.
-			 * Pairs with smp_load_acquire() in polling loop.
-			 */
-			smp_store_release(&rx_data->completed, true);
-			if (rx_seqnum == tx_seqnum)
-				*native_match = true;
-		}
-
-		i = (i + 1) % achan->qlen;
-	} while (i != rx_front);
-
-	/* We saved all responses, mark RX empty. */
-	writel(rx_front, achan->rx.rear);
-
+	ret = acpm_capture_rx(achan);
+	if (ret)
+		return ret;
+	if (achan->rx_data[seqnum - 1].completed) {
+		acpm_get_saved_rx(achan, xfer, seqnum);
+		*native_match = true;
+	}
 	return 0;
 }
 
@@ -373,6 +353,7 @@ static int acpm_dequeue_by_polling(struct acpm_chan *achan,
 		 * synchronized.
 		 */
 		if (smp_load_acquire(&achan->rx_data[seqnum - 1].completed)) {
+			guard(mutex)(&achan->rx_lock);
 			/* Retrieve payload if another thread cached it for us */
 			if (!native_match)
 				acpm_get_saved_rx(achan, xfer, seqnum);
@@ -448,6 +429,8 @@ static int acpm_prepare_xfer(struct acpm_chan *achan,
 	unsigned long size = ACPM_SEQNUM_MAX - 1;
 	unsigned long bit = achan->seqnum;
 
+	/* Lock order is tx_lock then rx_lock; capture never takes tx_lock. */
+	guard(mutex)(&achan->rx_lock);
 	bit = find_next_zero_bit(achan->bitmap_seqnum, size, bit);
 	if (bit >= size) {
 		bit = find_first_zero_bit(achan->bitmap_seqnum, size);
@@ -469,7 +452,8 @@ static int acpm_prepare_xfer(struct acpm_chan *achan,
 
 	/* Flag the index based on seqnum. (seqnum: 1~63, bitmap: 0~62) */
 	achan->seqnum = bit + 1;
-	txd[0] |= FIELD_PREP(ACPM_PROTOCOL_SEQNUM, achan->seqnum);
+	txd[0] = (txd[0] & ~ACPM_PROTOCOL_SEQNUM) |
+		 FIELD_PREP(ACPM_PROTOCOL_SEQNUM, achan->seqnum);
 
 	/* Clear data for upcoming responses */
 	rx_data = &achan->rx_data[bit];
