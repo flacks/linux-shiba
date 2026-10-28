@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/regulator/samsung,s2mpg14-regulator.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S2MPG14 regulators
+
+maintainers:
+  - Jean Lucas <jean@4ray.co>
+
+description: |
+  Initial S2MPG14 regulator subset: LDO8M, LDO9M and LDO19M. The hardware
+  provides other outputs that are not described by this binding yet.
+  External control selection and suspend voltage programming are not
+  supported by this subset.
+
+select: false
+
+patternProperties:
+  "^ldo(8|9|19)m$":
+    type: object
+    $ref: regulator.yaml#
+    unevaluatedProperties: false
+    properties:
+      regulator-compatible: false
+      regulator-ramp-delay: false
+      regulator-state-mem: false
+      regulator-state-disk: false
+      regulator-state-standby: false
+
+additionalProperties: false

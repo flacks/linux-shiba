@@ -24350,6 +24350,14 @@ L:	platform-driver-x86@vger.kernel.org
 S:	Maintained
 F:	drivers/platform/x86/samsung-laptop.c
 
+SAMSUNG S2MPG14 REGULATORS
+M:	Jean Lucas <jean@4ray.co>
+S:	Maintained
+F:	Documentation/devicetree/bindings/mfd/samsung,s2mpg14-pmic.yaml
+F:	Documentation/devicetree/bindings/regulator/samsung,s2mpg14-regulator.yaml
+F:	drivers/regulator/s2mpg14-regulator.c
+F:	include/linux/mfd/samsung/s2mpg14.h
+
 SAMSUNG MULTIFUNCTION PMIC DEVICE DRIVERS
 M:	André Draszik <andre.draszik@linaro.org>
 L:	linux-samsung-soc@vger.kernel.org
