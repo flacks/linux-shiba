@@ -7,6 +7,25 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_USB_HANDOFF
+	bool "Shiba inherited-state USB peripheral experiment"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
+	depends on SHIBA_BOOT_WDT_HANDOFF && !BLOCK && !MODULES
+	depends on !MAILBOX && !EXYNOS_ACPM_PROTOCOL
+	depends on !SHIBA_PMIC_LDO19_REWRITE && !SHIBA_PMIC_RAILS_READ && !SHIBA_PMIC_ID
+	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y && USB_DWC3_GADGET=y
+	select OF_DYNAMIC
+	select EXYNOS_PMU
+	help
+	  Adapt the exact bootloader-fixed stock Shiba tree in RAM before platform
+	  population. Disable stock USB glue/PHY, select secure Zuma PMU access,
+	  and create generic eUSB2/DRD/DWC3 peripheral nodes. Inherit power,
+	  clocks, repeater and DMA translation state from ABL; a nominal fixed
+	  reference is not clock ownership or a measured rate. Keep the bounded
+	  watchdog running. No storage, PMIC, Type-C policy or persistent install.
+	  Leave disabled outside this temporary USB enumeration experiment.
+
 config SHIBA_PMIC_LDO19_REWRITE
 	bool "Fixed bounded Shiba S2MPG14 LDO19 same-value write"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
