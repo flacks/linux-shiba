@@ -288,6 +288,16 @@ static int acpm_rx_fail_locked(struct acpm_chan *achan, int error)
 	return acpm->rx_error;
 }
 
+/* Caller holds the RX guard. Readback observes publication, not a firmware fence. */
+static int acpm_publish_index(struct acpm_chan *achan, void __iomem *reg, u32 value)
+{
+	writel(value, reg);
+	if (achan->acpm->rx_limits && readl(reg) != value)
+		return acpm_rx_fail_locked(achan, -EIO);
+
+	return 0;
+}
+
 /**
  * acpm_get_saved_rx() - get the response if it was already saved.
  * @achan:	ACPM channel info.
@@ -316,7 +326,8 @@ static void acpm_get_saved_rx(struct acpm_chan *achan,
  * sequence-slot buffers, never caller memory. An opt-in profile bounds geometry
  * before binding. Legacy polling retains its mutex and allocation-sized limits.
  * Neither path establishes firmware ownership or a measured IRQ latency budget.
- * A failed batch may have published a valid prefix, but never advances RX rear.
+ * Validation failure can retain a completed cache prefix without publishing rear.
+ * A failed index readback can follow an applied publication; it is not undone.
  */
 static int acpm_capture_rx(struct acpm_chan *achan)
 {
@@ -357,8 +368,7 @@ static int acpm_capture_rx(struct acpm_chan *achan)
 		rear = (rear + 1) % achan->qlen;
 	} while (rear != front);
 
-	writel(front, achan->rx.rear);
-	return 0;
+	return acpm_publish_index(achan, achan->rx.rear, front);
 }
 
 /**
@@ -594,8 +604,7 @@ static int acpm_enqueue_bounded(struct acpm_chan *achan,
 		return ret;
 	__iowrite32_copy(achan->tx.base + (size_t)achan->mlen * front,
 			 xfer->txd, xfer->txcnt);
-	writel(next, achan->tx.front);
-	return 0;
+	return acpm_publish_index(achan, achan->tx.front, next);
 }
 
 /**
