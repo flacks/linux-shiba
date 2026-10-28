@@ -85,8 +85,8 @@ struct exynos_mbox {
 	void __iomem *regs;
 	struct mbox_controller *mbox;
 	const struct exynos_mbox_driver_data *data;
-	/* Protects RX lifetime, pending IDs and opt-in TX doorbells. */
-	spinlock_t rx_lock;
+	/* Shared with the hard IRQ primary; never hold across client callbacks. */
+	raw_spinlock_t rx_lock;
 	bool rx_enabled;
 	bool rx_retired;
 	bool rx_bound;
@@ -176,7 +176,7 @@ static int exynos_mbox_rx_startup(struct mbox_chan *chan)
 	if (!chan->cl || !chan->cl->rx_callback)
 		return -EINVAL;
 
-	spin_lock_irqsave(&b->rx_lock, flags);
+	raw_spin_lock_irqsave(&b->rx_lock, flags);
 	if (b->rx_retired)
 		ret = -ESHUTDOWN;
 	else if (b->rx_bound)
@@ -187,7 +187,7 @@ static int exynos_mbox_rx_startup(struct mbox_chan *chan)
 		b->rx_bound = true;
 		b->rx_enabled = true;
 	}
-	spin_unlock_irqrestore(&b->rx_lock, flags);
+	raw_spin_unlock_irqrestore(&b->rx_lock, flags);
 	if (!ret)
 		enable_irq(b->irq);
 	return ret;
@@ -201,12 +201,12 @@ static void exynos_mbox_rx_shutdown(struct mbox_chan *chan)
 
 	if (chan != &b->mbox->chans[b->data->num_chans])
 		return;
-	spin_lock_irqsave(&b->rx_lock, flags);
+	raw_spin_lock_irqsave(&b->rx_lock, flags);
 	b->rx_retired = true;
 	b->rx_bound = false;
 	enabled = b->rx_enabled;
 	b->rx_enabled = false;
-	spin_unlock_irqrestore(&b->rx_lock, flags);
+	raw_spin_unlock_irqrestore(&b->rx_lock, flags);
 	if (enabled)
 		disable_irq_nosync(b->irq);
 	synchronize_irq(b->irq);
@@ -226,7 +226,7 @@ static irqreturn_t exynos_mbox_rx_irq(int irq, void *data)
 	u32 pending = 0;
 	bool fault = false;
 
-	spin_lock_irqsave(&b->rx_lock, flags);
+	raw_spin_lock_irqsave(&b->rx_lock, flags);
 	if (b->rx_enabled && b->rx_bound && !b->rx_retired) {
 		if (exynos_mbox_polling_ready(b)) {
 			fault = true;
@@ -239,7 +239,7 @@ static irqreturn_t exynos_mbox_rx_irq(int irq, void *data)
 		else
 			b->rx_pending |= pending;
 	}
-	spin_unlock_irqrestore(&b->rx_lock, flags);
+	raw_spin_unlock_irqrestore(&b->rx_lock, flags);
 	return fault || pending ? IRQ_WAKE_THREAD : IRQ_NONE;
 }
 
@@ -255,7 +255,7 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 	bool acked = false, notify_fault = false;
 	u32 pending = 0;
 
-	spin_lock_irqsave(&b->rx_lock, flags);
+	raw_spin_lock_irqsave(&b->rx_lock, flags);
 	if (b->rx_bound && b->rx_fault && !b->rx_fault_reported) {
 		msg.phase = EXYNOS_MBOX_RX_FAULT;
 		msg.result = b->rx_fault;
@@ -264,7 +264,7 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 		pending = b->rx_pending;
 	}
 	b->rx_pending = 0;
-	spin_unlock_irqrestore(&b->rx_lock, flags);
+	raw_spin_unlock_irqrestore(&b->rx_lock, flags);
 	if (msg.phase == EXYNOS_MBOX_RX_FAULT) {
 		mbox_chan_received_data(chan, &msg);
 		return IRQ_HANDLED;
@@ -274,7 +274,7 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 
 	msg.pending = pending;
 	mbox_chan_received_data(chan, &msg);
-	spin_lock_irqsave(&b->rx_lock, flags);
+	raw_spin_lock_irqsave(&b->rx_lock, flags);
 	if (b->rx_enabled && !b->rx_retired) {
 		if (msg.client_result || exynos_mbox_polling_ready(b)) {
 			exynos_mbox_rx_retire(b);
@@ -285,7 +285,7 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 			acked = true;
 		}
 	}
-	spin_unlock_irqrestore(&b->rx_lock, flags);
+	raw_spin_unlock_irqrestore(&b->rx_lock, flags);
 	if (acked) {
 		msg = (struct exynos_mbox_rx_msg) {
 			.pending = pending,
@@ -293,13 +293,13 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 			.client_result = -EINPROGRESS,
 		};
 		mbox_chan_received_data(chan, &msg);
-		spin_lock_irqsave(&b->rx_lock, flags);
+		raw_spin_lock_irqsave(&b->rx_lock, flags);
 		if (b->rx_enabled && !b->rx_retired && msg.client_result)
 			exynos_mbox_rx_retire(b);
-		spin_unlock_irqrestore(&b->rx_lock, flags);
+		raw_spin_unlock_irqrestore(&b->rx_lock, flags);
 	}
 
-	spin_lock_irqsave(&b->rx_lock, flags);
+	raw_spin_lock_irqsave(&b->rx_lock, flags);
 	if (b->rx_bound && b->rx_fault && !b->rx_fault_reported) {
 		msg = (struct exynos_mbox_rx_msg) {
 			.phase = EXYNOS_MBOX_RX_FAULT,
@@ -309,7 +309,7 @@ static irqreturn_t exynos_mbox_rx_thread(int irq, void *data)
 		b->rx_fault_reported = true;
 		notify_fault = true;
 	}
-	spin_unlock_irqrestore(&b->rx_lock, flags);
+	raw_spin_unlock_irqrestore(&b->rx_lock, flags);
 	if (notify_fault)
 		mbox_chan_received_data(chan, &msg);
 	return IRQ_HANDLED;
@@ -348,7 +348,7 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 	}
 
 	if (exynos_mbox->data->rx_mask) {
-		spin_lock_irqsave(&exynos_mbox->rx_lock, flags);
+		raw_spin_lock_irqsave(&exynos_mbox->rx_lock, flags);
 		if (!exynos_mbox->rx_enabled || exynos_mbox->rx_retired) {
 			ret = -ESHUTDOWN;
 		} else {
@@ -361,7 +361,7 @@ static int exynos_mbox_send_data(struct mbox_chan *chan, void *data)
 				       exynos_mbox->regs + exynos_mbox->data->intgr);
 			}
 		}
-		spin_unlock_irqrestore(&exynos_mbox->rx_lock, flags);
+		raw_spin_unlock_irqrestore(&exynos_mbox->rx_lock, flags);
 		if (wake)
 			irq_wake_thread(exynos_mbox->irq, exynos_mbox);
 	} else {
@@ -479,7 +479,7 @@ static int exynos_mbox_probe(struct platform_device *pdev)
 
 	exynos_mbox->data = data;
 	exynos_mbox->irq = irq;
-	spin_lock_init(&exynos_mbox->rx_lock);
+	raw_spin_lock_init(&exynos_mbox->rx_lock);
 	mbox->num_chans = data->num_chans + !!data->rx_mask;
 	mbox->chans = chans;
 	mbox->dev = dev;
