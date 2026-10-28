@@ -376,6 +376,24 @@ static const struct regmap_access_table zuma_pmu_wr_table = {
 };
 
 /*
+ * regmap's accelerated UPDATE path does not check wr_table. Enforce the
+ * same register policy here before the Tensor helper forms SET/CLR aliases
+ * or issues an RMW SMC. Alias offsets are not public regmap registers.
+ */
+static int zuma_pmu_update_bits(void *context, unsigned int reg,
+				unsigned int mask, unsigned int val)
+{
+	if ((reg & 3) ||
+	    !regmap_reg_in_ranges(reg, zuma_pmu_registers,
+				 ARRAY_SIZE(zuma_pmu_registers)) ||
+	    regmap_reg_in_ranges(reg, zuma_pmu_ro_registers,
+				 ARRAY_SIZE(zuma_pmu_ro_registers)))
+		return -EACCES;
+
+	return tensor_sec_update_bits(context, reg, mask, val);
+}
+
+/*
  * zuma's PMU is written through the same EL3 call, but its CPU layout differs
  * from gs101's, so no CPU hotplug hooks yet.
  */
@@ -383,6 +401,7 @@ const struct exynos_pmu_data zuma_pmu_data = {
 	.pmu_secure = true,
 	.rd_table = &zuma_pmu_rd_table,
 	.wr_table = &zuma_pmu_wr_table,
+	.reg_update_bits = zuma_pmu_update_bits,
 };
 
 /*

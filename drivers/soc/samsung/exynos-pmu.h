@@ -42,6 +42,8 @@ struct exynos_pmu_conf {
  *                        been written.
  * @rd_table: A table of readable register ranges in case a custom regmap is
  *            used (i.e. when @pmu_secure is @true).
+ * @reg_update_bits: Optional secure regmap UPDATE override. Accelerated updates
+ *                   must enforce the SoC write policy themselves.
  * @wr_table: A table of writable register ranges in case a custom regmap is
  *            used (i.e. when @pmu_secure is @true).
  */
@@ -57,6 +59,8 @@ struct exynos_pmu_data {
 
 	const struct regmap_access_table *rd_table;
 	const struct regmap_access_table *wr_table;
+	int (*reg_update_bits)(void *context, unsigned int reg,
+			       unsigned int mask, unsigned int val);
 };
 
 extern void __iomem *pmu_base_addr;
