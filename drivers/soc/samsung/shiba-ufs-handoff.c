@@ -289,10 +289,8 @@ static int __init shiba_ufs_handoff_init(void)
 	if (!of_machine_is_compatible("google,ZUMA SHIBA"))
 		return 0;
 	np = of_find_node_by_path("/shiba-ufs-handoff");
-	if (np) {
-		of_node_put(np);
-		return -EEXIST;
-	}
+	if (np)
+		panic("shiba-ufs-handoff: pre-existing experiment subtree: %pOF", np);
 	n.old = of_find_node_by_path("/ufs@13200000");
 	n.pmu = of_find_node_by_path("/system-controller@15460000");
 	n.gic = of_find_node_by_path("/interrupt-controller@10400000");
@@ -326,8 +324,7 @@ static int __init shiba_ufs_handoff_init(void)
 			    (r.start <= 0x13207fff && r.end >= 0x13204000) ||
 			    (r.start <= 0x13287fff && r.end >= 0x13280000) ||
 			    (r.start <= 0x132aa013 && r.end >= 0x132a0000)) {
-				ret = -EBUSY;
-				goto put_iter;
+				panic("shiba-ufs-handoff: conflicting UFS resource: %pOF", np);
 			}
 	}
 	if (max_handle > U32_MAX - 5) {
@@ -352,8 +349,6 @@ static int __init shiba_ufs_handoff_init(void)
 		panic("shiba-ufs-handoff: DT apply failed: %d", ret);
 	pr_info("installed; SCSI data read-only; inherited clocks nominal178/267/38.4MHz; stock VCC and pins\n");
 	goto out;
-put_iter:
-	of_node_put(np);
 out:
 	of_node_put(n.ref);
 	of_node_put(n.rst);
