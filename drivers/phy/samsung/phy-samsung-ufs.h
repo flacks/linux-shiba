@@ -134,6 +134,7 @@ struct samsung_ufs_phy {
 	struct samsung_ufs_phy_pmu_isol isol;
 	u8 lane_cnt;
 	int ufs_phy_state;
+	bool clocks_enabled;
 	enum phy_mode mode;
 };
 
@@ -142,11 +143,10 @@ static inline struct samsung_ufs_phy *get_samsung_ufs_phy(struct phy *phy)
 	return (struct samsung_ufs_phy *)phy_get_drvdata(phy);
 }
 
-static inline void samsung_ufs_phy_ctrl_isol(
-		struct samsung_ufs_phy *phy, u32 isol)
+static inline int samsung_ufs_phy_ctrl_isol(struct samsung_ufs_phy *phy, u32 isol)
 {
-	regmap_update_bits(phy->reg_pmu, phy->isol.offset,
-			   phy->isol.mask, isol ? 0 : phy->isol.en);
+	return regmap_update_bits(phy->reg_pmu, phy->isol.offset,
+				  phy->isol.mask, isol ? 0 : phy->isol.en);
 }
 
 int samsung_ufs_phy_wait_for_lock_acq(struct phy *phy, u8 lane);
@@ -159,5 +159,6 @@ extern const struct samsung_ufs_phy_drvdata exynosautov9_ufs_phy;
 extern const struct samsung_ufs_phy_drvdata exynosautov920_ufs_phy;
 extern const struct samsung_ufs_phy_drvdata fsd_ufs_phy;
 extern const struct samsung_ufs_phy_drvdata tensor_gs101_ufs_phy;
+extern const struct samsung_ufs_phy_drvdata tensor_zumapro_ufs_phy;
 
 #endif /* _PHY_SAMSUNG_UFS_ */

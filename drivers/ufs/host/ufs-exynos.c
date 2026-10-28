@@ -213,6 +213,14 @@ static inline void exynos_ufs_ungate_clks(struct exynos_ufs *ufs)
 	exynos_ufs_ctrl_clkstop(ufs, false);
 }
 
+/* Turn off broken automatic clock control, then ungate the host clocks. */
+static void exynos_ufs_ungate_host_clks(struct exynos_ufs *ufs)
+{
+	if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
+		exynos_ufs_disable_auto_ctrl_hcc(ufs);
+	exynos_ufs_ungate_clks(ufs);
+}
+
 static int exynos_ufs_shareability(struct exynos_ufs *ufs)
 {
 	/* IO Coherency setting */
@@ -239,6 +247,18 @@ static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
 	/* set ACG to be controlled by UFS_ACG_DISABLE */
 	reg = hci_readl(ufs, HCI_IOP_ACG_DISABLE);
 	hci_writel(ufs, reg & (~HCI_IOP_ACG_DISABLE_EN), HCI_IOP_ACG_DISABLE);
+
+	return exynos_ufs_shareability(ufs);
+}
+
+static int zumapro_ufs_drv_init(struct exynos_ufs *ufs)
+{
+	u32 reg;
+
+	/* Keep the initial link active: no WriteBooster or idle clock gating. */
+	ufs->hba->spm_lvl = UFS_PM_LVL_5;
+	reg = hci_readl(ufs, HCI_IOP_ACG_DISABLE);
+	hci_writel(ufs, reg & ~HCI_IOP_ACG_DISABLE_EN, HCI_IOP_ACG_DISABLE);
 
 	return exynos_ufs_shareability(ufs);
 }
@@ -569,6 +589,9 @@ static int exynos_ufs_get_clk_info(struct exynos_ufs *ufs)
 	}
 
 	ufs->mclk_rate = clk_get_rate(ufs->clk_unipro_main);
+	if (!ufs->mclk_rate)
+		return dev_err_probe(hba->dev, -EINVAL,
+				     "failed to get unipro clock rate\n");
 	pclk_rate = clk_get_rate(ufs->clk_hci_core);
 	f_min = ufs->pclk_avail_min;
 	f_max = ufs->pclk_avail_max;
@@ -923,8 +946,11 @@ static int exynos_ufs_pre_pwr_mode(struct ufs_hba *hba,
 		goto out;
 	}
 
-	if (ufs->drv_data->pre_pwr_change)
-		ufs->drv_data->pre_pwr_change(ufs, dev_req_params);
+	if (ufs->drv_data->pre_pwr_change) {
+		ret = ufs->drv_data->pre_pwr_change(ufs, dev_req_params);
+		if (ret)
+			return ret;
+	}
 
 	if (ufshcd_is_hs_mode(dev_req_params)) {
 		exynos_ufs_config_sync_pattern_mask(ufs, dev_req_params);
@@ -1043,8 +1069,12 @@ static int exynos_ufs_phy_init(struct exynos_ufs *ufs)
 	phy_set_bus_width(generic_phy, ufs->avail_ln_rx);
 
 	if (generic_phy->power_count) {
-		phy_power_off(generic_phy);
-		phy_exit(generic_phy);
+		ret = phy_power_off(generic_phy);
+		if (ret)
+			return ret;
+		ret = phy_exit(generic_phy);
+		if (ret)
+			return ret;
 	}
 
 	ret = phy_init(generic_phy);
@@ -1112,15 +1142,28 @@ static int exynos_ufs_setup_clocks(struct ufs_hba *hba, bool on,
 				   enum ufs_notify_change_status status)
 {
 	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
+	enum ufs_notify_change_status off_status, on_status;
 
 	if (!ufs)
 		return 0;
 
-	if (on && status == PRE_CHANGE) {
-		if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
-			exynos_ufs_disable_auto_ctrl_hcc(ufs);
-		exynos_ufs_ungate_clks(ufs);
-	} else if (!on && status == POST_CHANGE) {
+	/* Keep vendor registers accessible while programming clock stop. */
+	off_status = POST_CHANGE;
+	if (ufs->opts & EXYNOS_UFS_OPT_CLKSTOP_PRE_CHANGE)
+		off_status = PRE_CHANGE;
+
+	/*
+	 * On SoCs whose CMU gates really stop the host clocks (zumapro), the
+	 * clock-stop registers can only be written once the gates are open
+	 * again: ungate after the clocks are enabled.
+	 */
+	on_status = PRE_CHANGE;
+	if (ufs->opts & EXYNOS_UFS_OPT_UNGATE_POST_CHANGE)
+		on_status = POST_CHANGE;
+
+	if (on && status == on_status) {
+		exynos_ufs_ungate_host_clks(ufs);
+	} else if (!on && status == off_status) {
 		exynos_ufs_gate_clks(ufs);
 		if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
 			exynos_ufs_enable_auto_ctrl_hcc(ufs);
@@ -1132,6 +1175,7 @@ static int exynos_ufs_setup_clocks(struct ufs_hba *hba, bool on,
 static int exynos_ufs_pre_link(struct ufs_hba *hba)
 {
 	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
+	int ret;
 
 	/* hci */
 	exynos_ufs_config_intr(ufs, DFES_DEF_L2_ERRS, UNIPRO_L2);
@@ -1139,16 +1183,22 @@ static int exynos_ufs_pre_link(struct ufs_hba *hba)
 	exynos_ufs_config_intr(ufs, DFES_DEF_L4_ERRS, UNIPRO_L4);
 	exynos_ufs_set_unipro_pclk_div(ufs);
 
-	exynos_ufs_setup_clocks(hba, true, PRE_CHANGE);
+	/* The clocks are on here whichever status ungates them. */
+	exynos_ufs_ungate_host_clks(ufs);
 
 	/* unipro */
 	exynos_ufs_config_unipro(ufs);
 
-	if (ufs->drv_data->pre_link)
-		ufs->drv_data->pre_link(ufs);
+	if (ufs->drv_data->pre_link) {
+		ret = ufs->drv_data->pre_link(ufs);
+		if (ret)
+			return ret;
+	}
 
 	/* m-phy */
-	exynos_ufs_phy_init(ufs);
+	ret = exynos_ufs_phy_init(ufs);
+	if (ret)
+		return ret;
 	if (!(ufs->opts & EXYNOS_UFS_OPT_SKIP_CONFIG_PHY_ATTR)) {
 		exynos_ufs_config_phy_time_attr(ufs);
 		exynos_ufs_config_phy_cap_attr(ufs);
@@ -1237,7 +1287,7 @@ static int exynos_ufs_post_link(struct ufs_hba *hba)
 	phy_calibrate(generic_phy);
 
 	if (ufs->drv_data->post_link)
-		ufs->drv_data->post_link(ufs);
+		return ufs->drv_data->post_link(ufs);
 
 	return 0;
 }
@@ -1259,9 +1309,12 @@ static int exynos_ufs_parse_dt(struct device *dev, struct exynos_ufs *ufs)
 	}
 
 	ufs->sysreg = syscon_regmap_lookup_by_phandle(np, "samsung,sysreg");
-	if (IS_ERR(ufs->sysreg))
+	if (IS_ERR(ufs->sysreg)) {
+		if (of_device_is_compatible(np, "google,zumapro-ufs"))
+			return dev_err_probe(dev, PTR_ERR(ufs->sysreg),
+					     "UFS requires the IO coherency sysreg\n");
 		ufs->sysreg = NULL;
-	else {
+	} else {
 		if (of_property_read_u32_index(np, "samsung,sysreg", 1,
 					       &ufs->iocc_offset)) {
 			dev_warn(dev, "can't get an offset from sysreg. Set to default value\n");
@@ -1652,9 +1705,7 @@ static void exynos_ufs_pre_hibern8(struct ufs_hba *hba, enum uic_cmd_dme cmd)
 	};
 
 	if (cmd == UIC_CMD_DME_HIBER_EXIT) {
-		if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
-			exynos_ufs_disable_auto_ctrl_hcc(ufs);
-		exynos_ufs_ungate_clks(ufs);
+		exynos_ufs_ungate_host_clks(ufs);
 
 		phy_notify_state(ufs->phy, phystate);
 
@@ -2101,6 +2152,160 @@ static int gs101_ufs_pre_pwr_change(struct exynos_ufs *ufs,
 	return 0;
 }
 
+static int zumapro_ufs_pre_link(struct exynos_ufs *ufs)
+{
+	struct ufs_hba *hba = ufs->hba;
+	int i, ret;
+	u32 tx_line_reset_period, rx_line_reset_period;
+	u32 period;
+
+	/* Program every PCS lane on the first link attempt too. */
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_AVAILRXDATALANES),
+			     &ufs->avail_ln_rx);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_get(hba, UIC_ARG_MIB(PA_AVAILTXDATALANES),
+			     &ufs->avail_ln_tx);
+	if (ret)
+		return ret;
+	if (!ufs->avail_ln_rx || ufs->avail_ln_rx > 2 ||
+	    ufs->avail_ln_rx != ufs->avail_ln_tx)
+		return -EINVAL;
+
+	/* Google rounds ties down for the PCS clock period. */
+	period = NSEC_PER_SEC / ufs->mclk_rate +
+		 ((NSEC_PER_SEC % ufs->mclk_rate) > (ufs->mclk_rate / 2));
+
+	rx_line_reset_period = (RX_LINE_RESET_TIME * ufs->mclk_rate)
+				/ NSEC_PER_MSEC;
+	tx_line_reset_period = (TX_LINE_RESET_TIME * ufs->mclk_rate)
+				/ NSEC_PER_MSEC;
+
+	unipro_writel(ufs, get_mclk_period_unipro_18(ufs), COMP_CLK_PERIOD);
+
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(0x200), 0x40);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(0x202), 0x22);
+	if (ret)
+		return ret;
+
+	for_each_ufs_rx_lane(ufs, i) {
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_RX_CLK_PRD, i),
+				     period);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_RX_CLK_PRD_EN, i), 0x0);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_RX_LINERESET_VALUE2, i),
+				     (rx_line_reset_period >> 16) & 0xFF);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_RX_LINERESET_VALUE1, i),
+				     (rx_line_reset_period >> 8) & 0xFF);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_RX_LINERESET_VALUE0, i),
+				     (rx_line_reset_period) & 0xFF);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x2f, i), 0x79);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x84, i), 0x1);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x25, i), 0xf6);
+		if (ret)
+			return ret;
+	}
+
+	for_each_ufs_tx_lane(ufs, i) {
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_TX_CLK_PRD, i),
+				     period);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_TX_CLK_PRD_EN, i),
+				     0x02);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_TX_LINERESET_PVALUE2, i),
+				     (tx_line_reset_period >> 16) & 0xFF);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_TX_LINERESET_PVALUE1, i),
+				     (tx_line_reset_period >> 8) & 0xFF);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(VND_TX_LINERESET_PVALUE0, i),
+				     (tx_line_reset_period) & 0xFF);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x04, i), 1);
+		if (ret)
+			return ret;
+		ret = ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x7F, i), 0);
+		if (ret)
+			return ret;
+	}
+
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(0x200), 0x0);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_LOCAL_TX_LCC_ENABLE), 0x0);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(N_DEVICEID), 0x0);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(N_DEVICEID_VALID), 0x1);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(T_PEERDEVICEID), 0x1);
+	if (ret)
+		return ret;
+	ret = ufshcd_dme_set(hba, UIC_ARG_MIB(T_CONNECTIONSTATE), CPORT_CONNECTED);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+static int zumapro_ufs_post_link(struct exynos_ufs *ufs)
+{
+	static const u32 adapt_offsets[] = { 0x3348, 0x334c };
+	unsigned int i;
+	u32 val;
+
+	/* Round PA adaptation lengths as in the G4 calibration tables. */
+	for (i = 0; i < ARRAY_SIZE(adapt_offsets); i++) {
+		val = unipro_readl(ufs, adapt_offsets[i]);
+		if (val & BIT(7)) {
+			if ((val & GENMASK(6, 0)) < 2)
+				unipro_writel(ufs, 0x82, adapt_offsets[i]);
+		} else {
+			unipro_writel(ufs, val | 3, adapt_offsets[i]);
+		}
+	}
+
+	return gs101_ufs_post_link(ufs);
+}
+
+static int zumapro_ufs_pre_pwr_change(struct exynos_ufs *ufs,
+				      struct ufs_pa_layer_attr *pwr)
+{
+	int ret;
+
+	if (ufshcd_is_hs_mode(pwr)) {
+		ret = ufshcd_dme_set(ufs->hba, UIC_ARG_MIB(PA_TXHSADAPTTYPE), 1);
+		if (ret)
+			return ret;
+	}
+
+	return gs101_ufs_pre_pwr_change(ufs, pwr);
+}
+
 static const struct ufs_hba_variant_ops ufs_hba_exynos_ops = {
 	.name				= "exynos_ufs",
 	.init				= exynos_ufs_init,
@@ -2294,6 +2499,25 @@ static const struct exynos_ufs_drv_data gs101_ufs_drvs = {
 	.suspend		= gs101_ufs_suspend,
 };
 
+/* G4 shares the G2 descriptor format, but not its PHY/PCS calibration. */
+static const struct exynos_ufs_drv_data zumapro_ufs_drvs = {
+	.uic_attr		= &gs101_uic_attr,
+	.quirks			= UFSHCI_QUIRK_SKIP_MANUAL_WB_FLUSH_CTRL |
+				  UFSHCD_QUIRK_BROKEN_AUTO_HIBERN8 |
+				  UFSHCD_QUIRK_SKIP_DEF_UNIPRO_TIMEOUT_SETTING,
+	.opts			= EXYNOS_UFS_OPT_SKIP_CONFIG_PHY_ATTR |
+				  EXYNOS_UFS_OPT_UFSPR_SECURE |
+				  EXYNOS_UFS_OPT_TIMER_TICK_SELECT |
+				  EXYNOS_UFS_OPT_CLKSTOP_PRE_CHANGE |
+				  EXYNOS_UFS_OPT_UNGATE_POST_CHANGE,
+	.iocc_mask		= UFS_GS101_SHARABLE,
+	.drv_init		= zumapro_ufs_drv_init,
+	.suspend		= gs101_ufs_suspend,
+	.pre_link		= zumapro_ufs_pre_link,
+	.post_link		= zumapro_ufs_post_link,
+	.pre_pwr_change		= zumapro_ufs_pre_pwr_change,
+};
+
 static const struct exynos_ufs_drv_data exynosautov920_ufs_drvs = {
 	.uic_attr               = &exynos7_uic_attr,
 	.quirks                 = UFSHCD_QUIRK_SKIP_DEF_UNIPRO_TIMEOUT_SETTING,
@@ -2312,6 +2536,8 @@ static const struct exynos_ufs_drv_data exynosautov920_ufs_drvs = {
 static const struct of_device_id exynos_ufs_of_match[] = {
 	{ .compatible = "google,gs101-ufs",
 	  .data	      = &gs101_ufs_drvs },
+	{ .compatible = "google,zumapro-ufs",
+	  .data	      = &zumapro_ufs_drvs },
 	{ .compatible = "samsung,exynos7-ufs",
 	  .data	      = &exynos_ufs_drvs },
 	{ .compatible = "samsung,exynosautov9-ufs",
