@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Fixed boot-only S2MPG14 reads, not a reusable ACPM provider.
+ * Fixed boot-only S2MPG14 transactions, not a reusable ACPM provider.
  * ABI: Google soc/gs 057ab18a9cc0e318538b419eafc565a7fbe1d320;
  * channel2 layout measured by Shiba captures33/49, access observed by55.
- * No retry, mask/clock/power write, foreign queue drain or IRQ registration.
+ * No retry, mailbox-mask/CMU/PMU write, foreign drain or IRQ registration.
  * Boot access and software deadlines do not fence firmware or hung MMIO.
  */
-#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+#define PMIC_DIAG_NAME "shiba-pmic-rewrite"
+#elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
 #define PMIC_DIAG_NAME "shiba-pmic-rails"
 #else
 #define PMIC_DIAG_NAME "shiba-pmic-id"
@@ -52,7 +54,10 @@ static const u32 pmic_indices[] = {
 	PMIC_TX_REAR, PMIC_TX_FRONT, PMIC_RX_REAR, PMIC_RX_FRONT,
 };
 
-#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+/* Bank1 LDO19: read, one fixed FUNC_WRITE(fc), read. Sequence56..58. */
+static const u32 pmic_commands[] = {0x0038013d, 0x0039013d, 0x003a013d};
+#elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
 /* FUNC_READ, Speedy0, PMIC bank1; unique sequence60..63, no reuse. */
 static const u32 pmic_commands[] = {
 	0x003c013d, 0x003d0133, 0x003e0132, 0x003f0144,
@@ -206,7 +211,7 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 					 struct shiba_pmic_result *r,
 					 u32 command)
 {
-	u32 initial[4], observed[4], tx_next, rx_next, status, mask;
+	u32 initial[4], observed[4], tx_next, rx_next, status, mask, control = 0;
 	unsigned int i, poll;
 	int ret;
 
@@ -238,7 +243,12 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	if (ret || status & PMIC_BIT)
 		return ret ?: -EBUSY;
 	/* Only the compile-time fixed request list reaches this boot-only path. */
+#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+	if (command == pmic_commands[1])
+		control = 0x0000fc01;
+#endif
 	r->request[0] = command;
+	r->request[1] = control;
 	r->request[3] = ktime_get_boottime_ns() / NSEC_PER_MSEC;
 	r->phase = 2;
 	for (i = 0; i < 4; i++) {
@@ -310,7 +320,9 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	}
 	/* Echo is an extra canary guard, not a proven firmware timestamp ABI. */
 	if (r->response[0] != r->request[0] || r->response[2] != r->request[2] ||
-	    r->response[3] != r->request[3] || r->response[1] & 0x00ff00ff)
+	    r->response[3] != r->request[3] ||
+	    (control ? (r->response[1] & 0x00ffffff) != control :
+	     r->response[1] & 0x00ff00ff))
 		return -EPROTO;
 	ret = shiba_pmic_indices(io, observed);
 	if (ret || observed[0] != tx_next || observed[1] != tx_next ||
@@ -390,7 +402,9 @@ static void __init shiba_pmic_log(const struct shiba_pmic_io *io,
 {
 	unsigned int i;
 
-#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+	pr_info("sample=%u type=1 reg=3d function=%u\n", sample, sample == 1);
+#elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
 	pr_info("sample=%u type=1 reg=%02x\n", sample, pmic_commands[sample] & 0xff);
 #endif
 	pr_info("transaction result=%d phase=%u uptime_ms=%llu words=%u writes=%u published=%u doorbell=%u consumed=%u ack=%u mask=%08x mask_after=%08x status_after=%08x\n",
@@ -402,7 +416,7 @@ static void __init shiba_pmic_log(const struct shiba_pmic_io *io,
 	for (i = 0; i < ARRAY_SIZE(pmic_cmu_offsets); i++)
 		pr_info("route offset=%04x before=%08x after=%08x\n",
 			pmic_cmu_offsets[i], io->route[i], r->route_after[i]);
-#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+#if defined(CONFIG_SHIBA_PMIC_RAILS_READ) || defined(CONFIG_SHIBA_PMIC_LDO19_REWRITE)
 	pr_info("sample_complete sample=%u result=%d channel=2 speedy=0 type=1 reg=%02x value_valid=%u value=%02x firmware_return=%02x\n",
 		sample, r->result, pmic_commands[sample] & 0xff, !r->result,
 		(r->response[1] >> 8) & 0xff, r->response[1] >> 24);
@@ -465,6 +479,11 @@ static int __init shiba_pmic_id_init(void)
 		before = io.writes;
 		attempted++;
 		ret = shiba_pmic_transaction(&io, &r[i], pmic_commands[i]);
+#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+		/* Check the preceding read and the independent readback; never repair. */
+		if (!ret && i != 1 && ((r[i].response[1] >> 8) & 0xff) != 0xfc)
+			ret = -ERANGE;
+#endif
 		r[i].result = ret;
 		r[i].writes = io.writes - before;
 		if (ret)
@@ -478,7 +497,12 @@ cleanup:
 		claimed--;
 		release_mem_region(bases[claimed], sizes[claimed]);
 	}
-#ifdef CONFIG_SHIBA_PMIC_RAILS_READ
+#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+	for (i = 0; i < attempted; i++)
+		shiba_pmic_log(&io, &r[i], i);
+	pr_info("complete result=%d requested=3 attempted=%u completed=%u writes=%u write_published=%u; same-value LDO19 write, no retry\n",
+		ret, attempted, io.completed, io.writes, r[1].published);
+#elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
 	for (i = 0; i < attempted; i++)
 		shiba_pmic_log(&io, &r[i], i);
 	pr_info("complete result=%d requested=4 attempted=%u completed=%u writes=%u; fixed rail reads, no retry\n",

@@ -27,3 +27,4 @@ obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
 obj-$(CONFIG_SHIBA_MAILBOX_HANDOFF)	+= shiba-mailbox-handoff.o
 obj-$(CONFIG_SHIBA_PMIC_ID)	+= shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_PMIC_RAILS_READ) += shiba-pmic-id.o
+obj-$(CONFIG_SHIBA_PMIC_LDO19_REWRITE) += shiba-pmic-id.o

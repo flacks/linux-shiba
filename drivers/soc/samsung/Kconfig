@@ -7,6 +7,26 @@ menuconfig SOC_SAMSUNG
 
 if SOC_SAMSUNG
 
+config SHIBA_PMIC_LDO19_REWRITE
+	bool "Fixed bounded Shiba S2MPG14 LDO19 same-value write"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
+	depends on SHIBA_BOOT_WDT_HANDOFF && !EXYNOS_ACPM_PROTOCOL && !MAILBOX
+	depends on !SHIBA_APM_CLOCK_SNAPSHOT && !SHIBA_APM_BOOT_CLOCK
+	depends on !SHIBA_APM_MAILBOX_CLOCK && !SHIBA_ACPM_INVENTORY && !SHIBA_ACPM_SNAPSHOT
+	depends on !SHIBA_MAILBOX_HANDOFF && !SHIBA_PMIC_ID && !SHIBA_PMIC_RAILS_READ
+	help
+	  Read PMIC bank1 LDO19 control register 0x3d and require 0xfc before
+	  submitting exactly one FUNC_WRITE of that byte, then independently
+	  read it back. Three fixed requests share one 250ms/cutoff-minus-5s
+	  budget and original route/mask baseline; any error is terminal.
+	  At most24 IPC stores and one real PMIC-register write, no retry,
+	  rollback, repair, IRQ or reusable provider. A preceding read is not
+	  a hardware compare-and-swap or firmware fence; a concurrent change
+	  can be overwritten. Readback does not measure output or rule out
+	  transients. Requires explicit owner approval for the PMIC write.
+	  RAM diagnostics only; leave disabled in production.
+
 config SHIBA_PMIC_RAILS_READ
 	bool "Fixed bounded Shiba S2MPG14 USB-rail control reads"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
