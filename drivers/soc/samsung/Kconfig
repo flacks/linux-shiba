@@ -17,14 +17,28 @@ config SHIBA_PMIC_LDO19_REWRITE
 	depends on !SHIBA_MAILBOX_HANDOFF && !SHIBA_PMIC_ID && !SHIBA_PMIC_RAILS_READ
 	help
 	  Read PMIC bank1 LDO19 control register 0x3d and require 0xfc before
-	  submitting exactly one FUNC_WRITE of that byte, then independently
-	  read it back. Three fixed requests share one 250ms/cutoff-minus-5s
+	  submitting exactly one FUNC_WRITE of that byte (or the optional
+	  fixed selector UPDATE below), then independently read it back.
+	  Three fixed requests share one 250ms/cutoff-minus-5s
 	  budget and original route/mask baseline; any error is terminal.
 	  At most24 IPC stores and one real PMIC-register write, no retry,
 	  rollback, repair, IRQ or reusable provider. A preceding read is not
 	  a hardware compare-and-swap or firmware fence; a concurrent change
 	  can be overwritten. Readback does not measure output or rule out
 	  transients. Requires explicit owner approval for the PMIC write.
+	  RAM diagnostics only; leave disabled in production.
+
+config SHIBA_PMIC_LDO19_UPDATE
+	bool "Use one masked LDO19 selector UPDATE instead of the fixed WRITE"
+	depends on SHIBA_PMIC_LDO19_REWRITE
+	help
+	  Substitute FUNC_UPDATE(value=0x3c, mask=0x3f) for the middle request
+	  in the fixed LDO19 batch. The two mode bits are outside the mask.
+	  Require the preceding byte and independent readback to be 0xfc,
+	  and require a status-only ACK with zero low24 payload bits.
+	  No retry or repair; this does not prove firmware atomicity,
+	  exclude concurrent changes, or measure voltage/transients.
+	  Requires explicit approval for this one masked PMIC update.
 	  RAM diagnostics only; leave disabled in production.
 
 config SHIBA_PMIC_RAILS_READ

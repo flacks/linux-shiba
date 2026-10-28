@@ -6,8 +6,18 @@
  * No retry, mailbox-mask/CMU/PMU write, foreign drain or IRQ registration.
  * Boot access and software deadlines do not fence firmware or hung MMIO.
  */
-#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+#ifdef CONFIG_SHIBA_PMIC_LDO19_UPDATE
+#define PMIC_DIAG_NAME "shiba-pmic-update"
+#define PMIC_LDO19_CONTROL 0x003f3c02
+#define PMIC_LDO19_FUNCTION 2
+#define PMIC_LDO19_REQUESTED "requested_value=3c requested_mask=3f"
+#define PMIC_LDO19_BATCH "same-value LDO19 selector update, no retry"
+#elif defined(CONFIG_SHIBA_PMIC_LDO19_REWRITE)
 #define PMIC_DIAG_NAME "shiba-pmic-rewrite"
+#define PMIC_LDO19_CONTROL 0x0000fc01
+#define PMIC_LDO19_FUNCTION 1
+#define PMIC_LDO19_REQUESTED "requested_value=fc"
+#define PMIC_LDO19_BATCH "same-value LDO19 write, no retry"
 #elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
 #define PMIC_DIAG_NAME "shiba-pmic-rails"
 #else
@@ -54,7 +64,10 @@ static const u32 pmic_indices[] = {
 	PMIC_TX_REAR, PMIC_TX_FRONT, PMIC_RX_REAR, PMIC_RX_FRONT,
 };
 
-#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+#ifdef CONFIG_SHIBA_PMIC_LDO19_UPDATE
+/* Bank1 LDO19: read, one FUNC_UPDATE(value3c, mask3f), read. Sequence53..55. */
+static const u32 pmic_commands[] = {0x0035013d, 0x0036013d, 0x0037013d};
+#elif defined(CONFIG_SHIBA_PMIC_LDO19_REWRITE)
 /* Bank1 LDO19: read, one fixed FUNC_WRITE(fc), read. Sequence56..58. */
 static const u32 pmic_commands[] = {0x0038013d, 0x0039013d, 0x003a013d};
 #elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
@@ -245,7 +258,7 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 	/* Only the compile-time fixed request list reaches this boot-only path. */
 #ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
 	if (command == pmic_commands[1])
-		control = 0x0000fc01;
+		control = PMIC_LDO19_CONTROL;
 #endif
 	r->request[0] = command;
 	r->request[1] = control;
@@ -404,7 +417,8 @@ static void __init shiba_pmic_log(const struct shiba_pmic_io *io,
 	unsigned int i;
 
 #ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
-	pr_info("sample=%u type=1 reg=3d function=%u\n", sample, sample == 1);
+	pr_info("sample=%u type=1 reg=3d function=%u\n", sample,
+		sample == 1 ? PMIC_LDO19_FUNCTION : 0);
 #elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
 	pr_info("sample=%u type=1 reg=%02x\n", sample, pmic_commands[sample] & 0xff);
 #endif
@@ -419,7 +433,8 @@ static void __init shiba_pmic_log(const struct shiba_pmic_io *io,
 			pmic_cmu_offsets[i], io->route[i], r->route_after[i]);
 #ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
 	if (sample == 1) {
-		pr_info("sample_complete sample=1 result=%d channel=2 speedy=0 type=1 reg=3d ack_valid=%u requested_value=fc firmware_return=%02x\n",
+		pr_info("sample_complete sample=1 result=%d channel=2 speedy=0 type=1 reg=3d ack_valid=%u "
+			PMIC_LDO19_REQUESTED " firmware_return=%02x\n",
 			r->result, !r->result, r->response[1] >> 24);
 		return;
 	}
@@ -508,7 +523,8 @@ cleanup:
 #ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
 	for (i = 0; i < attempted; i++)
 		shiba_pmic_log(&io, &r[i], i);
-	pr_info("complete result=%d requested=3 attempted=%u completed=%u writes=%u write_published=%u; same-value LDO19 write, no retry\n",
+	pr_info("complete result=%d requested=3 attempted=%u completed=%u writes=%u write_published=%u; "
+		PMIC_LDO19_BATCH "\n",
 		ret, attempted, io.completed, io.writes, r[1].published);
 #elif defined(CONFIG_SHIBA_PMIC_RAILS_READ)
 	for (i = 0; i < attempted; i++)
