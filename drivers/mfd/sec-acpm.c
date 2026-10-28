@@ -401,6 +401,10 @@ static int sec_pmic_acpm_bus_write(void *context, const void *data,
 
 	reg = d[0];
 
+	if (val_count == 1)
+		return pmic_ops->write_reg(acpm, ctx->shared->acpm_chan_id, ctx->type, reg,
+					   ctx->shared->speedy_channel, vals[0]);
+
 	return pmic_ops->bulk_write(acpm, ctx->shared->acpm_chan_id, ctx->type, reg,
 				    ctx->shared->speedy_channel, val_count, vals);
 }
@@ -419,6 +423,10 @@ static int sec_pmic_acpm_bus_read(void *context, const void *reg_buf, size_t reg
 		return -EINVAL;
 
 	reg = r[0];
+
+	if (val_size == 1)
+		return pmic_ops->read_reg(acpm, ctx->shared->acpm_chan_id, ctx->type, reg,
+					  ctx->shared->speedy_channel, val_buf);
 
 	return pmic_ops->bulk_read(acpm, ctx->shared->acpm_chan_id, ctx->type, reg,
 				   ctx->shared->speedy_channel, val_size, val_buf);
