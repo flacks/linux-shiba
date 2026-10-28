@@ -365,9 +365,12 @@ out:
 	return ret;
 }
 
-/* After the USB early fixup, before driver_init and OF platform population. */
-
-core_initcall(shiba_ufs_handoff_init);
+/*
+ * Link order places this after the USB early fixup.  Complete the changeset
+ * before driver_init registers the OF notifier: a core initcall creates only
+ * the bus, then normal population skips its already-created device and children.
+ */
+early_initcall(shiba_ufs_handoff_init);
 
 static int __init shiba_ufs_handoff_cleanup(void)
 {
