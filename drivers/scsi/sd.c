@@ -33,6 +33,7 @@
  *	than the level indicated above to trigger output.	
  */
 
+#include <linux/soc/samsung/shiba-ufs.h>
 #include <linux/bio-integrity.h>
 #include <linux/module.h>
 #include <linux/fs.h>
@@ -3054,6 +3055,13 @@ sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 	struct scsi_device *sdp = sdkp->device;
 	struct scsi_mode_data data;
 	int old_wp = sdkp->write_prot;
+
+	if (shiba_ufs_read_only_active()) {
+		sdkp->write_prot = 1;
+		set_disk_ro(sdkp->disk, 1);
+		sd_first_printk(KERN_NOTICE, sdkp, "Shiba first-probe read-only policy\n");
+		return;
+	}
 
 	set_disk_ro(sdkp->disk, 0);
 	if (sdp->skip_ms_page_3f) {

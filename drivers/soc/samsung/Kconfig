@@ -11,7 +11,7 @@ config SHIBA_USB_HANDOFF
 	bool "Shiba inherited-state USB peripheral experiment"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
-	depends on SHIBA_BOOT_WDT_HANDOFF && !BLOCK && !MODULES
+	depends on SHIBA_BOOT_WDT_HANDOFF && !MODULES
 	depends on !MAILBOX && !EXYNOS_ACPM_PROTOCOL
 	depends on !SHIBA_PMIC_LDO19_REWRITE && !SHIBA_PMIC_RAILS_READ && !SHIBA_PMIC_ID
 	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y && USB_DWC3_GADGET=y
@@ -23,7 +23,8 @@ config SHIBA_USB_HANDOFF
 	  and create generic eUSB2/DRD/DWC3 peripheral nodes. Inherit power,
 	  clocks, repeater and DMA translation state from ABL; a nominal fixed
 	  reference is not clock ownership or a measured rate. Keep the bounded
-	  watchdog running. No storage, PMIC, Type-C policy or persistent install.
+	  watchdog running. Storage needs its separate port and policy; this
+	  adapter performs no PMIC, Type-C policy or persistent operation.
 	  Leave disabled outside this temporary USB enumeration experiment.
 
 config SHIBA_PMIC_LDO19_REWRITE
@@ -291,13 +292,40 @@ config SHIBA_BOOT_WDT_HANDOFF
 	help
 	  Temporarily reload only the inherited cluster-0 watchdog counter on
 	  Google Pixel 8, after checking the measured DT and register state.
-	  Stop after 60 seconds and leave the firmware watchdog running so it
+	  Stop after the configured bounded interval and leave it running so it
 	  can recover the phone. No control, reload, window, clock or PMU
 	  registers are changed; cluster 1 is not accessed.
 
 	  This is a bring-up experiment, not a Linux watchdog driver. It is
 	  intentionally incompatible with normal watchdog support and the
 	  read-only snapshot experiment. Leave this disabled in normal kernels.
+
+config SHIBA_BOOT_WDT_HANDOFF_SECONDS
+	int "Shiba watchdog handoff interval in seconds"
+	depends on SHIBA_BOOT_WDT_HANDOFF
+	range 60 600
+	default 60
+	help
+	  Compile-time upper bound on inherited WTCNT reloads. The default
+	  preserves the first-probe window; 600 allows a ten-minute RAM-only
+	  storage debug session. This never disables the inherited watchdog.
+
+config SHIBA_UFS_READ_ONLY
+	bool "Shiba first-probe read-only UFS experiment"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SHIBA_USB_HANDOFF && SHIBA_BOOT_WDT_HANDOFF
+	depends on SCSI_UFS_EXYNOS=y && PHY_SAMSUNG_UFS=y && BLK_DEV_SD=y
+	depends on PINCTRL_EXYNOS=y && REGULATOR_FIXED_VOLTAGE=y
+	depends on !SCSI_UFS_CRYPTO && !SCSI_UFS_BSG && !SCSI_BSG && !CHR_DEV_SG
+	select OF_DYNAMIC
+	help
+	  Adapt the bootloader-fixed stock Shiba UFS node in RAM, keeping
+	  its supplies, pin groups and DMA coherency. Use the shared Zuma/G4
+	  host and PHY tables with nominal clocks inherited from firmware.
+	  Force sd disks read-only at revalidation and reject all unlisted
+	  SCSI commands before DMA. UFS device-init and query commands still
+	  change device state; no block-data writes or mounts are allowed.
+	  This is a debug-only experiment, not normal storage support.
 
 # There is no need to enable these drivers for ARMv8
 config EXYNOS_ASV_ARM

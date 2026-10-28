@@ -9,6 +9,7 @@
  *	Vinayak Holikatti <h.vinayak@samsung.com>
  */
 
+#include <linux/soc/samsung/shiba-ufs.h>
 #include <linux/async.h>
 #include <linux/devfreq.h>
 #include <linux/nls.h>
@@ -3096,6 +3097,14 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	int tag = scsi_cmd_to_rq(cmd)->tag;
 	int err = 0;
 	struct ufs_hw_queue *hwq = NULL;
+
+	if (shiba_ufs_read_only_active() &&
+	    !shiba_ufs_scsi_read_allowed(cmd->cmnd, cmd->cmd_len,
+					 cmd->sc_data_direction)) {
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
+		scsi_done(cmd);
+		return 0;
+	}
 
 	switch (hba->ufshcd_state) {
 	case UFSHCD_STATE_OPERATIONAL:
