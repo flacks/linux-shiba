@@ -319,9 +319,10 @@ static int __init shiba_pmic_transaction(struct shiba_pmic_io *io,
 		r->words++;
 	}
 	/* Echo is an extra canary guard, not a proven firmware timestamp ABI. */
+	/* WRITE returns status with zero payload; READ returns the byte in bits15:8. */
 	if (r->response[0] != r->request[0] || r->response[2] != r->request[2] ||
 	    r->response[3] != r->request[3] ||
-	    (control ? (r->response[1] & 0x00ffffff) != control :
+	    (control ? r->response[1] & 0x00ffffff :
 	     r->response[1] & 0x00ff00ff))
 		return -EPROTO;
 	ret = shiba_pmic_indices(io, observed);
@@ -416,6 +417,13 @@ static void __init shiba_pmic_log(const struct shiba_pmic_io *io,
 	for (i = 0; i < ARRAY_SIZE(pmic_cmu_offsets); i++)
 		pr_info("route offset=%04x before=%08x after=%08x\n",
 			pmic_cmu_offsets[i], io->route[i], r->route_after[i]);
+#ifdef CONFIG_SHIBA_PMIC_LDO19_REWRITE
+	if (sample == 1) {
+		pr_info("sample_complete sample=1 result=%d channel=2 speedy=0 type=1 reg=3d ack_valid=%u requested_value=fc firmware_return=%02x\n",
+			r->result, !r->result, r->response[1] >> 24);
+		return;
+	}
+#endif
 #if defined(CONFIG_SHIBA_PMIC_RAILS_READ) || defined(CONFIG_SHIBA_PMIC_LDO19_REWRITE)
 	pr_info("sample_complete sample=%u result=%d channel=2 speedy=0 type=1 reg=%02x value_valid=%u value=%02x firmware_return=%02x\n",
 		sample, r->result, pmic_commands[sample] & 0xff, !r->result,
