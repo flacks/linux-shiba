@@ -14,6 +14,7 @@
 #include <linux/mfd/samsung/rtc.h>
 #include <linux/mfd/samsung/s2mpg10.h>
 #include <linux/mfd/samsung/s2mpg11.h>
+#include <linux/mfd/samsung/s2mpg14.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -30,6 +31,7 @@ struct sec_pmic_acpm_platform_data {
 
 	unsigned int acpm_chan_id;
 	u8 speedy_channel;
+	bool regulators_only;
 
 	const struct regmap_config *regmap_cfg_common;
 	const struct regmap_config *regmap_cfg_pmic;
@@ -365,6 +367,57 @@ static const struct regmap_config s2mpg11_regmap_config_meter = {
 	.cache_type = REGCACHE_FLAT,
 };
 
+/* Keep unimplemented IRQ, RTC, meter and other regulator registers inaccessible. */
+static const struct regmap_range s2mpg14_common_registers[] = {
+	regmap_reg_range(S2MPG14_COMMON_CHIPID, S2MPG14_COMMON_CHIPID),
+};
+
+static const struct regmap_access_table s2mpg14_common_rd_table = {
+	.yes_ranges = s2mpg14_common_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mpg14_common_registers),
+};
+
+static const struct regmap_access_table s2mpg14_common_wr_table = {
+	.yes_ranges = s2mpg14_common_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mpg14_common_registers),
+	.no_ranges = s2mpg14_common_registers,
+	.n_no_ranges = ARRAY_SIZE(s2mpg14_common_registers),
+};
+
+static const struct regmap_config s2mpg14_regmap_config_common = {
+	.name = "common",
+	.reg_bits = ACPM_ADDR_BITS,
+	.val_bits = 8,
+	.max_register = S2MPG14_COMMON_CHIPID,
+	.rd_table = &s2mpg14_common_rd_table,
+	.wr_table = &s2mpg14_common_wr_table,
+	.cache_type = REGCACHE_NONE,
+	.use_single_read = true,
+	.use_single_write = true,
+};
+
+static const struct regmap_range s2mpg14_pmic_registers[] = {
+	regmap_reg_range(S2MPG14_PMIC_L8CTRL, S2MPG14_PMIC_L9CTRL),
+	regmap_reg_range(S2MPG14_PMIC_L19CTRL, S2MPG14_PMIC_L19CTRL),
+	regmap_reg_range(S2MPG14_PMIC_LDO_CTRL1, S2MPG14_PMIC_LDO_CTRL1),
+};
+
+static const struct regmap_access_table s2mpg14_pmic_table = {
+	.yes_ranges = s2mpg14_pmic_registers,
+	.n_yes_ranges = ARRAY_SIZE(s2mpg14_pmic_registers),
+};
+
+static const struct regmap_config s2mpg14_regmap_config_pmic = {
+	.reg_bits = ACPM_ADDR_BITS,
+	.val_bits = 8,
+	.max_register = S2MPG14_PMIC_LDO_CTRL1,
+	.rd_table = &s2mpg14_pmic_table,
+	.wr_table = &s2mpg14_pmic_table,
+	.cache_type = REGCACHE_NONE,
+	.use_single_read = true,
+	.use_single_write = true,
+};
+
 struct sec_pmic_acpm_shared_bus_context {
 	struct acpm_handle *acpm;
 	unsigned int acpm_chan_id;
@@ -383,7 +436,28 @@ enum sec_pmic_acpm_accesstype {
 struct sec_pmic_acpm_bus_context {
 	struct sec_pmic_acpm_shared_bus_context *shared;
 	enum sec_pmic_acpm_accesstype type;
+	const struct regmap_config *access_config;
 };
+
+/* Firmware UPDATE bypasses regmap's normal write-access check. */
+static bool sec_pmic_acpm_bus_accessible(struct sec_pmic_acpm_bus_context *ctx,
+					 unsigned int reg, bool write)
+{
+	const struct regmap_config *cfg = ctx->access_config;
+	const struct regmap_access_table *table;
+
+	if (!cfg)
+		return true;
+	if (reg > cfg->max_register)
+		return false;
+
+	table = write ? cfg->wr_table : cfg->rd_table;
+	if (regmap_reg_in_ranges(reg, table->no_ranges, table->n_no_ranges))
+		return false;
+
+	return !table->n_yes_ranges ||
+		regmap_reg_in_ranges(reg, table->yes_ranges, table->n_yes_ranges);
+}
 
 static int sec_pmic_acpm_bus_write(void *context, const void *data,
 				   size_t count)
@@ -400,6 +474,10 @@ static int sec_pmic_acpm_bus_write(void *context, const void *data,
 		return -EINVAL;
 
 	reg = d[0];
+	if (ctx->access_config && val_count != 1)
+		return -EINVAL;
+	if (!sec_pmic_acpm_bus_accessible(ctx, reg, true))
+		return -EACCES;
 
 	if (val_count == 1)
 		return pmic_ops->write_reg(acpm, ctx->shared->acpm_chan_id, ctx->type, reg,
@@ -423,6 +501,10 @@ static int sec_pmic_acpm_bus_read(void *context, const void *reg_buf, size_t reg
 		return -EINVAL;
 
 	reg = r[0];
+	if (ctx->access_config && val_size != 1)
+		return -EINVAL;
+	if (!sec_pmic_acpm_bus_accessible(ctx, reg, false))
+		return -EACCES;
 
 	if (val_size == 1)
 		return pmic_ops->read_reg(acpm, ctx->shared->acpm_chan_id, ctx->type, reg,
@@ -438,6 +520,11 @@ static int sec_pmic_acpm_bus_reg_update_bits(void *context, unsigned int reg, un
 	struct sec_pmic_acpm_bus_context *ctx = context;
 	struct acpm_handle *acpm = ctx->shared->acpm;
 	const struct acpm_pmic_ops *pmic_ops = &acpm->ops->pmic;
+
+	if (!sec_pmic_acpm_bus_accessible(ctx, reg, true))
+		return -EACCES;
+	if (ctx->access_config && (mask > 0xff || val > 0xff))
+		return -EINVAL;
 
 	return pmic_ops->update_reg(acpm, ctx->shared->acpm_chan_id, ctx->type, reg & 0xff,
 				    ctx->shared->speedy_channel, val, mask);
@@ -465,6 +552,8 @@ static struct regmap *sec_pmic_acpm_regmap_init(struct device *dev,
 
 	ctx->shared = shared_ctx;
 	ctx->type = type;
+	if (cfg == &s2mpg14_regmap_config_common || cfg == &s2mpg14_regmap_config_pmic)
+		ctx->access_config = cfg;
 
 	regmap = devm_regmap_init(dev, &sec_pmic_acpm_regmap_bus, ctx, cfg);
 	if (IS_ERR(regmap))
@@ -495,13 +584,24 @@ static int sec_pmic_acpm_probe(struct platform_device *pdev)
 	if (!pdata)
 		return dev_err_probe(dev, -ENODEV, "unsupported device type\n");
 
+	/* This initial profile has no IRQ, wakeup or system poweroff support. */
+	if (pdata->regulators_only &&
+	    (device_property_present(dev, "interrupts") ||
+	     device_property_present(dev, "interrupts-extended") ||
+	     device_property_present(dev, "wakeup-source") ||
+	     device_property_present(dev, "system-power-controller")))
+		return dev_err_probe(dev, -EINVAL, "Unsupported regulator-only PMIC property\n");
+
 	acpm = devm_acpm_get_by_node(dev, dev->parent->of_node);
 	if (IS_ERR(acpm))
 		return dev_err_probe(dev, PTR_ERR(acpm), "failed to get acpm\n");
 
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
-		return irq;
+	irq = 0;
+	if (!pdata->regulators_only) {
+		irq = platform_get_irq(pdev, 0);
+		if (irq < 0)
+			return irq;
+	}
 
 	shared_ctx = devm_kzalloc(dev, sizeof(*shared_ctx), GFP_KERNEL);
 	if (!shared_ctx)
@@ -528,10 +628,13 @@ static int sec_pmic_acpm_probe(struct platform_device *pdev)
 			return PTR_ERR(regmap);
 	}
 
-	regmap = sec_pmic_acpm_regmap_init(dev, shared_ctx, SEC_PMIC_ACPM_ACCESSTYPE_METER,
-					   pdata->regmap_cfg_meter, true);
-	if (IS_ERR(regmap))
-		return PTR_ERR(regmap);
+	if (pdata->regmap_cfg_meter) {
+		regmap = sec_pmic_acpm_regmap_init(dev, shared_ctx,
+						   SEC_PMIC_ACPM_ACCESSTYPE_METER,
+						   pdata->regmap_cfg_meter, true);
+		if (IS_ERR(regmap))
+			return PTR_ERR(regmap);
+	}
 
 	ret = sec_pmic_probe(dev, pdata->device_type, irq, regmap_pmic, NULL);
 	if (ret)
@@ -567,7 +670,17 @@ static const struct sec_pmic_acpm_platform_data s2mpg11_data = {
 	.regmap_cfg_meter = &s2mpg11_regmap_config_meter,
 };
 
+static const struct sec_pmic_acpm_platform_data s2mpg14_data = {
+	.device_type = S2MPG14,
+	.acpm_chan_id = 2,
+	.speedy_channel = 0,
+	.regulators_only = true,
+	.regmap_cfg_common = &s2mpg14_regmap_config_common,
+	.regmap_cfg_pmic = &s2mpg14_regmap_config_pmic,
+};
+
 static const struct of_device_id sec_pmic_acpm_of_match[] = {
+	{ .compatible = "samsung,s2mpg14-pmic", .data = &s2mpg14_data, },
 	{ .compatible = "samsung,s2mpg10-pmic", .data = &s2mpg10_data, },
 	{ .compatible = "samsung,s2mpg11-pmic", .data = &s2mpg11_data, },
 	{ },

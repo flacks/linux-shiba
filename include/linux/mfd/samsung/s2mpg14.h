@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __LINUX_MFD_S2MPG14_H
+#define __LINUX_MFD_S2MPG14_H
+
+/* Register subset for the initial ACPM regulator provider. */
+#define S2MPG14_COMMON_CHIPID	0x0b
+#define S2MPG14_PMIC_L8CTRL	0x32
+#define S2MPG14_PMIC_L9CTRL	0x33
+#define S2MPG14_PMIC_L19CTRL	0x3d
+#define S2MPG14_PMIC_LDO_CTRL1	0x44
+
+#endif

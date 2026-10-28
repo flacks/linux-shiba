@@ -56,6 +56,10 @@ static const struct mfd_cell s2mpg11_devs[] = {
 	MFD_CELL_OF("s2mpg11-gpio", NULL, NULL, 0, 0, "samsung,s2mpg11-gpio"),
 };
 
+static const struct mfd_cell s2mpg14_devs[] = {
+	MFD_CELL_NAME("s2mpg14-regulator"),
+};
+
 static const struct resource s2mps11_rtc_resources[] = {
 	DEFINE_RES_IRQ_NAMED(S2MPS11_IRQ_RTCA0, "alarm"),
 };
@@ -125,6 +129,7 @@ static void sec_pmic_dump_rev(struct sec_pmic_dev *sec_pmic)
 	switch (sec_pmic->device_type) {
 	case S2MPG10:
 	case S2MPG11:
+	case S2MPG14:
 		/* For s2mpg1x, the revision is in a different regmap */
 		return;
 	case S2MU005:
@@ -192,7 +197,7 @@ sec_pmic_parse_dt_pdata(struct device *dev)
 int sec_pmic_probe(struct device *dev, int device_type, unsigned int irq,
 		   struct regmap *regmap, struct i2c_client *client)
 {
-	struct regmap_irq_chip_data *irq_data;
+	struct regmap_irq_chip_data *irq_data = NULL;
 	struct sec_platform_data *pdata;
 	const struct mfd_cell *sec_devs;
 	struct sec_pmic_dev *sec_pmic;
@@ -217,9 +222,11 @@ int sec_pmic_probe(struct device *dev, int device_type, unsigned int irq,
 
 	sec_pmic->pdata = pdata;
 
-	irq_data = sec_irq_init(sec_pmic);
-	if (IS_ERR(irq_data))
-		return PTR_ERR(irq_data);
+	if (device_type != S2MPG14) {
+		irq_data = sec_irq_init(sec_pmic);
+		if (IS_ERR(irq_data))
+			return PTR_ERR(irq_data);
+	}
 
 	dev->coherent_dma_mask = 0;
 	dev->dma_mask = &dev->coherent_dma_mask;
@@ -246,6 +253,10 @@ int sec_pmic_probe(struct device *dev, int device_type, unsigned int irq,
 	case S2MPG11:
 		sec_devs = s2mpg11_devs;
 		num_sec_devs = ARRAY_SIZE(s2mpg11_devs);
+		break;
+	case S2MPG14:
+		sec_devs = s2mpg14_devs;
+		num_sec_devs = ARRAY_SIZE(s2mpg14_devs);
 		break;
 	case S2MPS11X:
 		sec_devs = s2mps11_devs;
@@ -281,7 +292,7 @@ int sec_pmic_probe(struct device *dev, int device_type, unsigned int irq,
 				     sec_pmic->device_type);
 	}
 	ret = devm_mfd_add_devices(sec_pmic->dev, -1, sec_devs, num_sec_devs,
-				   NULL, 0, regmap_irq_get_domain(irq_data));
+				   NULL, 0, irq_data ? regmap_irq_get_domain(irq_data) : NULL);
 	if (ret)
 		return ret;
 
@@ -324,6 +335,9 @@ static int sec_pmic_suspend(struct device *dev)
 {
 	struct sec_pmic_dev *sec_pmic = dev_get_drvdata(dev);
 
+	if (sec_pmic->device_type == S2MPG14)
+		return 0;
+
 	if (device_may_wakeup(dev))
 		enable_irq_wake(sec_pmic->irq);
 	/*
@@ -343,6 +357,9 @@ static int sec_pmic_suspend(struct device *dev)
 static int sec_pmic_resume(struct device *dev)
 {
 	struct sec_pmic_dev *sec_pmic = dev_get_drvdata(dev);
+
+	if (sec_pmic->device_type == S2MPG14)
+		return 0;
 
 	if (device_may_wakeup(dev))
 		disable_irq_wake(sec_pmic->irq);
