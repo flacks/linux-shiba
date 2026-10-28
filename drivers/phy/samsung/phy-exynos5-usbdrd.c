@@ -477,6 +477,7 @@ struct exynos5_usbdrd_phy_config {
 
 struct exynos5_usbdrd_phy_drvdata {
 	const struct exynos5_usbdrd_phy_config *phy_cfg;
+	unsigned int num_phys; /* Zero preserves the legacy two-PHY layout. */
 	const struct exynos5_usbdrd_phy_tuning **phy_tunes;
 	const struct phy_ops *phy_ops;
 	const char * const *clk_names;
@@ -525,6 +526,10 @@ struct exynos5_usbdrd_phy {
 		struct regmap *reg_pmu;
 		u32 pmu_offset;
 		const struct exynos5_usbdrd_phy_config *phy_cfg;
+		/* Exynos2200-family state, serialized by the generic PHY core. */
+		bool initialized;
+		bool hs_phy_initialized;
+		bool link_stopped;
 	} phys[EXYNOS5_DRDPHYS_NUM];
 	u32 extrefclk;
 	struct regulator_bulk_data *regulators;
@@ -1164,7 +1169,9 @@ static struct phy *exynos5_usbdrd_phy_xlate(struct device *dev,
 {
 	struct exynos5_usbdrd_phy *phy_drd = dev_get_drvdata(dev);
 
-	if (WARN_ON(args->args[0] >= EXYNOS5_DRDPHYS_NUM))
+	if (args->args_count != 1)
+		return ERR_PTR(-EINVAL);
+	if (WARN_ON(args->args[0] >= (phy_drd->drv_data->num_phys ?: EXYNOS5_DRDPHYS_NUM)))
 		return ERR_PTR(-ENODEV);
 
 	return phy_drd->phys[args->args[0]].phy;
@@ -1399,6 +1406,7 @@ exynos2200_usbdrd_link_attach_detach_pipe3_phy(struct phy_usb_instance *inst)
 	writel(reg, regs_base + EXYNOS850_DRD_LINKCTRL);
 
 	reg = readl(regs_base + EXYNOS2200_DRD_HSP_MISC);
+	reg &= ~HSP_MISC_RES_TUNE;
 	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
 		/* calibrate only eUSB phy */
 		reg |= FIELD_PREP(HSP_MISC_RES_TUNE, RES_TUNE_PHY1);
@@ -1419,11 +1427,26 @@ exynos2200_usbdrd_link_attach_detach_pipe3_phy(struct phy_usb_instance *inst)
 	writel(reg, regs_base + EXYNOS2200_DRD_CLKRST);
 }
 
+/* This family must not touch the link after a failed de-isolation SMC. */
+static int exynos2200_usbdrd_phy_isol(struct phy_usb_instance *inst, bool isolate)
+{
+	if (!inst->reg_pmu)
+		return -ENODEV;
+
+	return regmap_update_bits(inst->reg_pmu, inst->pmu_offset,
+				  EXYNOS4_PHY_ENABLE,
+				  isolate ? 0 : EXYNOS4_PHY_ENABLE);
+}
+
 static int exynos2200_usbdrd_phy_init(struct phy *phy)
 {
 	struct phy_usb_instance *inst = phy_get_drvdata(phy);
 	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
-	int ret;
+	int ret, cleanup_ret;
+
+	if (inst->hs_phy_initialized)
+		return -EUCLEAN;
+	inst->initialized = false;
 
 	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
 		/* Power-on PHY ... */
@@ -1439,12 +1462,15 @@ static int exynos2200_usbdrd_phy_init(struct phy *phy)
 	 * ... and ungate power via PMU. Without this here, we get an SError
 	 * trying to access PMA registers
 	 */
-	exynos5_usbdrd_phy_isol(inst, false);
+	ret = exynos2200_usbdrd_phy_isol(inst, false);
+	if (ret)
+		goto disable_regulators;
 
 	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
 	if (ret)
 		goto isolate_phy;
 
+	inst->link_stopped = false;
 	/* Set up the link controller */
 	exynos2200_usbdrd_link_init(phy_drd);
 
@@ -1452,17 +1478,25 @@ static int exynos2200_usbdrd_phy_init(struct phy *phy)
 	exynos2200_usbdrd_link_attach_detach_pipe3_phy(inst);
 
 	/* UTMI or PIPE3 specific init */
-	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI)
+	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI) {
 		ret = phy_init(phy_drd->hs_phy);
-	else
+		if (!ret)
+			inst->hs_phy_initialized = !!phy_drd->hs_phy;
+	} else {
 		inst->phy_cfg->phy_init(phy_drd);
+	}
 
 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
-	if (!ret)
+	if (!ret) {
+		inst->initialized = true;
 		return 0;
+	}
 
 isolate_phy:
-	exynos5_usbdrd_phy_isol(inst, true);
+	cleanup_ret = exynos2200_usbdrd_phy_isol(inst, true);
+	if (cleanup_ret)
+		dev_err(phy_drd->dev, "PHY isolation cleanup failed: %d\n", cleanup_ret);
+disable_regulators:
 	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI)
 		regulator_bulk_disable(phy_drd->drv_data->n_regulators,
 				       phy_drd->regulators);
@@ -1478,39 +1512,58 @@ static int exynos2200_usbdrd_phy_exit(struct phy *phy)
 	u32 reg;
 	int ret;
 
-	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	inst->initialized = false;
+
+	if (!inst->link_stopped) {
+		ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+		if (ret)
+			return ret;
+
+		reg = readl(regs_base + EXYNOS2200_DRD_UTMI);
+		reg &= ~(EXYNOS2200_UTMI_FORCE_BVALID | EXYNOS2200_UTMI_FORCE_VBUSVALID);
+		writel(reg, regs_base + EXYNOS2200_DRD_UTMI);
+
+		/*
+		 * Pulse the link reset rather than leave the link in it: the DWC3
+		 * core reads its registers when it next probes, before phy_init()
+		 * runs, and on zuma such a read of a link held in reset hangs the bus.
+		 */
+		reg = readl(regs_base + EXYNOS2200_DRD_CLKRST);
+		reg |= CLKRST_LINK_SW_RST;
+		writel(reg, regs_base + EXYNOS2200_DRD_CLKRST);
+		fsleep(10);
+		reg &= ~CLKRST_LINK_SW_RST;
+		writel(reg, regs_base + EXYNOS2200_DRD_CLKRST);
+
+		if (inst->hs_phy_initialized) {
+			ret = phy_exit(phy_drd->hs_phy);
+			if (!ret)
+				inst->hs_phy_initialized = false;
+		}
+
+		clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+		if (ret)
+			return ret;
+		inst->link_stopped = true;
+	}
+
+	ret = exynos2200_usbdrd_phy_isol(inst, true);
 	if (ret)
 		return ret;
-
-	reg = readl(regs_base + EXYNOS2200_DRD_UTMI);
-	reg &= ~(EXYNOS2200_UTMI_FORCE_BVALID | EXYNOS2200_UTMI_FORCE_VBUSVALID);
-	writel(reg, regs_base + EXYNOS2200_DRD_UTMI);
-
-	/*
-	 * Pulse the link reset rather than leave the link in it: the DWC3
-	 * core reads its registers when it next probes, before phy_init()
-	 * runs, and on zuma such a read of a link held in reset hangs the bus.
-	 */
-	reg = readl(regs_base + EXYNOS2200_DRD_CLKRST);
-	reg |= CLKRST_LINK_SW_RST;
-	writel(reg, regs_base + EXYNOS2200_DRD_CLKRST);
-	fsleep(10);
-	reg &= ~CLKRST_LINK_SW_RST;
-	writel(reg, regs_base + EXYNOS2200_DRD_CLKRST);
-
-	if (inst->phy_cfg->id == EXYNOS5_DRDPHY_UTMI)
-		ret = phy_exit(phy_drd->hs_phy);
-
-	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
-	if (ret)
-		return ret;
-
-	exynos5_usbdrd_phy_isol(inst, true);
 	return regulator_bulk_disable(phy_drd->drv_data->n_regulators,
 				      phy_drd->regulators);
 }
 
+static int exynos2200_usbdrd_phy_power_on(struct phy *phy)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+
+	/* A caller can ignore failed exit; generic PHY then skips our init. */
+	return inst->initialized ? 0 : -EUCLEAN;
+}
+
 static const struct phy_ops exynos2200_usbdrd_phy_ops = {
+	.power_on	= exynos2200_usbdrd_phy_power_on,
 	.init		= exynos2200_usbdrd_phy_init,
 	.exit		= exynos2200_usbdrd_phy_exit,
 	.owner		= THIS_MODULE,
@@ -2010,6 +2063,7 @@ static const char * const exynos5_regulator_names[] = {
 
 static const struct exynos5_usbdrd_phy_drvdata exynos2200_usb32drd_phy = {
 	.phy_cfg		= phy_cfg_exynos2200,
+	.num_phys		= ARRAY_SIZE(phy_cfg_exynos2200),
 	.phy_ops		= &exynos2200_usbdrd_phy_ops,
 	.pmu_offset_usbdrd0_phy	= EXYNOS2200_PHY_CTRL_USB20,
 	.clk_names		= exynos5_clk_names,
@@ -2027,6 +2081,7 @@ static const struct exynos5_usbdrd_phy_drvdata exynos2200_usb32drd_phy = {
  */
 static const struct exynos5_usbdrd_phy_drvdata zuma_usb32drd_phy = {
 	.phy_cfg		= phy_cfg_exynos2200,
+	.num_phys		= ARRAY_SIZE(phy_cfg_exynos2200),
 	.phy_ops		= &exynos2200_usbdrd_phy_ops,
 	.pmu_offset_usbdrd0_phy	= GS101_PHY_CTRL_USB20,
 	.clk_names		= exynos5_clk_names,
@@ -2989,15 +3044,17 @@ static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 			return PTR_ERR(reg);
 		phy_drd->reg_phy = reg;
 
-		reg = devm_platform_ioremap_resource_byname(pdev, "pcs");
-		if (IS_ERR(reg))
-			return PTR_ERR(reg);
-		phy_drd->reg_pcs = reg;
+		if (drv_data->phy_cfg != phy_cfg_exynos2200) {
+			reg = devm_platform_ioremap_resource_byname(pdev, "pcs");
+			if (IS_ERR(reg))
+				return PTR_ERR(reg);
+			phy_drd->reg_pcs = reg;
 
-		reg = devm_platform_ioremap_resource_byname(pdev, "pma");
-		if (IS_ERR(reg))
-			return PTR_ERR(reg);
-		phy_drd->reg_pma = reg;
+			reg = devm_platform_ioremap_resource_byname(pdev, "pma");
+			if (IS_ERR(reg))
+				return PTR_ERR(reg);
+			phy_drd->reg_pma = reg;
+		}
 	} else {
 		/* DTB with just a single region */
 		phy_drd->reg_phy = devm_platform_ioremap_resource(pdev, 0);
@@ -3056,7 +3113,7 @@ static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 
 	dev_vdbg(dev, "Creating usbdrd_phy phy\n");
 
-	for (i = 0; i < EXYNOS5_DRDPHYS_NUM; i++) {
+	for (i = 0; i < (drv_data->num_phys ?: EXYNOS5_DRDPHYS_NUM); i++) {
 		struct phy *phy = devm_phy_create(dev, NULL, drv_data->phy_ops);
 
 		if (IS_ERR(phy))
