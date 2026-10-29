@@ -2,17 +2,35 @@
 #ifndef __LINUX_SOC_SAMSUNG_SHIBA_UFS_H
 #define __LINUX_SOC_SAMSUNG_SHIBA_UFS_H
 
+#include <linux/device.h>
 #include <linux/dma-direction.h>
 #include <linux/kconfig.h>
 #include <linux/of.h>
+#include <linux/string.h>
 #include <linux/types.h>
 #include <scsi/scsi_proto.h>
 
-/* Temporary first-probe policy, also reapplied when sd revalidates a disk. */
-static inline bool shiba_ufs_read_only_active(void)
+/* Every RAM topology handoff has an explicit data policy, including sd scans. */
+static inline bool shiba_ufs_data_guard_active(void)
 {
-	return IS_ENABLED(CONFIG_SHIBA_UFS_READ_ONLY) &&
+	return IS_ENABLED(CONFIG_SHIBA_UFS_HANDOFF) &&
 	       of_machine_is_compatible("google,ZUMA SHIBA");
+}
+
+/* Shared by sd's disk presentation and the pre-DMA transport filter. */
+static inline bool shiba_ufs_controller_matches(const struct device *dev)
+{
+	return dev && of_device_is_compatible(dev->of_node, "google,zumapro-ufs") &&
+	       !strcmp(of_node_full_name(dev->of_node),
+		       "/shiba-ufs-handoff/ufs@13200000");
+}
+
+static inline bool shiba_ufs_block_lun_writable(u64 lun,
+						unsigned int logical_block_size,
+						bool controller_matches)
+{
+	return IS_ENABLED(CONFIG_SHIBA_UFS_BLOCK_WRITE_TEST) &&
+	       controller_matches && !lun && logical_block_size == 4096;
 }
 
 /*
@@ -120,6 +138,83 @@ static inline bool shiba_ufs_prefix_command_allowed(
 		return false;
 	/* IMMED, LBA, range, group and control all zero: whole-LUN flush. */
 	for (i = 1; i < 10; i++)
+		if (cdb[i])
+			return false;
+	bucket = state->writes[1] ? 1 : 0;
+	if ((!bucket && state->phase == SHIBA_UFS_PREFIX_CLOSED) ||
+	    state->flushes[bucket] >= 4)
+		return false;
+	state->flushes[bucket]++;
+	state->phase = bucket ? SHIBA_UFS_PREFIX_CLOSED : SHIBA_UFS_PREFIX_RESTORE;
+	return true;
+}
+
+/*
+ * Ordinary direct block writes can become WRITE(10)/WRITE(16), with FUA or
+ * native-sector splits. Keep their physical extent identical to the raw test.
+ * Here writes[] counts native blocks admitted, not commands: 64 per phase
+ * bounds both total data (256 KiB per phase) and commands (at most 64).
+ * Charge every redispatch before DMA; a new phase never refills an old one.
+ *
+ * An exclusive producer must wait for every synchronous O_DIRECT pwrite to
+ * return before flushing, and every flush to return before restoring. Require
+ * an explicit checked synchronous SCSI flush: fsync may emit no command when
+ * the queue reports WCE=0 and cannot alone prove the phase transition. No
+ * buffered/async I/O, O_SYNC/O_DSYNC, preflush or competing producer is safe
+ * under this inferred phase protocol. Completion, payload authenticity and
+ * restoration are not guaranteed by admission alone.
+ */
+static inline bool
+shiba_ufs_block_command_allowed(struct shiba_ufs_prefix_state *state,
+				const unsigned char *cdb, unsigned int length,
+				int direction, u64 lun,
+				unsigned int logical_block_size,
+				unsigned int payload_bytes,
+				bool controller_matches)
+{
+	unsigned int i, count, bucket;
+	u64 lba = 0;
+
+	if (!IS_ENABLED(CONFIG_SHIBA_UFS_BLOCK_WRITE_TEST) ||
+	    !controller_matches || lun || logical_block_size != 4096 ||
+	    state->phase > SHIBA_UFS_PREFIX_CLOSED)
+		return false;
+
+	if ((length == 10 && cdb[0] == WRITE_10) ||
+	    (length == 16 && cdb[0] == WRITE_16)) {
+		if (direction != DMA_TO_DEVICE || (cdb[1] & ~0x08) ||
+		    state->phase == SHIBA_UFS_PREFIX_CLOSED)
+			return false;
+		if (length == 10) {
+			if (cdb[6] || cdb[9])
+				return false;
+			for (i = 2; i < 6; i++)
+				lba = (lba << 8) | cdb[i];
+			count = ((unsigned int)cdb[7] << 8) | cdb[8];
+		} else {
+			if (cdb[14] || cdb[15])
+				return false;
+			for (i = 2; i < 10; i++)
+				lba = (lba << 8) | cdb[i];
+			count = ((unsigned int)cdb[10] << 24) |
+				((unsigned int)cdb[11] << 16) |
+				((unsigned int)cdb[12] << 8) | cdb[13];
+		}
+		/* Subtract only after checking lba: no end/length overflow. */
+		if (lba < 153478 || lba >= 153494 || !count ||
+		    count > 153494 - lba || payload_bytes != count * 4096 ||
+		    state->writes[state->phase] > 64 - count)
+			return false;
+		state->writes[state->phase] += count;
+		return true;
+	}
+
+	if (!((length == 10 && cdb[0] == SYNCHRONIZE_CACHE) ||
+	      (length == 16 && cdb[0] == SYNCHRONIZE_CACHE_16)) ||
+	    direction != DMA_NONE || payload_bytes || !state->writes[0])
+		return false;
+	/* Both standard sd flush formats: all options/ranges must be zero. */
+	for (i = 1; i < length; i++)
 		if (cdb[i])
 			return false;
 	bucket = state->writes[1] ? 1 : 0;

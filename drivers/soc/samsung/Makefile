@@ -30,4 +30,4 @@ obj-$(CONFIG_SHIBA_PMIC_RAILS_READ) += shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_PMIC_LDO19_REWRITE) += shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_USB_HANDOFF) += shiba-usb-handoff.o
 # Both topology fixups are early initcalls; USB must run first for PMU fixups.
-obj-$(CONFIG_SHIBA_UFS_READ_ONLY) += shiba-ufs-handoff.o
+obj-$(CONFIG_SHIBA_UFS_HANDOFF) += shiba-ufs-handoff.o

@@ -310,23 +310,31 @@ config SHIBA_BOOT_WDT_HANDOFF_SECONDS
 	  preserves the first-probe window; 600 allows a ten-minute RAM-only
 	  storage debug session. This never disables the inherited watchdog.
 
-config SHIBA_UFS_READ_ONLY
-	bool "Shiba first-probe read-only UFS experiment"
+config SHIBA_UFS_TEST_SUPPORTED
+	def_bool y
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
 	depends on SHIBA_USB_HANDOFF && SHIBA_BOOT_WDT_HANDOFF
 	depends on SCSI_UFS_EXYNOS=y && PHY_SAMSUNG_UFS=y && BLK_DEV_SD=y
 	depends on PINCTRL_EXYNOS=y && PINCTRL_ZUMA && REGULATOR_FIXED_VOLTAGE=y
 	depends on !SCSI_UFS_CRYPTO && !SCSI_UFS_BSG && !BLK_DEV_BSG && !CHR_DEV_SG
+
+config SHIBA_UFS_HANDOFF
+	bool
 	select OF_DYNAMIC
+
+config SHIBA_UFS_READ_ONLY
+	bool "Shiba first-probe read-only UFS experiment"
+	depends on SHIBA_UFS_TEST_SUPPORTED
+	select SHIBA_UFS_HANDOFF
 	help
-	  Adapt the bootloader-fixed stock Shiba UFS node in RAM, keeping
-	  its supplies, pin groups and DMA coherency. Use the shared Zuma/G4
-	  host and PHY tables with nominal clocks inherited from firmware.
-	  Force sd disks read-only at revalidation and reject all unlisted
-	  SCSI commands before DMA. UFS device-init and query commands still
-	  change device state. Block-data writes are denied unless the separate
-	  bounded-prefix test is enabled; filesystem mounts remain outside scope.
-	  This is a debug-only experiment, not normal storage support.
+	  Select the shared RAM topology handoff for the bootloader-provided
+	  Shiba UFS node. Keep its supplies, pin groups and DMA coherency,
+	  using the Zuma/G4 host/PHY tables and firmware-inherited clocks.
+	  Force sd disks read-only at every revalidation and filter unlisted
+	  SCSI commands before DMA. Device-init and UFS queries still change
+	  device state. Data writes require the separate raw-prefix option;
+	  normal writes and filesystem mounts remain outside this profile.
+	  This debug experiment does not qualify normal storage support.
 
 config SHIBA_UFS_PREFIX_WRITE_TEST
 	bool "Shiba bounded boot_a prefix raw-SCSI write experiment"
@@ -343,6 +351,32 @@ config SHIBA_UFS_PREFIX_WRITE_TEST
 	  This does not enforce producer exclusivity, inspect payload bytes,
 	  guarantee restoration through failures, or qualify power loss.
 	  Require a durable off-device backup and separate owner approval.
+	  Leave disabled in normal kernels.
+
+config SHIBA_UFS_BLOCK_WRITE_TEST
+	bool "Shiba bounded boot_a prefix ordinary-block write experiment"
+	depends on SHIBA_UFS_TEST_SUPPORTED && SCSI_UFSHCD=y
+	depends on !SHIBA_UFS_READ_ONLY
+	select SHIBA_UFS_HANDOFF
+	default n
+	help
+	  Test synchronous O_DIRECT block writes on the backed-up first
+	  64 KiB of LUN0 boot_a. This replaces the legacy read-only profile;
+	  it is not an unguarded writable storage mode. Other LUNs stay RO.
+	  At the transport boundary admit only WRITE(10/16), optional FUA,
+	  native 4096-byte subranges of LBA[153478,153494), and all-zero
+	  whole-LUN SYNCHRONIZE CACHE(10/16). Each of two phases reserves
+	  64 native-block admission units (256 KiB), at most 64 writes,
+	  plus four flush admissions; count redispatch before DMA too.
+	  State lasts for the whole kernel boot, including reset/reprobe.
+	  Require an exclusive local producer, no buffered or async writes,
+	  no O_SYNC/O_DSYNC or preflush, and all I/O retired before the next
+	  phase. Require an explicit checked synchronous SCSI flush even if
+	  fsync succeeded; WCE=0 can make fsync emit no hardware command.
+	  This does not authenticate payloads, guarantee restoration
+	  through failures, or qualify power loss. Normal LUN0 partitions
+	  may appear writable; the guard still rejects every other extent.
+	  Require durable backups and separate approval for an exact image.
 	  Leave disabled in normal kernels.
 
 # There is no need to enable these drivers for ARMv8

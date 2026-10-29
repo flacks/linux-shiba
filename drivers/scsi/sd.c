@@ -3056,7 +3056,9 @@ sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 	struct scsi_mode_data data;
 	int old_wp = sdkp->write_prot;
 
-	if (shiba_ufs_read_only_active()) {
+	if (shiba_ufs_data_guard_active() &&
+	    !shiba_ufs_block_lun_writable(sdp->lun, sdp->sector_size,
+		shiba_ufs_controller_matches(sdp->host->dma_dev))) {
 		sdkp->write_prot = 1;
 		set_disk_ro(sdkp->disk, 1);
 		sd_first_printk(KERN_NOTICE, sdkp, "Shiba first-probe read-only policy\n");
