@@ -3083,6 +3083,41 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_PREFIX_WRITE_TEST)
+/* Built-in debug state deliberately survives controller reset/reprobe. */
+static DEFINE_SPINLOCK(shiba_prefix_lock);
+static struct shiba_ufs_prefix_state shiba_prefix_state;
+#endif
+
+static bool ufshcd_shiba_prefix_write_allowed(struct ufs_hba *hba,
+					     struct scsi_cmnd *cmd)
+{
+#if IS_ENABLED(CONFIG_SHIBA_UFS_PREFIX_WRITE_TEST)
+	struct shiba_ufs_prefix_state snapshot;
+	unsigned long flags;
+	bool controller, allowed;
+
+	controller = of_device_is_compatible(hba->dev->of_node, "google,zumapro-ufs") &&
+		!strcmp(of_node_full_name(hba->dev->of_node),
+			"/shiba-ufs-handoff/ufs@13200000");
+	spin_lock_irqsave(&shiba_prefix_lock, flags);
+	allowed = shiba_ufs_prefix_command_allowed(&shiba_prefix_state,
+		cmd->cmnd, cmd->cmd_len, cmd->sc_data_direction,
+		cmd->device->lun, cmd->device->sector_size, scsi_bufflen(cmd),
+		controller);
+	snapshot = shiba_prefix_state;
+	spin_unlock_irqrestore(&shiba_prefix_lock, flags);
+	if (allowed)
+		pr_info("shiba-ufs-prefix: admission cdb=%*phN phase=%u writes=%u/%u flushes=%u/%u\n",
+			cmd->cmd_len, cmd->cmnd, snapshot.phase,
+			snapshot.writes[0], snapshot.writes[1],
+			snapshot.flushes[0], snapshot.flushes[1]);
+	return allowed;
+#else
+	return false;
+#endif
+}
+
 /**
  * ufshcd_queuecommand - main entry point for SCSI requests
  * @host: SCSI host pointer
@@ -3100,7 +3135,8 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 
 	if (shiba_ufs_read_only_active() &&
 	    !shiba_ufs_scsi_read_allowed(cmd->cmnd, cmd->cmd_len,
-					 cmd->sc_data_direction)) {
+					 cmd->sc_data_direction) &&
+	    !ufshcd_shiba_prefix_write_allowed(hba, cmd)) {
 		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);
 		return 0;

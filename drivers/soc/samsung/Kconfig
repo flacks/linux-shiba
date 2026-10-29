@@ -324,8 +324,26 @@ config SHIBA_UFS_READ_ONLY
 	  host and PHY tables with nominal clocks inherited from firmware.
 	  Force sd disks read-only at revalidation and reject all unlisted
 	  SCSI commands before DMA. UFS device-init and query commands still
-	  change device state; no block-data writes or mounts are allowed.
+	  change device state. Block-data writes are denied unless the separate
+	  bounded-prefix test is enabled; filesystem mounts remain outside scope.
 	  This is a debug-only experiment, not normal storage support.
+
+config SHIBA_UFS_PREFIX_WRITE_TEST
+	bool "Shiba bounded boot_a prefix raw-SCSI write experiment"
+	depends on SHIBA_UFS_READ_ONLY && SCSI_UFSHCD=y
+	default n
+	help
+	  Keep normal disks read-only, but allow an exclusive synchronous
+	  SG_IO producer to test the backed-up first 64 KiB of LUN0 boot_a.
+	  Admit only exact WRITE(16) at native LBA153478/count16 with a
+	  4096-byte logical block size and 65536-byte payload, and explicit
+	  whole-LUN SYNCHRONIZE CACHE(10). Budget four admissions for each
+	  of two write and two flush batches, including queue redispatch.
+	  State persists across controller reset/reprobe until a fresh boot.
+	  This does not enforce producer exclusivity, inspect payload bytes,
+	  guarantee restoration through failures, or qualify power loss.
+	  Require a durable off-device backup and separate owner approval.
+	  Leave disabled in normal kernels.
 
 # There is no need to enable these drivers for ARMv8
 config EXYNOS_ASV_ARM
