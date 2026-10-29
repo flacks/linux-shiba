@@ -127,7 +127,7 @@ free:
 }
 
 static int __init shiba_ufs_clock(struct device_node *bus, const char *path,
-				  u32 handle, u32 rate)
+				  const char *name, u32 handle, u32 rate)
 {
 	struct of_changeset *cs = &shiba_ufs_changes;
 	struct device_node *np;
@@ -139,6 +139,8 @@ static int __init shiba_ufs_clock(struct device_node *bus, const char *path,
 	ret = shiba_ufs_phandle(np, handle);
 	if (!ret)
 		ret = of_changeset_add_prop_string(cs, np, "compatible", "fixed-clock");
+	if (!ret)
+		ret = of_changeset_add_prop_string(cs, np, "clock-output-names", name);
 	if (!ret)
 		ret = of_changeset_add_prop_u32(cs, np, "#clock-cells", 0);
 	if (!ret)
@@ -179,13 +181,16 @@ static int __init shiba_ufs_add(const struct shiba_ufs_nodes *n, u32 first)
 	if (ret)
 		goto out;
 	/* Nominal firmware rates, not CMU ownership or measured gate support. */
-	ret = shiba_ufs_clock(bus, "/shiba-ufs-handoff/clock-unipro", first, 178000000);
+	ret = shiba_ufs_clock(bus, "/shiba-ufs-handoff/clock-unipro",
+			     "shiba-ufs-nominal-unipro", first, 178000000);
 	if (ret)
 		goto out;
-	ret = shiba_ufs_clock(bus, "/shiba-ufs-handoff/clock-core", first + 1, 267000000);
+	ret = shiba_ufs_clock(bus, "/shiba-ufs-handoff/clock-core",
+			     "shiba-ufs-nominal-core", first + 1, 267000000);
 	if (ret)
 		goto out;
-	ret = shiba_ufs_clock(bus, "/shiba-ufs-handoff/clock-ref", first + 2, 38400000);
+	ret = shiba_ufs_clock(bus, "/shiba-ufs-handoff/clock-ref",
+			     "shiba-ufs-nominal-ref", first + 2, 38400000);
 	if (ret)
 		goto out;
 	phy = of_changeset_create_node(cs, bus, "/shiba-ufs-handoff/phy@13204000");
