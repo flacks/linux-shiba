@@ -31,3 +31,5 @@ obj-$(CONFIG_SHIBA_PMIC_LDO19_REWRITE) += shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_USB_HANDOFF) += shiba-usb-handoff.o
 # Both topology fixups are early initcalls; USB must run first for PMU fixups.
 obj-$(CONFIG_SHIBA_UFS_HANDOFF) += shiba-ufs-handoff.o
+# After USB's early secure-PMU DT adaptation, before driver_init/population.
+obj-$(CONFIG_SHIBA_WDT_CORE_HANDOFF) += shiba-watchdog-core.o

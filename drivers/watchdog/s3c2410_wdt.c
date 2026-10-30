@@ -28,11 +28,13 @@
 #include <linux/regmap.h>
 #include <linux/delay.h>
 #include <linux/math64.h>
+#include <linux/soc/samsung/exynos-pmu.h>
 
 #define S3C2410_WTCON		0x00
 #define S3C2410_WTDAT		0x04
 #define S3C2410_WTCNT		0x08
 #define S3C2410_WTCLRINT	0x0c
+#define S3C2410_WTMINCNT	0x10
 
 #define S3C2410_WTCNT_MAXCNT_16	0xffff
 #define S3C2410_WTCNT_MAXCNT_32	0xffffffff
@@ -129,6 +131,10 @@
  * %QUIRK_HAS_32BIT_CNT: WTDAT and WTCNT are 32-bit registers. With these
  * 32-bit registers, larger values will be set, which means that larger timeouts
  * value can be set.
+ *
+ * %QUIRK_ZUMA_BOOT_HANDOFF: Shiba's source-gated CL0 bring-up path preserves
+ * the exact non-windowed firmware timer through watchdog-core registration.
+ * It does not support CL1, FIQ, suspend, or disabling inherited reset coverage.
  */
 #define QUIRK_HAS_WTCLRINT_REG			BIT(0)
 #define QUIRK_HAS_PMU_MASK_RESET		BIT(1)
@@ -137,6 +143,7 @@
 #define QUIRK_HAS_PMU_CNT_EN			BIT(4)
 #define QUIRK_HAS_DBGACK_BIT			BIT(5)
 #define QUIRK_HAS_32BIT_CNT			BIT(6)
+#define QUIRK_ZUMA_BOOT_HANDOFF			BIT(7)
 
 /* These quirks require that we have a PMU register map */
 #define QUIRKS_HAVE_PMUREG \
@@ -370,7 +377,23 @@ static const struct s3c2410_wdt_variant drv_data_exynosautov920_cl1 = {
 		  QUIRK_HAS_DBGACK_BIT | QUIRK_HAS_32BIT_CNT,
 };
 
+/* CL1/multistage and windowed mode are not part of the Shiba handoff. */
+static const struct s3c2410_wdt_variant drv_data_zuma_cl0 = {
+	.mask_reset_reg = 0x1244,
+	.mask_bit = 2,
+	.mask_reset_inv = true,
+	.rst_stat_reg = GS_RST_STAT_REG_OFFSET,
+	.rst_stat_bit = 0,
+	.cnt_en_reg = 0x1220,
+	.cnt_en_bit = 4,
+	.quirks = QUIRK_HAS_WTCLRINT_REG | QUIRK_HAS_PMU_MASK_RESET |
+		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_CNT_EN |
+		  QUIRK_HAS_DBGACK_BIT | QUIRK_ZUMA_BOOT_HANDOFF,
+};
+
 static const struct of_device_id s3c2410_wdt_match[] = {
+	{ .compatible = "google,zuma-wdt",
+	  .data = &drv_data_zuma_cl0 },
 	{ .compatible = "google,gs101-wdt",
 	  .data = &drv_data_gs101_cl0 },
 	{ .compatible = "samsung,s3c6410-wdt",
@@ -506,6 +529,63 @@ static int s3c2410wdt_keepalive(struct watchdog_device *wdd)
 	return 0;
 }
 
+/*
+ * Adopt the qualified, already-running CL0 state without a stop/start gap.
+ * Failed preparation leaves reset/counter/clock controls as inherited. The
+ * only possible write is a reload after all readiness gates have passed.
+ */
+static int s3c2410wdt_adopt_zuma(struct s3c2410_wdt *wdt)
+{
+	const struct s3c2410_wdt_variant *v = wdt->drv_data;
+	const u32 control = 0x1af39, reload = 0xffaf, window = 0x8000;
+	u32 counter_enable, reset_enable, count, previous = 0;
+	unsigned long flags;
+	unsigned int i;
+	int ret;
+
+	if (soft_noboot || tmr_margin || !wdt->src_clk)
+		return -EINVAL;
+	for (i = 0; i < 2; i++) {
+		if (clk_get_rate(wdt->src_clk) != 24576000 ||
+		    !clk_get_rate(wdt->bus_clk))
+			return -EINVAL;
+		ret = regmap_read(wdt->pmureg, v->cnt_en_reg, &counter_enable);
+		if (ret)
+			return ret;
+		ret = regmap_read(wdt->pmureg, v->mask_reset_reg, &reset_enable);
+		if (ret)
+			return ret;
+		if (!(counter_enable & BIT(v->cnt_en_bit)) ||
+		    !(reset_enable & BIT(v->mask_bit)))
+			return -EOPNOTSUPP;
+		if (readl(wdt->reg_base + S3C2410_WTCON) != control ||
+		    readl(wdt->reg_base + S3C2410_WTDAT) != reload ||
+		    readl(wdt->reg_base + S3C2410_WTMINCNT) != window)
+			return -EOPNOTSUPP;
+		count = readl(wdt->reg_base + S3C2410_WTCNT);
+		/* At least five seconds remain under this fixed inherited divisor. */
+		if (count < DIV_ROUND_UP(5 * 24576000U, 176 * 128) || count > reload)
+			return -ETIME;
+		if (i && count >= previous)
+			return -EOPNOTSUPP;
+		previous = count;
+		if (!i)
+			msleep(20);
+	}
+	wdt->count = reload;
+	spin_lock_irqsave(&wdt->lock, flags);
+	writel(reload, wdt->reg_base + S3C2410_WTCNT);
+	count = readl(wdt->reg_base + S3C2410_WTCNT);
+	spin_unlock_irqrestore(&wdt->lock, flags);
+	if (count <= previous || count > reload || count < reload - 16)
+		return -EIO;
+	wdt->wdt_device.timeout = 60;
+	wdt->wdt_device.max_hw_heartbeat_ms = 60000;
+	watchdog_set_nowayout(&wdt->wdt_device, true);
+	set_bit(WDOG_HW_RUNNING, &wdt->wdt_device.status);
+	return 0;
+}
+
 static void __s3c2410wdt_stop(struct s3c2410_wdt *wdt)
 {
 	unsigned long wtcon;
@@ -520,6 +600,8 @@ static int s3c2410wdt_stop(struct watchdog_device *wdd)
 	struct s3c2410_wdt *wdt = watchdog_get_drvdata(wdd);
 	unsigned long flags;
 
+	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF)
+		return -EBUSY;
 	spin_lock_irqsave(&wdt->lock, flags);
 	__s3c2410wdt_stop(wdt);
 	spin_unlock_irqrestore(&wdt->lock, flags);
@@ -535,7 +617,8 @@ static int s3c2410wdt_start(struct watchdog_device *wdd)
 
 	spin_lock_irqsave(&wdt->lock, flags);
 
-	__s3c2410wdt_stop(wdt);
+	if (!(wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF))
+		__s3c2410wdt_stop(wdt);
 
 	wtcon = readl(wdt->reg_base + S3C2410_WTCON);
 	wtcon |= S3C2410_WTCON_ENABLE | S3C2410_WTCON_DIV128;
@@ -567,8 +650,12 @@ static int s3c2410wdt_set_heartbeat(struct watchdog_device *wdd,
 	unsigned long count;
 	unsigned int divisor = 1;
 	unsigned long wtcon;
+	unsigned long flags = 0;
+	bool zuma = wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF;
 
-	if (timeout < 1)
+	if (timeout < 1 || !freq)
+		return -EINVAL;
+	if (zuma && (freq != 24576000 || timeout > wdd->max_timeout))
 		return -EINVAL;
 
 	freq = DIV_ROUND_UP(freq, 128);
@@ -595,6 +682,8 @@ static int s3c2410wdt_set_heartbeat(struct watchdog_device *wdd,
 		timeout, divisor, count, DIV_ROUND_UP(count, divisor));
 
 	count = DIV_ROUND_UP(count, divisor);
+	if (zuma)
+		spin_lock_irqsave(&wdt->lock, flags);
 	wdt->count = count;
 
 	/* update the pre-scaler */
@@ -602,10 +691,19 @@ static int s3c2410wdt_set_heartbeat(struct watchdog_device *wdd,
 	wtcon &= ~S3C2410_WTCON_PRESCALE_MASK;
 	wtcon |= S3C2410_WTCON_PRESCALE(divisor-1);
 
+	/* Reload before changing a live timer's prescaler; never expose an old
+	 * near-zero count at the new (possibly much faster) rate.
+	 */
+	if (zuma)
+		writel(count, wdt->reg_base + S3C2410_WTCNT);
 	writel(count, wdt->reg_base + S3C2410_WTDAT);
 	writel(wtcon, wdt->reg_base + S3C2410_WTCON);
 
 	wdd->timeout = (count * divisor) / freq;
+	if (zuma) {
+		wdd->max_hw_heartbeat_ms = wdd->timeout * 1000;
+		spin_unlock_irqrestore(&wdt->lock, flags);
+	}
 
 	return 0;
 }
@@ -616,8 +714,11 @@ static int s3c2410wdt_restart(struct watchdog_device *wdd, unsigned long action,
 	struct s3c2410_wdt *wdt = watchdog_get_drvdata(wdd);
 	void __iomem *wdt_base = wdt->reg_base;
 
-	/* disable watchdog, to be safe  */
-	writel(0, wdt_base + S3C2410_WTCON);
+	/* Zuma keeps inherited reset coverage even while shortening the timer
+	 * for a requested reboot. Other variants retain their stop-first path.
+	 */
+	if (!(wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF))
+		writel(0, wdt_base + S3C2410_WTCON);
 
 	/* put initial values into count and data */
 	writel(0x80, wdt_base + S3C2410_WTCNT);
@@ -702,6 +803,15 @@ s3c2410_get_wdt_drv_data(struct platform_device *pdev, struct s3c2410_wdt *wdt)
 		variant = (struct s3c2410_wdt_variant *)
 			   platform_get_device_id(pdev)->driver_data;
 	}
+	if (variant == &drv_data_zuma_cl0) {
+		u32 index;
+
+		if (!IS_ENABLED(CONFIG_SHIBA_WDT_CORE_HANDOFF) ||
+		    !of_machine_is_compatible("google,ZUMA SHIBA") ||
+		    of_property_read_u32(dev->of_node, "samsung,cluster-index", &index) ||
+		    index)
+			return dev_err_probe(dev, -EINVAL, "only Shiba CL0 handoff is supported\n");
+	}
 
 	/* Choose Exynos850/ExynosAutov9 driver data w.r.t. cluster index */
 	if (variant == &drv_data_exynos850_cl0 ||
@@ -752,6 +862,7 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct s3c2410_wdt *wdt;
+	struct resource *res;
 	unsigned int wtcon;
 	int wdt_irq;
 	int ret;
@@ -769,16 +880,28 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 		return ret;
 
 	if (wdt->drv_data->quirks & QUIRKS_HAVE_PMUREG) {
-		wdt->pmureg = syscon_regmap_lookup_by_phandle(dev->of_node,
-						"samsung,syscon-phandle");
+		if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF)
+			wdt->pmureg = exynos_get_pmu_regmap_by_phandle(dev->of_node,
+							"samsung,syscon-phandle");
+		else
+			wdt->pmureg = syscon_regmap_lookup_by_phandle(dev->of_node,
+							"samsung,syscon-phandle");
 		if (IS_ERR(wdt->pmureg))
 			return dev_err_probe(dev, PTR_ERR(wdt->pmureg),
 					     "syscon regmap lookup failed.\n");
 	}
 
-	wdt_irq = platform_get_irq(pdev, 0);
-	if (wdt_irq < 0)
-		return wdt_irq;
+	wdt_irq = 0;
+	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF) {
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+		if (!res || res->start != 0x10060000 || resource_size(res) != 0x100 ||
+		    platform_get_resource(pdev, IORESOURCE_MEM, 1))
+			return dev_err_probe(dev, -EINVAL, "unexpected CL0 register resources\n");
+	} else {
+		wdt_irq = platform_get_irq(pdev, 0);
+		if (wdt_irq < 0)
+			return wdt_irq;
+	}
 
 	/* get the memory region for the watchdog timer */
 	wdt->reg_base = devm_platform_ioremap_resource(pdev, 0);
@@ -796,6 +919,11 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 	wdt->src_clk = devm_clk_get_optional_enabled(dev, "watchdog_src");
 	if (IS_ERR(wdt->src_clk))
 		return dev_err_probe(dev, PTR_ERR(wdt->src_clk), "failed to get source clock\n");
+	/* The generic max-timeout calculation must not see zero/unknown rate. */
+	if ((wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF) &&
+	    (!wdt->src_clk || clk_get_rate(wdt->src_clk) != 24576000 ||
+	     !clk_get_rate(wdt->bus_clk)))
+		return dev_err_probe(dev, -EINVAL, "unqualified Zuma watchdog clocks\n");
 
 	if (wdt->drv_data->quirks & QUIRK_HAS_32BIT_CNT)
 		wdt->max_cnt = S3C2410_WTCNT_MAXCNT_32;
@@ -803,9 +931,35 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 		wdt->max_cnt = S3C2410_WTCNT_MAXCNT_16;
 
 	wdt->wdt_device.min_timeout = 1;
-	wdt->wdt_device.max_timeout = s3c2410wdt_max_timeout(wdt);
+	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF)
+		/* Use the validated immutable source, rather than sampling a second
+		 * rate which could transiently return zero during a CMU transition.
+		 */
+		wdt->wdt_device.max_timeout = div_u64((u64)wdt->max_cnt * 256 * 128,
+						    24576000);
+	else
+		wdt->wdt_device.max_timeout = s3c2410wdt_max_timeout(wdt);
 
 	watchdog_set_drvdata(&wdt->wdt_device, wdt);
+	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF) {
+		ret = s3c2410wdt_adopt_zuma(wdt);
+		if (ret)
+			return dev_err_probe(dev, ret, "inherited CL0 adoption refused\n");
+		wdt->wdt_device.bootstatus = s3c2410wdt_get_bootstatus(wdt);
+		wdt->wdt_device.parent = dev;
+		watchdog_set_restart_priority(&wdt->wdt_device, 128);
+		platform_set_drvdata(pdev, wdt);
+		/* Core registration may schedule an immediate ping. All callbacks
+		 * are ready now; failure/unbind never masks or stops this timer.
+		 */
+		ret = devm_watchdog_register_device(dev, &wdt->wdt_device);
+		if (ret) {
+			platform_set_drvdata(pdev, NULL);
+			return ret;
+		}
+		dev_info(dev, "inherited Zuma CL0 adopted by watchdog core; timeout=60 nowayout=1; no control/PMU writes; reset-only, no FIQ/CL1\n");
+		return 0;
+	}
 
 	/* see if we can actually set the requested timer margin, and if
 	 * not, try the default value */
@@ -880,6 +1034,8 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 static void s3c2410wdt_shutdown(struct platform_device *dev)
 {
 	struct s3c2410_wdt *wdt = platform_get_drvdata(dev);
+	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF)
+		return;
 
 	s3c2410wdt_enable(wdt, false);
 	s3c2410wdt_stop(&wdt->wdt_device);

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Shiba bootstrap: describe firmware-owned USI11 clocks without changing them.
+ * Shiba bootstrap: describe firmware-owned USI11/CL0 clocks without changes.
  *
  * Google soc/gs 057ab18a9cc0e318538b419eafc565a7fbe1d320 supplies the register
- * layout and FRD_4312_RPLL integer formula. Probe08 qualified these reads.
+ * layout and FRD_4312_RPLL integer formula. Probe08 qualified the existing
+ * TOP/PERIC1 reads; the new TOP/MISC watchdog chain is source-derived only.
  * This is not a complete Zuma CMU driver: no parent/rate/gate or PM writes.
  * Unsupported inherited states are refused, rather than repaired here.
  */
@@ -18,12 +19,16 @@
 #include <linux/slab.h>
 
 #include "clk-shiba-peric1-state.h"
+#include "clk-shiba-wdt-state.h"
 
 #define SHIBA_CMU_TOP	0x26040000
 #define SHIBA_CMU_PERIC1	0x10c00000
+#define SHIBA_CMU_MISC	0x10010000
 #define SHIBA_CMU_SIZE	0x8000
 #define SHIBA_USI11_IPCLK	0x585
 #define SHIBA_USI11_PCLK	0x57c
+#define SHIBA_OSCCLK	1
+#define SHIBA_WDT_CL0_PCLK 1253
 
 struct shiba_peric1;
 
@@ -36,8 +41,10 @@ struct shiba_inherited_clk {
 struct shiba_peric1 {
 	void __iomem *top;
 	void __iomem *peric1;
+	void __iomem *misc;
 	unsigned long oscillator;
 	struct shiba_inherited_clk clocks[2];
+	struct shiba_inherited_clk wdt_clocks[2];
 };
 
 static void shiba_read_state(struct shiba_peric1 *cmu,
@@ -112,6 +119,72 @@ static const struct clk_ops shiba_clock_ops = {
 	.recalc_rate = shiba_clock_recalc,
 };
 
+static void shiba_wdt_read_state(struct shiba_peric1 *cmu,
+				 struct shiba_wdt_clock_state *s)
+{
+	static const u32 pll_offsets[] = { 0x14c, 0x1cc, 0x20c, 0x24c };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(pll_offsets); i++) {
+		s->pll[i][0] = readl(cmu->top + pll_offsets[i]);
+		s->pll[i][1] = readl(cmu->top + pll_offsets[i] + 0x14);
+	}
+	s->top_mux = readl(cmu->top + 0x10d0);
+	s->top_div = readl(cmu->top + 0x18c4);
+	s->top_gate = readl(cmu->top + 0x20f4);
+	s->user[0] = readl(cmu->misc + 0x600);
+	s->user[1] = readl(cmu->misc + 0x604);
+	s->div = readl(cmu->misc + 0x1808);
+	s->gate = readl(cmu->misc + 0x2164);
+	s->qch = readl(cmu->misc + 0x3110);
+}
+
+static int shiba_wdt_inherited_rate(struct shiba_inherited_clk *clock,
+				    unsigned long *rate)
+{
+	struct shiba_wdt_clock_state before = {}, after = {};
+
+	shiba_wdt_read_state(clock->cmu, &before);
+	shiba_wdt_read_state(clock->cmu, &after);
+	if (memcmp(&before, &after, sizeof(before)))
+		return -EAGAIN;
+	return shiba_wdt_clock_rate(&after, clock->path,
+				    clock->cmu->oscillator, rate);
+}
+
+static int shiba_wdt_clock_check(struct clk_hw *hw)
+{
+	struct shiba_inherited_clk *clock =
+		container_of(hw, struct shiba_inherited_clk, hw);
+	unsigned long rate;
+
+	return shiba_wdt_inherited_rate(clock, &rate);
+}
+
+static int shiba_wdt_clock_is_enabled(struct clk_hw *hw)
+{
+	return !shiba_wdt_clock_check(hw);
+}
+
+static unsigned long shiba_wdt_clock_recalc(struct clk_hw *hw,
+					  unsigned long parent_rate)
+{
+	struct shiba_inherited_clk *clock =
+		container_of(hw, struct shiba_inherited_clk, hw);
+	unsigned long rate;
+
+	if (shiba_wdt_inherited_rate(clock, &rate))
+		return 0;
+	return rate;
+}
+
+static const struct clk_ops shiba_wdt_clock_ops = {
+	.prepare = shiba_wdt_clock_check,
+	.enable = shiba_wdt_clock_check,
+	.is_enabled = shiba_wdt_clock_is_enabled,
+	.recalc_rate = shiba_wdt_clock_recalc,
+};
+
 static struct clk_hw *shiba_clock_get(struct of_phandle_args *args, void *data)
 {
 	struct shiba_peric1 *cmu = data;
@@ -120,12 +193,23 @@ static struct clk_hw *shiba_clock_get(struct of_phandle_args *args, void *data)
 		return ERR_PTR(-EINVAL);
 	switch (args->args[0]) {
 	case SHIBA_USI11_IPCLK:
-		return &cmu->clocks[SHIBA_IPCLK].hw;
+		if (IS_ENABLED(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS))
+			return &cmu->clocks[SHIBA_IPCLK].hw;
+		break;
 	case SHIBA_USI11_PCLK:
-		return &cmu->clocks[SHIBA_PCLK].hw;
-	default:
-		return ERR_PTR(-ENOENT);
+		if (IS_ENABLED(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS))
+			return &cmu->clocks[SHIBA_PCLK].hw;
+		break;
+	case SHIBA_OSCCLK:
+		if (IS_ENABLED(CONFIG_SHIBA_WDT_CORE_HANDOFF))
+			return &cmu->wdt_clocks[SHIBA_WDT_SOURCE].hw;
+		break;
+	case SHIBA_WDT_CL0_PCLK:
+		if (IS_ENABLED(CONFIG_SHIBA_WDT_CORE_HANDOFF))
+			return &cmu->wdt_clocks[SHIBA_WDT_BUS].hw;
+		break;
 	}
+	return ERR_PTR(-ENOENT);
 }
 
 static const char * const shiba_stock_clock_names[] = {
@@ -217,18 +301,61 @@ static int shiba_consumer_gate(struct device_node *consumer,
 	return 0;
 }
 
+static const char * const shiba_wdt_clock_names[] = {
+	"watchdog_src", "watchdog",
+};
+
+static int shiba_wdt_consumer_gate(struct device_node *consumer,
+				   struct device_node *provider)
+{
+	static const u32 ids[] = { SHIBA_OSCCLK, SHIBA_WDT_CL0_PCLK };
+	struct of_phandle_args args;
+	struct resource res;
+	u32 index;
+	unsigned int i;
+	int pos, ret;
+
+	if (!of_device_is_available(consumer) ||
+	    !of_device_is_compatible(consumer, "google,zuma-wdt") ||
+	    of_property_read_u32(consumer, "samsung,cluster-index", &index) || index ||
+	    of_property_count_strings(consumer, "clock-names") != 2 ||
+	    of_address_to_resource(consumer, 0, &res) ||
+	    resource_type(&res) != IORESOURCE_MEM || res.start != 0x10060000 ||
+	    resource_size(&res) != 0x100)
+		return -EINVAL;
+	for (i = 0; i < ARRAY_SIZE(ids); i++) {
+		pos = of_property_match_string(consumer, "clock-names",
+					       shiba_wdt_clock_names[i]);
+		if (pos < 0)
+			return pos;
+		ret = of_parse_phandle_with_args(consumer, "clocks", "#clock-cells",
+						 pos, &args);
+		if (ret)
+			return ret;
+		ret = args.np == provider && args.args_count == 1 &&
+		      args.args[0] == ids[i] ? 0 : -EINVAL;
+		of_node_put(args.np);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static int shiba_peric1_probe(struct platform_device *pdev)
 {
 	static const char * const names[] = { "shiba-usi11-ipclk", "shiba-usi11-pclk" };
+	static const char * const wdt_names[] = { "shiba-cl0-source", "shiba-cl0-pclk" };
 	const char * const *consumer_names = IS_ENABLED(CONFIG_SHIBA_HSI2C11_ADAPTER) ?
 		shiba_adapter_clock_names : shiba_stock_clock_names;
 	struct device *dev = &pdev->dev;
 	struct device_node *np = dev->of_node;
-	struct device_node *osc, *consumer;
+	struct device_node *osc, *consumer = NULL, *wdt_consumer = NULL;
 	struct resource peric1 = DEFINE_RES_MEM(SHIBA_CMU_PERIC1, SHIBA_CMU_SIZE);
+	struct resource misc = DEFINE_RES_MEM(SHIBA_CMU_MISC, SHIBA_CMU_SIZE);
 	struct resource *res;
 	struct shiba_peric1 *cmu;
 	unsigned long rates[2];
+	unsigned long wdt_rates[2];
 	u32 oscillator;
 	unsigned int i;
 	int ret;
@@ -247,13 +374,25 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 	of_node_put(osc);
 	if (ret || oscillator != SHIBA_OSC_RATE)
 		return -EINVAL;
-	consumer = of_find_node_by_path(IS_ENABLED(CONFIG_SHIBA_HSI2C11_ADAPTER) ?
-		"/usi@10cb00c0/i2c@10cb0000" : "/hsi2c@10CB0000");
-	if (!consumer)
-		return -ENODEV;
-	ret = shiba_consumer_gate(consumer, np);
-	if (ret)
-		goto put_consumer;
+	if (IS_ENABLED(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS)) {
+		consumer = of_find_node_by_path(IS_ENABLED(CONFIG_SHIBA_HSI2C11_ADAPTER) ?
+			"/usi@10cb00c0/i2c@10cb0000" : "/hsi2c@10CB0000");
+		if (!consumer)
+			return -ENODEV;
+		ret = shiba_consumer_gate(consumer, np);
+		if (ret)
+			goto put_consumer;
+	}
+	if (IS_ENABLED(CONFIG_SHIBA_WDT_CORE_HANDOFF)) {
+		wdt_consumer = of_find_node_by_path("/watchdog_cl0@10060000");
+		if (!wdt_consumer) {
+			ret = -ENODEV;
+			goto put_consumer;
+		}
+		ret = shiba_wdt_consumer_gate(wdt_consumer, np);
+		if (ret)
+			goto put_consumer;
+	}
 	cmu = devm_kzalloc(dev, sizeof(*cmu), GFP_KERNEL);
 	if (!cmu) {
 		ret = -ENOMEM;
@@ -265,12 +404,14 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 		ret = PTR_ERR(cmu->top);
 		goto put_consumer;
 	}
-	cmu->peric1 = devm_ioremap_resource(dev, &peric1);
-	if (IS_ERR(cmu->peric1)) {
-		ret = PTR_ERR(cmu->peric1);
-		goto put_consumer;
+	if (IS_ENABLED(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS)) {
+		cmu->peric1 = devm_ioremap_resource(dev, &peric1);
+		if (IS_ERR(cmu->peric1)) {
+			ret = PTR_ERR(cmu->peric1);
+			goto put_consumer;
+		}
 	}
-	for (i = 0; i < ARRAY_SIZE(cmu->clocks); i++) {
+	for (i = 0; consumer && i < ARRAY_SIZE(cmu->clocks); i++) {
 		struct clk_init_data init = {
 			.name = names[i],
 			.ops = &shiba_clock_ops,
@@ -287,11 +428,35 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 		if (ret)
 			goto put_consumer;
 	}
+	if (IS_ENABLED(CONFIG_SHIBA_WDT_CORE_HANDOFF)) {
+		cmu->misc = devm_ioremap_resource(dev, &misc);
+		if (IS_ERR(cmu->misc)) {
+			ret = PTR_ERR(cmu->misc);
+			goto put_consumer;
+		}
+	}
+	for (i = 0; wdt_consumer && i < ARRAY_SIZE(cmu->wdt_clocks); i++) {
+		struct clk_init_data init = {
+			.name = wdt_names[i],
+			.ops = &shiba_wdt_clock_ops,
+			.flags = CLK_GET_RATE_NOCACHE | CLK_IGNORE_UNUSED,
+		};
+
+		cmu->wdt_clocks[i].cmu = cmu;
+		cmu->wdt_clocks[i].path = i;
+		cmu->wdt_clocks[i].hw.init = &init;
+		ret = shiba_wdt_inherited_rate(&cmu->wdt_clocks[i], &wdt_rates[i]);
+		if (ret)
+			goto put_consumer;
+		ret = devm_clk_hw_register(dev, &cmu->wdt_clocks[i].hw);
+		if (ret)
+			goto put_consumer;
+	}
 	ret = devm_of_clk_add_hw_provider(dev, shiba_clock_get, cmu);
 	if (ret)
 		goto put_consumer;
 	/* Exercise the selected phandle/name lookup and CCF prepare/enable path. */
-	for (i = 0; i < ARRAY_SIZE(cmu->clocks); i++) {
+	for (i = 0; consumer && i < ARRAY_SIZE(cmu->clocks); i++) {
 		struct clk *clock = of_clk_get_by_name(consumer, consumer_names[i]);
 
 		if (IS_ERR(clock)) {
@@ -308,11 +473,34 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 		if (ret)
 			goto put_consumer;
 	}
-	dev_info(dev, "inherited USI11 clocks: ipclk=%lu pclk=%lu; lookup/enable passed; no clock writes\n",
-		 rates[SHIBA_IPCLK], rates[SHIBA_PCLK]);
-	if (shiba_hsi0_clock_snapshot(cmu->top))
-		dev_warn(dev, "HSI0 snapshot unavailable; inherited USI11 clocks retained\n");
+	for (i = 0; wdt_consumer && i < ARRAY_SIZE(cmu->wdt_clocks); i++) {
+		struct clk *clock = of_clk_get_by_name(wdt_consumer, shiba_wdt_clock_names[i]);
+
+		if (IS_ERR(clock)) {
+			ret = PTR_ERR(clock);
+			goto put_consumer;
+		}
+		ret = clk_prepare_enable(clock);
+		if (!ret) {
+			if (clk_get_rate(clock) != wdt_rates[i])
+				ret = -EAGAIN;
+			clk_disable_unprepare(clock);
+		}
+		clk_put(clock);
+		if (ret)
+			goto put_consumer;
+	}
+	if (consumer) {
+		dev_info(dev, "inherited USI11 clocks: ipclk=%lu pclk=%lu; lookup/enable passed; no clock writes\n",
+			 rates[SHIBA_IPCLK], rates[SHIBA_PCLK]);
+		if (shiba_hsi0_clock_snapshot(cmu->top))
+			dev_warn(dev, "HSI0 snapshot unavailable; inherited USI11 clocks retained\n");
+	}
+	if (wdt_consumer)
+		dev_info(dev, "inherited CL0 clocks: source=%lu pclk=%lu; lookup/enable passed; no clock writes\n",
+			 wdt_rates[SHIBA_WDT_SOURCE], wdt_rates[SHIBA_WDT_BUS]);
 put_consumer:
+	of_node_put(wdt_consumer);
 	of_node_put(consumer);
 	return ret;
 }

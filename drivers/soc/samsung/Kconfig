@@ -11,7 +11,7 @@ config SHIBA_USB_HANDOFF
 	bool "Shiba inherited-state USB peripheral experiment"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
-	depends on SHIBA_BOOT_WDT_HANDOFF && !MODULES
+	depends on (SHIBA_BOOT_WDT_HANDOFF || SHIBA_WDT_CORE_HANDOFF) && !MODULES
 	depends on !MAILBOX && !EXYNOS_ACPM_PROTOCOL
 	depends on !SHIBA_PMIC_LDO19_REWRITE && !SHIBA_PMIC_RAILS_READ && !SHIBA_PMIC_ID
 	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y && USB_DWC3_GADGET=y
@@ -310,10 +310,31 @@ config SHIBA_BOOT_WDT_HANDOFF_SECONDS
 	  preserves the first-probe window; 600 allows a ten-minute RAM-only
 	  storage debug session. This never disables the inherited watchdog.
 
+config SHIBA_WDT_CORE_HANDOFF
+	bool "Shiba normal watchdog core handoff"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on WATCHDOG && S3C2410_WATCHDOG=y
+	depends on WATCHDOG_HANDLE_BOOT_ENABLED && WATCHDOG_NOWAYOUT
+	depends on WATCHDOG_OPEN_TIMEOUT > 0
+	depends on COMMON_CLK
+	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU && !MODULES
+	depends on !SHIBA_BOOT_WDT_HANDOFF && !SHIBA_BOOT_WDT_DIAGNOSTICS
+	select OF_DYNAMIC
+	select EXYNOS_PMU
+	select SHIBA_INHERITED_CLOCKS
+	help
+	  Adapt the exact Shiba stock watchdog topology for the normal S3C
+	  watchdog/core owner. This replaces the bounded feeder rather than
+	  running another MMIO writer alongside it. Keep boot-only diagnostic
+	  cutoff clients in the separate legacy profile. Sustained operation
+	  needs qualified clock/PMU support and a standard userspace owner.
+	  Leave disabled outside Shiba bring-up with a recovery channel.
+
 config SHIBA_UFS_TEST_SUPPORTED
 	def_bool y
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
-	depends on SHIBA_USB_HANDOFF && SHIBA_BOOT_WDT_HANDOFF
+	depends on SHIBA_USB_HANDOFF
+	depends on SHIBA_BOOT_WDT_HANDOFF || SHIBA_WDT_CORE_HANDOFF
 	depends on SCSI_UFS_EXYNOS=y && PHY_SAMSUNG_UFS=y && BLK_DEV_SD=y
 	depends on PINCTRL_EXYNOS=y && PINCTRL_ZUMA && REGULATOR_FIXED_VOLTAGE=y
 	depends on !SCSI_UFS_CRYPTO && !SCSI_UFS_BSG && !BLK_DEV_BSG && !CHR_DEV_SG
