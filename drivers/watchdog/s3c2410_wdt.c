@@ -28,6 +28,8 @@
 #include <linux/regmap.h>
 #include <linux/delay.h>
 #include <linux/math64.h>
+#include <linux/sched.h>
+#include <linux/timekeeping.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 
 #define S3C2410_WTCON		0x00
@@ -214,6 +216,9 @@ struct s3c2410_wdt {
 	const struct s3c2410_wdt_variant *drv_data;
 	struct regmap *pmureg;
 	u32 max_cnt;
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+	u64 diagnostic_ping_count;
+#endif
 };
 
 static const struct s3c2410_wdt_variant drv_data_s3c6410 = {
@@ -522,11 +527,33 @@ static int s3c2410wdt_keepalive(struct watchdog_device *wdd)
 {
 	struct s3c2410_wdt *wdt = watchdog_get_drvdata(wdd);
 	unsigned long flags;
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+	bool diagnostic = wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF;
+	u64 sequence = 0, timestamp = 0;
+	u32 reload = 0;
+#endif
 
 	spin_lock_irqsave(&wdt->lock, flags);
 	writel(wdt->count, wdt->reg_base + S3C2410_WTCNT);
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+	if (diagnostic) {
+		sequence = ++wdt->diagnostic_ping_count;
+		reload = wdt->count;
+		timestamp = ktime_get_boottime_ns();
+	}
+#endif
 	spin_unlock_irqrestore(&wdt->lock, flags);
 
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+	/* This records an issued write, not an independent hardware readback. */
+	if (diagnostic)
+		dev_info(wdt->dev,
+			 "SHIBA_WDT_PING_WRITE boottime_ns=%llu sequence=%llu pid=%d reload=%u timeout=%u max_hw_ms=%u min_hw_ms=%u active=%u\n",
+			 (unsigned long long)timestamp, (unsigned long long)sequence,
+			 task_pid_nr(current), reload, wdd->timeout,
+			 wdd->max_hw_heartbeat_ms, wdd->min_hw_heartbeat_ms,
+			 (unsigned int)watchdog_active(wdd));
+#endif
 	return 0;
 }
 
@@ -743,24 +770,55 @@ static unsigned int s3c2410wdt_zuma_timeleft(struct watchdog_device *wdd)
 	struct s3c2410_wdt *wdt = watchdog_get_drvdata(wdd);
 	unsigned long frequency, flags;
 	u32 control, count, prescaler, divider;
+	unsigned int left = 0;
+	bool valid;
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+	u64 timestamp;
+#endif
 
-	if (!wdt->src_clk)
+	if (!wdt->src_clk) {
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+		dev_info(wdt->dev,
+			 "SHIBA_WDT_SOURCE_REFUSED boottime_ns=%llu pid=%d present=0 frequency=0\n",
+			 (unsigned long long)ktime_get_boottime_ns(), task_pid_nr(current));
+#endif
 		return 0;
+	}
 	/* CCF may sleep; never query the source with the watchdog lock held. */
 	frequency = clk_get_rate(wdt->src_clk);
-	if (frequency != 24576000)
+	if (frequency != 24576000) {
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+		dev_info(wdt->dev,
+			 "SHIBA_WDT_SOURCE_REFUSED boottime_ns=%llu pid=%d present=1 frequency=%lu\n",
+			 (unsigned long long)ktime_get_boottime_ns(),
+			 task_pid_nr(current), frequency);
+#endif
 		return 0;
+	}
 	spin_lock_irqsave(&wdt->lock, flags);
 	control = readl(wdt->reg_base + S3C2410_WTCON);
 	count = readl(wdt->reg_base + S3C2410_WTCNT);
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+	timestamp = ktime_get_boottime_ns();
+#endif
 	spin_unlock_irqrestore(&wdt->lock, flags);
-	if ((control & (S3C2410_WTCON_ENABLE | S3C2410_WTCON_RSTEN |
-			S3C2410_WTCON_INTEN | S3C2410_WTCON_WINDOWED)) !=
-	    (S3C2410_WTCON_ENABLE | S3C2410_WTCON_RSTEN) || count > wdt->max_cnt)
-		return 0;
-	prescaler = ((control >> 8) & 0xff) + 1;
-	divider = 16U << ((control >> 3) & 3);
-	return div_u64((u64)count * prescaler * divider, frequency);
+	valid = (control & (S3C2410_WTCON_ENABLE | S3C2410_WTCON_RSTEN |
+			    S3C2410_WTCON_INTEN | S3C2410_WTCON_WINDOWED)) ==
+		(S3C2410_WTCON_ENABLE | S3C2410_WTCON_RSTEN) &&
+		count <= wdt->max_cnt;
+	if (valid) {
+		prescaler = ((control >> 8) & 0xff) + 1;
+		divider = 16U << ((control >> 3) & 3);
+		left = div_u64((u64)count * prescaler * divider, frequency);
+	}
+#if IS_ENABLED(CONFIG_SHIBA_WDT_DIAGNOSTICS)
+	/* Reuse the existing locked snapshot; never add diagnostic MMIO reads. */
+	dev_info(wdt->dev,
+		 "SHIBA_WDT_SAMPLE boottime_ns=%llu pid=%d frequency=%lu control=%08x count=%u timeleft=%u valid=%u\n",
+		 (unsigned long long)timestamp, task_pid_nr(current), frequency,
+		 control, count, left, (unsigned int)valid);
+#endif
+	return left;
 }
 
 static const struct watchdog_info s3c2410_wdt_ident = {

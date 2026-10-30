@@ -330,6 +330,15 @@ config SHIBA_WDT_CORE_HANDOFF
 	  needs qualified clock/PMU support and a standard userspace owner.
 	  Leave disabled outside Shiba bring-up with a recovery channel.
 
+config SHIBA_WDT_DIAGNOSTICS
+	bool "Shiba watchdog reload and counter observations"
+	depends on SHIBA_WDT_CORE_HANDOFF
+	help
+	  Log Zuma ping callbacks and the existing read-only timeleft snapshot.
+	  This is opt-in bring-up metadata; it adds no watchdog/PMU/clock writes
+	  or MMIO reads to those callbacks. Console output and userspace-driven
+	  counter reads may perturb timing. Leave disabled for normal operation.
+
 config SHIBA_UFS_TEST_SUPPORTED
 	def_bool y
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
