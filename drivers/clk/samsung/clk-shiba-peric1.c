@@ -140,12 +140,15 @@ static void shiba_wdt_read_state(struct shiba_peric1 *cmu,
 }
 
 static int shiba_wdt_inherited_rate(struct shiba_inherited_clk *clock,
-				    unsigned long *rate)
+				    unsigned long *rate,
+				    struct shiba_wdt_clock_state *snapshot)
 {
 	struct shiba_wdt_clock_state before = {}, after = {};
 
 	shiba_wdt_read_state(clock->cmu, &before);
 	shiba_wdt_read_state(clock->cmu, &after);
+	if (snapshot)
+		*snapshot = after;
 	if (memcmp(&before, &after, sizeof(before)))
 		return -EAGAIN;
 	return shiba_wdt_clock_rate(&after, clock->path,
@@ -158,7 +161,7 @@ static int shiba_wdt_clock_check(struct clk_hw *hw)
 		container_of(hw, struct shiba_inherited_clk, hw);
 	unsigned long rate;
 
-	return shiba_wdt_inherited_rate(clock, &rate);
+	return shiba_wdt_inherited_rate(clock, &rate, NULL);
 }
 
 static int shiba_wdt_clock_is_enabled(struct clk_hw *hw)
@@ -173,7 +176,7 @@ static unsigned long shiba_wdt_clock_recalc(struct clk_hw *hw,
 		container_of(hw, struct shiba_inherited_clk, hw);
 	unsigned long rate;
 
-	if (shiba_wdt_inherited_rate(clock, &rate))
+	if (shiba_wdt_inherited_rate(clock, &rate, NULL))
 		return 0;
 	return rate;
 }
@@ -436,6 +439,7 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 		}
 	}
 	for (i = 0; wdt_consumer && i < ARRAY_SIZE(cmu->wdt_clocks); i++) {
+		struct shiba_wdt_clock_state snapshot = {};
 		struct clk_init_data init = {
 			.name = wdt_names[i],
 			.ops = &shiba_wdt_clock_ops,
@@ -445,9 +449,18 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 		cmu->wdt_clocks[i].cmu = cmu;
 		cmu->wdt_clocks[i].path = i;
 		cmu->wdt_clocks[i].hw.init = &init;
-		ret = shiba_wdt_inherited_rate(&cmu->wdt_clocks[i], &wdt_rates[i]);
-		if (ret)
+		ret = shiba_wdt_inherited_rate(&cmu->wdt_clocks[i], &wdt_rates[i], &snapshot);
+		if (ret) {
+			u32 parent = snapshot.top_mux & 3;
+
+			/* Latest sample, not a claim of coherence after -EAGAIN. */
+			dev_err(dev, "CL0 clock eligibility failed: path=%u err=%d after-snapshot top_mux=%08x top_div=%08x top_gate=%08x user=%08x/%08x div=%08x pclk=%08x qch=%08x pll=%u:%08x/%08x\n",
+				i, ret, snapshot.top_mux, snapshot.top_div, snapshot.top_gate,
+				snapshot.user[0], snapshot.user[1], snapshot.div,
+				snapshot.gate, snapshot.qch, parent,
+				snapshot.pll[parent][0], snapshot.pll[parent][1]);
 			goto put_consumer;
+		}
 		ret = devm_clk_hw_register(dev, &cmu->wdt_clocks[i].hw);
 		if (ret)
 			goto put_consumer;

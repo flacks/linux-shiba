@@ -43,6 +43,7 @@
 #define S3C2410_WTCON_INTEN		BIT(2)
 #define S3C2410_WTCON_ENABLE		BIT(5)
 #define S3C2410_WTCON_DBGACK_MASK	BIT(16)
+#define S3C2410_WTCON_WINDOWED	BIT(20)
 
 #define S3C2410_WTCON_DIV16	(0 << 3)
 #define S3C2410_WTCON_DIV32	(1 << 3)
@@ -737,6 +738,31 @@ static int s3c2410wdt_restart(struct watchdog_device *wdd, unsigned long action,
 
 #define OPTIONS (WDIOF_SETTIMEOUT | WDIOF_KEEPALIVEPING | WDIOF_MAGICCLOSE)
 
+static unsigned int s3c2410wdt_zuma_timeleft(struct watchdog_device *wdd)
+{
+	struct s3c2410_wdt *wdt = watchdog_get_drvdata(wdd);
+	unsigned long frequency, flags;
+	u32 control, count, prescaler, divider;
+
+	if (!wdt->src_clk)
+		return 0;
+	/* CCF may sleep; never query the source with the watchdog lock held. */
+	frequency = clk_get_rate(wdt->src_clk);
+	if (frequency != 24576000)
+		return 0;
+	spin_lock_irqsave(&wdt->lock, flags);
+	control = readl(wdt->reg_base + S3C2410_WTCON);
+	count = readl(wdt->reg_base + S3C2410_WTCNT);
+	spin_unlock_irqrestore(&wdt->lock, flags);
+	if ((control & (S3C2410_WTCON_ENABLE | S3C2410_WTCON_RSTEN |
+			S3C2410_WTCON_INTEN | S3C2410_WTCON_WINDOWED)) !=
+	    (S3C2410_WTCON_ENABLE | S3C2410_WTCON_RSTEN) || count > wdt->max_cnt)
+		return 0;
+	prescaler = ((control >> 8) & 0xff) + 1;
+	divider = 16U << ((control >> 3) & 3);
+	return div_u64((u64)count * prescaler * divider, frequency);
+}
+
 static const struct watchdog_info s3c2410_wdt_ident = {
 	.options          =     OPTIONS,
 	.firmware_version =	0,
@@ -750,6 +776,16 @@ static const struct watchdog_ops s3c2410wdt_ops = {
 	.ping = s3c2410wdt_keepalive,
 	.set_timeout = s3c2410wdt_set_heartbeat,
 	.restart = s3c2410wdt_restart,
+};
+
+static const struct watchdog_ops s3c2410wdt_zuma_ops = {
+	.owner = THIS_MODULE,
+	.start = s3c2410wdt_start,
+	.stop = s3c2410wdt_stop,
+	.ping = s3c2410wdt_keepalive,
+	.set_timeout = s3c2410wdt_set_heartbeat,
+	.restart = s3c2410wdt_restart,
+	.get_timeleft = s3c2410wdt_zuma_timeleft,
 };
 
 static const struct watchdog_device s3c2410_wdd = {
@@ -942,6 +978,7 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 
 	watchdog_set_drvdata(&wdt->wdt_device, wdt);
 	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF) {
+		wdt->wdt_device.ops = &s3c2410wdt_zuma_ops;
 		ret = s3c2410wdt_adopt_zuma(wdt);
 		if (ret)
 			return dev_err_probe(dev, ret, "inherited CL0 adoption refused\n");
