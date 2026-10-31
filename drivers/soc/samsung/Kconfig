@@ -439,7 +439,7 @@ config SHIBA_UFS_IMAGE_RESTORE_TEST
 	help
 	  Keep every normal disk read-only. Restore only the backed-up
 	  64 MiB LUN0 boot_a through a synchronous passthrough producer.
-	  Admit no-option WRITE(16), exact 256-block/1 MiB chunks aligned
+	  Admit no-option WRITE(16), exact 16-block/64 KiB chunks aligned
 	  relative to native 4096-byte LBA[153478,169862), up to 65536
 	  native-block admissions (256 MiB), and eight all-zero whole-LUN
 	  SYNCHRONIZE CACHE(10/16) passthrough admissions. The first flush

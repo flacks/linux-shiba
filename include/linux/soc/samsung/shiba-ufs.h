@@ -238,7 +238,7 @@ struct shiba_ufs_extent_state {
  *
  * Filesystem mode admits ordinary writes and preflush/journal flush traffic.
  * Restore mode runs in a fresh kernel, with all normal disks RO, and admits
- * only aligned 1 MiB passthrough WRITE(16) chunks. Its first flush admission
+ * only aligned 64 KiB passthrough WRITE(16) chunks. Its first flush admission
  * closes writes, including when that flush later returns HOST_BUSY.
  *
  * Both are limited to the backed-up 64 MiB boot_a extent. Count redispatch
@@ -291,7 +291,7 @@ shiba_ufs_extent_command_allowed(struct shiba_ufs_extent_state *state,
 		    count > 169862 - lba || payload_bytes != count * 4096 ||
 		    state->native_blocks > 65536 - count)
 			return false;
-		if (restore && (count != 256 || (lba - 153478) % 256))
+		if (restore && (count != 16 || (lba - 153478) % 16))
 			return false;
 		state->native_blocks += count;
 		return true;
