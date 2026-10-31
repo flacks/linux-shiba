@@ -29,7 +29,8 @@ static inline bool shiba_ufs_block_lun_writable(u64 lun,
 						unsigned int logical_block_size,
 						bool controller_matches)
 {
-	return IS_ENABLED(CONFIG_SHIBA_UFS_BLOCK_WRITE_TEST) &&
+	return (IS_ENABLED(CONFIG_SHIBA_UFS_BLOCK_WRITE_TEST) ||
+		IS_ENABLED(CONFIG_SHIBA_UFS_FILESYSTEM_TEST)) &&
 	       controller_matches && !lun && logical_block_size == 4096;
 }
 
@@ -223,6 +224,90 @@ shiba_ufs_block_command_allowed(struct shiba_ufs_prefix_state *state,
 		return false;
 	state->flushes[bucket]++;
 	state->phase = bucket ? SHIBA_UFS_PREFIX_CLOSED : SHIBA_UFS_PREFIX_RESTORE;
+	return true;
+}
+
+struct shiba_ufs_extent_state {
+	unsigned int native_blocks;
+	unsigned int flushes;
+};
+
+/*
+ * Separate whole-boot budgets for filesystem qualification and image restore.
+ * Neither uses the prefix experiment's inferred two-phase flush protocol.
+ *
+ * Filesystem mode admits ordinary writes and preflush/journal flush traffic.
+ * Restore mode runs in a fresh kernel, with all normal disks RO, and admits
+ * only aligned 1 MiB passthrough WRITE(16) chunks. Its first flush admission
+ * closes writes, including when that flush later returns HOST_BUSY.
+ *
+ * Both are limited to the backed-up 64 MiB boot_a extent. Count redispatch
+ * before DMA and retain state across controller reset/reprobe. These bounds
+ * do not authenticate payloads, enforce producer exclusivity, prove command
+ * retirement or guarantee restoration/durability through failures.
+ */
+static inline bool
+shiba_ufs_extent_command_allowed(struct shiba_ufs_extent_state *state,
+				 const unsigned char *cdb, unsigned int length,
+				 int direction, u64 lun,
+				 unsigned int logical_block_size,
+				 unsigned int payload_bytes,
+				 bool controller_matches, bool passthrough)
+{
+	bool filesystem = IS_ENABLED(CONFIG_SHIBA_UFS_FILESYSTEM_TEST);
+	bool restore = IS_ENABLED(CONFIG_SHIBA_UFS_IMAGE_RESTORE_TEST);
+	unsigned int i, count, max_flushes = filesystem ? 128 : 8;
+	u64 lba = 0;
+
+	if (filesystem == restore || !controller_matches || lun ||
+	    logical_block_size != 4096 || state->native_blocks > 65536 ||
+	    state->flushes > max_flushes)
+		return false;
+
+	if ((length == 10 && cdb[0] == WRITE_10) ||
+	    (length == 16 && cdb[0] == WRITE_16)) {
+		if (direction != DMA_TO_DEVICE || passthrough != restore ||
+		    (cdb[1] & ~(filesystem ? 0x08 : 0)) ||
+		    state->flushes >= max_flushes ||
+		    (restore && (length != 16 || state->flushes)))
+			return false;
+		if (length == 10) {
+			if (cdb[6] || cdb[9])
+				return false;
+			for (i = 2; i < 6; i++)
+				lba = (lba << 8) | cdb[i];
+			count = ((unsigned int)cdb[7] << 8) | cdb[8];
+		} else {
+			if (cdb[14] || cdb[15])
+				return false;
+			for (i = 2; i < 10; i++)
+				lba = (lba << 8) | cdb[i];
+			count = ((unsigned int)cdb[10] << 24) |
+				((unsigned int)cdb[11] << 16) |
+				((unsigned int)cdb[12] << 8) | cdb[13];
+		}
+		/* Check the interval before subtraction/multiplication. */
+		if (lba < 153478 || lba >= 169862 || !count ||
+		    count > 169862 - lba || payload_bytes != count * 4096 ||
+		    state->native_blocks > 65536 - count)
+			return false;
+		if (restore && (count != 256 || (lba - 153478) % 256))
+			return false;
+		state->native_blocks += count;
+		return true;
+	}
+
+	if (!((length == 10 && cdb[0] == SYNCHRONIZE_CACHE) ||
+	      (length == 16 && cdb[0] == SYNCHRONIZE_CACHE_16)) ||
+	    direction != DMA_NONE || payload_bytes ||
+	    state->flushes >= max_flushes ||
+	    (restore && (!passthrough || !state->native_blocks)))
+		return false;
+	/* Permit filesystem preflush; reject IMMED and every range/option bit. */
+	for (i = 1; i < length; i++)
+		if (cdb[i])
+			return false;
+	state->flushes++;
 	return true;
 }
 

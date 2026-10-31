@@ -3151,6 +3151,50 @@ static bool ufshcd_shiba_block_write_allowed(struct ufs_hba *hba,
 #endif
 }
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_FILESYSTEM_TEST) || \
+	IS_ENABLED(CONFIG_SHIBA_UFS_IMAGE_RESTORE_TEST)
+/* Shared by one selected profile, never refilled on reset/unbind/reprobe. */
+static DEFINE_SPINLOCK(shiba_extent_lock);
+static struct shiba_ufs_extent_state shiba_extent_state;
+#endif
+
+static bool ufshcd_shiba_extent_write_allowed(struct ufs_hba *hba,
+					      struct scsi_cmnd *cmd)
+{
+#if IS_ENABLED(CONFIG_SHIBA_UFS_FILESYSTEM_TEST) || \
+	IS_ENABLED(CONFIG_SHIBA_UFS_IMAGE_RESTORE_TEST)
+	struct shiba_ufs_extent_state snapshot;
+	unsigned int previous_blocks;
+	unsigned long flags;
+	bool controller, passthrough, allowed;
+
+	controller = shiba_ufs_controller_matches(hba->dev);
+	passthrough = blk_rq_is_passthrough(scsi_cmd_to_rq(cmd));
+	spin_lock_irqsave(&shiba_extent_lock, flags);
+	previous_blocks = shiba_extent_state.native_blocks;
+	allowed = shiba_ufs_extent_command_allowed(&shiba_extent_state,
+						   cmd->cmnd, cmd->cmd_len,
+						   cmd->sc_data_direction,
+						   cmd->device->lun,
+						   cmd->device->sector_size,
+						   scsi_bufflen(cmd), controller,
+						   passthrough);
+	snapshot = shiba_extent_state;
+	spin_unlock_irqrestore(&shiba_extent_lock, flags);
+	/* Bound UART work: first data, each 16 MiB admitted, and every flush. */
+	if (allowed && (!previous_blocks ||
+			previous_blocks / 4096 != snapshot.native_blocks / 4096 ||
+			cmd->cmnd[0] == SYNCHRONIZE_CACHE ||
+			cmd->cmnd[0] == SYNCHRONIZE_CACHE_16))
+		pr_info("shiba-ufs-extent: admission cdb=%*phN passthrough=%u native_blocks=%u flushes=%u\n",
+			cmd->cmd_len, cmd->cmnd, passthrough,
+			snapshot.native_blocks, snapshot.flushes);
+	return allowed;
+#else
+	return false;
+#endif
+}
+
 /**
  * ufshcd_queuecommand - main entry point for SCSI requests
  * @host: SCSI host pointer
@@ -3170,7 +3214,8 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	    !shiba_ufs_scsi_read_allowed(cmd->cmnd, cmd->cmd_len,
 					 cmd->sc_data_direction) &&
 	    !ufshcd_shiba_prefix_write_allowed(hba, cmd) &&
-	    !ufshcd_shiba_block_write_allowed(hba, cmd)) {
+	    !ufshcd_shiba_block_write_allowed(hba, cmd) &&
+	    !ufshcd_shiba_extent_write_allowed(hba, cmd)) {
 		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);
 		return 0;

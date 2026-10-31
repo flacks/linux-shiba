@@ -362,7 +362,7 @@ config SHIBA_UFS_READ_ONLY
 	  using the Zuma/G4 host/PHY tables and firmware-inherited clocks.
 	  Force sd disks read-only at every revalidation and filter unlisted
 	  SCSI commands before DMA. Device-init and UFS queries still change
-	  device state. Data writes require the separate raw-prefix option;
+	  device state. Data writes require a separate raw-prefix or restore option;
 	  normal writes and filesystem mounts remain outside this profile.
 	  This debug experiment does not qualify normal storage support.
 
@@ -407,6 +407,47 @@ config SHIBA_UFS_BLOCK_WRITE_TEST
 	  through failures, or qualify power loss. Normal LUN0 partitions
 	  may appear writable; the guard still rejects every other extent.
 	  Require durable backups and separate approval for an exact image.
+	  Leave disabled in normal kernels.
+
+config SHIBA_UFS_FILESYSTEM_TEST
+	bool "Shiba bounded boot_a filesystem experiment"
+	depends on SHIBA_UFS_TEST_SUPPORTED && SCSI_UFSHCD=y
+	depends on !SHIBA_UFS_READ_ONLY && !SHIBA_UFS_BLOCK_WRITE_TEST
+	select SHIBA_UFS_HANDOFF
+	default n
+	help
+	  Qualify ordinary filesystem writes within the backed-up 64 MiB
+	  LUN0 boot_a, native 4096-byte LBA[153478,169862). Only that
+	  controller/LUN may appear writable; other LUNs stay read-only.
+	  Admit ordinary WRITE(10/16), optional FUA, up to 65536 native
+	  block admissions (256 MiB) per kernel lifetime, and 128 all-zero
+	  whole-LUN SYNCHRONIZE CACHE(10/16) admissions including preflush.
+	  Raw passthrough data writes, discard and all other extents are
+	  denied. Flush does not start another data phase or refill a budget.
+	  Restore the original image from a separate fresh read-only kernel,
+	  after every producer in this kernel has been retired by reset.
+	  This does not authenticate payloads or guarantee restoration or
+	  power-loss durability. Require verified off-device backups, a
+	  prepared restore profile and approval for both exact boot images.
+	  Leave disabled in normal kernels.
+
+config SHIBA_UFS_IMAGE_RESTORE_TEST
+	bool "Shiba bounded complete boot_a raw-SCSI restore experiment"
+	depends on SHIBA_UFS_READ_ONLY && SCSI_UFSHCD=y
+	depends on !SHIBA_UFS_PREFIX_WRITE_TEST
+	default n
+	help
+	  Keep every normal disk read-only. Restore only the backed-up
+	  64 MiB LUN0 boot_a through a synchronous passthrough producer.
+	  Admit no-option WRITE(16), exact 256-block/1 MiB chunks aligned
+	  relative to native 4096-byte LBA[153478,169862), up to 65536
+	  native-block admissions (256 MiB), and eight all-zero whole-LUN
+	  SYNCHRONIZE CACHE(10/16) passthrough admissions. The first flush
+	  admission closes all further writes, even if it is redispatched.
+	  Counters survive reset/reprobe; only a fresh kernel refills them.
+	  This does not authenticate the original image or prove producer
+	  exclusivity, retirement, restoration or power-loss durability.
+	  Require a separately verified original and exact-image approval.
 	  Leave disabled in normal kernels.
 
 # There is no need to enable these drivers for ARMv8
