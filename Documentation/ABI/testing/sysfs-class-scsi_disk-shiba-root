@@ -1,0 +1,33 @@
+What:           /sys/class/scsi_disk/<host:channel:id:lun>/shiba_root_write
+Date:           November 2026
+Contact:        Shiba port development, git.4ray.co/jean/linux-shiba
+Description:
+                Provisional development interface, present only with
+                CONFIG_SHIBA_UFS_ROOT_WRITE. Operations reject devices other
+                than the exact Shiba handoff controller, LUN 0 and 4096-byte
+                logical sectors.
+
+                Initially reads 0. A CAP_SYS_ADMIN caller may write 1 after
+                validating the complete primary and backup GPT pair against
+                the reviewed installation layout. The kernel independently
+                checks its live partition objects for the exact disk capacity,
+                32 GiB userdata and nixos-root entry 35, with their expected
+                intervals, labels and distinct nonzero GPT identities. The
+                original Android-only partition table cannot grant writes.
+
+                A successful grant reads 1 and lasts until kernel reboot,
+                including controller reset/reprobe. Revocation is rejected to
+                avoid stranding filesystem I/O. Ordinary sd hardware write
+                protection still applies. A physical write-protect failure
+                leaves the layout grant armed and the disk read-only; callers
+                must check the returned error and actual disk read-only state.
+
+                The pre-DMA policy admits ordinary writes only in native LBA
+                [10838528,62436347), plus all-zero whole-LUN cache flushes,
+                including sd's synchronous shutdown flush. It rejects
+                passthrough data writes, other extents and LUNs, erase,
+                discard and unlisted commands. No fixture I/O budget applies.
+
+                This does not authenticate a privileged caller, validate the
+                complete GPT contents, provision a filesystem, shrink Android
+                F2FS, or qualify installation, firmware updates and power loss.

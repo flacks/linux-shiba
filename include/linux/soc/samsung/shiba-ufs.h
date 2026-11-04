@@ -25,10 +25,19 @@ static inline bool shiba_ufs_controller_matches(const struct device *dev)
 		       "/shiba-ufs-handoff/ufs@13200000");
 }
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
+bool shiba_ufs_root_write_enabled(void);
+#endif
+
 static inline bool shiba_ufs_block_lun_writable(u64 lun,
 						unsigned int logical_block_size,
 						bool controller_matches)
 {
+#if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
+	if (shiba_ufs_root_write_enabled() && controller_matches && !lun &&
+	    logical_block_size == 4096)
+		return true;
+#endif
 	return (IS_ENABLED(CONFIG_SHIBA_UFS_BLOCK_WRITE_TEST) ||
 		IS_ENABLED(CONFIG_SHIBA_UFS_FILESYSTEM_TEST)) &&
 	       controller_matches && !lun && logical_block_size == 4096;
@@ -75,6 +84,74 @@ static inline bool shiba_ufs_scsi_read_allowed(const unsigned char *cdb,
 	default:
 		return false;
 	}
+}
+
+#define SHIBA_UFS_ROOT_START_LBA 10838528ULL
+#define SHIBA_UFS_ROOT_END_LBA 62436347ULL
+
+/* Kernel partition objects provide a second check before stage 1 can arm. */
+static inline bool
+shiba_ufs_root_geometry_valid(u64 disk_sectors, u64 userdata_start,
+			      u64 userdata_sectors, u64 root_start,
+			      u64 root_sectors)
+{
+	return disk_sectors == 62436352ULL * 8 &&
+	       userdata_start == 19599152 && userdata_sectors == 67108864 &&
+	       root_start == SHIBA_UFS_ROOT_START_LBA * 8 &&
+	       root_sectors == (SHIBA_UFS_ROOT_END_LBA -
+				SHIBA_UFS_ROOT_START_LBA) * 8;
+}
+
+/* Normal root I/O has no fixture budget; the grant and extent remain mandatory. */
+static inline bool
+shiba_ufs_root_command_allowed(const unsigned char *cdb, unsigned int length,
+			       int direction, u64 lun,
+			       unsigned int logical_block_size,
+			       unsigned int payload_bytes,
+			       bool controller_matches, bool passthrough,
+			       bool armed)
+{
+	unsigned int i, count;
+	u64 lba = 0;
+
+	if (!IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE) || !armed ||
+	    !controller_matches || lun || logical_block_size != 4096)
+		return false;
+
+	if ((length == 10 && cdb[0] == WRITE_10) ||
+	    (length == 16 && cdb[0] == WRITE_16)) {
+		if (direction != DMA_TO_DEVICE || passthrough || (cdb[1] & ~0x08))
+			return false;
+		if (length == 10) {
+			if (cdb[6] || cdb[9])
+				return false;
+			for (i = 2; i < 6; i++)
+				lba = (lba << 8) | cdb[i];
+			count = ((unsigned int)cdb[7] << 8) | cdb[8];
+		} else {
+			if (cdb[14] || cdb[15])
+				return false;
+			for (i = 2; i < 10; i++)
+				lba = (lba << 8) | cdb[i];
+			count = ((unsigned int)cdb[10] << 24) |
+				((unsigned int)cdb[11] << 16) |
+				((unsigned int)cdb[12] << 8) | cdb[13];
+		}
+		return lba >= SHIBA_UFS_ROOT_START_LBA &&
+		       lba < SHIBA_UFS_ROOT_END_LBA && count &&
+		       count <= SHIBA_UFS_ROOT_END_LBA - lba &&
+		       (u64)count * 4096 == payload_bytes;
+	}
+
+	if (!((length == 10 && cdb[0] == SYNCHRONIZE_CACHE) ||
+	      (length == 16 && cdb[0] == SYNCHRONIZE_CACHE_16)) ||
+	    direction != DMA_NONE || payload_bytes)
+		return false;
+	/* Whole-LUN cache flush only, including filesystem preflush. */
+	for (i = 1; i < length; i++)
+		if (cdb[i])
+			return false;
+	return true;
 }
 
 

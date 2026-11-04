@@ -37,6 +37,7 @@
 #include <linux/bio-integrity.h>
 #include <linux/module.h>
 #include <linux/fs.h>
+#include <linux/file.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
 #include <linux/hdreg.h>
@@ -59,6 +60,7 @@
 #include <linux/t10-pi.h>
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
+#include <linux/uuid.h>
 
 #include <scsi/scsi.h>
 #include <scsi/scsi_cmnd.h>
@@ -757,6 +759,34 @@ max_retries_show(struct device *dev, struct device_attribute *attr,
 
 static DEVICE_ATTR_RW(max_retries);
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
+/* This grant survives controller reset/reprobe, but never a kernel boot. */
+static DEFINE_MUTEX(shiba_root_lock);
+static bool shiba_root_armed;
+
+bool shiba_ufs_root_write_enabled(void)
+{
+	return READ_ONCE(shiba_root_armed);
+}
+
+static ssize_t shiba_root_write_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count);
+
+static ssize_t shiba_root_write_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct scsi_device *sdp = to_scsi_disk(dev)->device;
+
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+	return sysfs_emit(buf, "%d\n", shiba_ufs_root_write_enabled());
+}
+static DEVICE_ATTR_RW(shiba_root_write);
+#endif
+
 static struct attribute *sd_disk_attrs[] = {
 	&dev_attr_cache_type.attr,
 	&dev_attr_FUA.attr,
@@ -776,6 +806,9 @@ static struct attribute *sd_disk_attrs[] = {
 	&dev_attr_max_medium_access_timeouts.attr,
 	&dev_attr_zoned_cap.attr,
 	&dev_attr_max_retries.attr,
+#if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
+	&dev_attr_shiba_root_write.attr,
+#endif
 	NULL,
 };
 ATTRIBUTE_GROUPS(sd_disk);
@@ -3111,6 +3144,93 @@ sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 		}
 	}
 }
+
+#if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
+static bool sd_shiba_root_partition(struct block_device *bdev,
+				    struct gendisk *disk, unsigned int number,
+				    const char *label)
+{
+	struct partition_meta_info *meta = bdev->bd_meta_info;
+
+	return bdev->bd_disk == disk && bdev_partno(bdev) == number && meta &&
+	       !strcmp((const char *)meta->volname, label) &&
+	       uuid_is_valid(meta->uuid) &&
+	       strcmp(meta->uuid, "00000000-0000-0000-0000-000000000000");
+}
+
+static ssize_t shiba_root_write_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct scsi_disk *sdkp = to_scsi_disk(dev);
+	struct scsi_device *sdp = sdkp->device;
+	struct gendisk *disk = sdkp->disk;
+	struct block_device *root, *userdata;
+	struct file *root_file, *userdata_file;
+	unsigned char buffer[SD_BUF_SIZE] = {};
+	dev_t root_devt, userdata_devt;
+	int err;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EACCES;
+	/* Revocation under a mounted root would strand in-flight filesystem I/O. */
+	if (!sysfs_streq(buf, "1"))
+		return -EINVAL;
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+
+	root_devt = part_devt(disk, 35);
+	userdata_devt = part_devt(disk, 34);
+	if (!root_devt || !userdata_devt)
+		return -ENODEV;
+	root_file = bdev_file_open_by_dev(root_devt, BLK_OPEN_READ, NULL, NULL);
+	if (IS_ERR(root_file))
+		return PTR_ERR(root_file);
+	userdata_file = bdev_file_open_by_dev(userdata_devt, BLK_OPEN_READ,
+					      NULL, NULL);
+	if (IS_ERR(userdata_file)) {
+		err = PTR_ERR(userdata_file);
+		goto put_root;
+	}
+	root = file_bdev(root_file);
+	userdata = file_bdev(userdata_file);
+
+	mutex_lock(&shiba_root_lock);
+	mutex_lock(&disk->open_mutex);
+	if (!disk_live(disk) ||
+	    !sd_shiba_root_partition(root, disk, 35, "nixos-root") ||
+	    !sd_shiba_root_partition(userdata, disk, 34, "userdata") ||
+	    !strcmp(root->bd_meta_info->uuid, userdata->bd_meta_info->uuid) ||
+	    !shiba_ufs_root_geometry_valid(get_capacity(disk),
+					get_start_sect(userdata),
+					bdev_nr_sectors(userdata),
+					get_start_sect(root),
+					bdev_nr_sectors(root))) {
+		err = -EINVAL;
+		goto unlock;
+	}
+	/*
+	 * Stage 1 also verifies the complete GPT pair before requesting this.
+	 * The transport keeps every non-root data extent protected afterwards.
+	 */
+	WRITE_ONCE(shiba_root_armed, true);
+	sd_read_write_protect_flag(sdkp, buffer);
+	err = sdkp->write_prot || get_disk_ro(disk) ? -EROFS : 0;
+	if (err)
+		set_disk_ro(disk, 1);
+unlock:
+	mutex_unlock(&disk->open_mutex);
+	mutex_unlock(&shiba_root_lock);
+	fput(userdata_file);
+put_root:
+	fput(root_file);
+	if (err)
+		return err;
+	return count;
+}
+#endif
 
 /*
  * sd_read_cache_type - called only from sd_revalidate_disk()

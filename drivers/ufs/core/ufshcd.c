@@ -3195,6 +3195,21 @@ static bool ufshcd_shiba_extent_write_allowed(struct ufs_hba *hba,
 #endif
 }
 
+static bool ufshcd_shiba_root_write_allowed(struct ufs_hba *hba,
+					    struct scsi_cmnd *cmd)
+{
+#if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
+	return shiba_ufs_root_command_allowed(cmd->cmnd, cmd->cmd_len,
+		cmd->sc_data_direction, cmd->device->lun,
+		cmd->device->sector_size, scsi_bufflen(cmd),
+		shiba_ufs_controller_matches(hba->dev),
+		blk_rq_is_passthrough(scsi_cmd_to_rq(cmd)),
+		shiba_ufs_root_write_enabled());
+#else
+	return false;
+#endif
+}
+
 /**
  * ufshcd_queuecommand - main entry point for SCSI requests
  * @host: SCSI host pointer
@@ -3215,7 +3230,8 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 					 cmd->sc_data_direction) &&
 	    !ufshcd_shiba_prefix_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_block_write_allowed(hba, cmd) &&
-	    !ufshcd_shiba_extent_write_allowed(hba, cmd)) {
+	    !ufshcd_shiba_extent_write_allowed(hba, cmd) &&
+	    !ufshcd_shiba_root_write_allowed(hba, cmd)) {
 		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);
 		return 0;

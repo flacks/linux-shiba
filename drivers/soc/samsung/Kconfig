@@ -450,6 +450,31 @@ config SHIBA_UFS_IMAGE_RESTORE_TEST
 	  Require a separately verified original and exact-image approval.
 	  Leave disabled in normal kernels.
 
+config SHIBA_UFS_ROOT_WRITE
+	bool "Shiba provisioned encrypted-root write policy"
+	depends on SHIBA_UFS_TEST_SUPPORTED && SCSI_UFSHCD=y
+	depends on !SHIBA_UFS_READ_ONLY && !SHIBA_UFS_PREFIX_WRITE_TEST
+	depends on !SHIBA_UFS_BLOCK_WRITE_TEST && !SHIBA_UFS_FILESYSTEM_TEST
+	depends on !SHIBA_UFS_IMAGE_RESTORE_TEST
+	select SHIBA_UFS_HANDOFF
+	default n
+	help
+	  Permit ordinary filesystem I/O on the separately provisioned LUN0
+	  Linux root, with 32 GiB reserved for Android userdata. Start every
+	  disk read-only. Stage 1 must validate the complete GPT pair before
+	  requesting the privileged scsi_disk shiba_root_write grant. The
+	  kernel additionally requires the exact disk capacity, userdata and
+	  root partition objects, names, identities and extents. The original
+	  34-entry Android layout cannot arm this policy.
+	  After the grant, retain ordinary sd hardware write-protect handling
+	  and admit only normal WRITE(10/16), optional FUA, within 4096-byte
+	  native LBA[10838528,62436347), plus whole-LUN cache flushes. sd's
+	  synchronous shutdown flush is allowed; passthrough data writes,
+	  other extents/LUNs, erase and discard remain denied before DMA.
+	  There is no fixture data/flush budget. The grant lasts until reboot
+	  and survives controller reset/reprobe. This does not provision a
+	  filesystem, qualify Android recreation or authorize installation.
+
 # There is no need to enable these drivers for ARMv8
 config EXYNOS_ASV_ARM
 	bool "Exynos ASV ARMv7-specific driver extensions" if COMPILE_TEST
