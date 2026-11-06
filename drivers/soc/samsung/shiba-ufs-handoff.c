@@ -354,7 +354,9 @@ static int __init shiba_ufs_handoff_init(void)
 		panic("shiba-ufs-handoff: DT apply failed: %d", ret);
 	pr_info("installed; %s; inherited clocks nominal178/267/38.4MHz; stock VCC and pins\n",
 		IS_ENABLED(CONFIG_SHIBA_UFS_PREFIX_WRITE_TEST) ?
-		"block RO; bounded raw boot_a prefix test" : "SCSI data read-only");
+		"block RO; bounded raw boot_a prefix test" :
+		IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST) ?
+		"block RO; original GPT grant required" : "SCSI data read-only");
 	goto out;
 out:
 	of_node_put(n.ref);

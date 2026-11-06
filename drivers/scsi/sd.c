@@ -787,6 +787,25 @@ static ssize_t shiba_root_write_show(struct device *dev,
 static DEVICE_ATTR_RW(shiba_root_write);
 #endif
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
+static ssize_t shiba_gpt_write_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count);
+
+static ssize_t shiba_gpt_write_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct scsi_device *sdp = to_scsi_disk(dev)->device;
+
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+	return sysfs_emit(buf, "%d\n", shiba_ufs_gpt_write_enabled());
+}
+static DEVICE_ATTR_RW(shiba_gpt_write);
+#endif
+
 static struct attribute *sd_disk_attrs[] = {
 	&dev_attr_cache_type.attr,
 	&dev_attr_FUA.attr,
@@ -808,6 +827,9 @@ static struct attribute *sd_disk_attrs[] = {
 	&dev_attr_max_retries.attr,
 #if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
 	&dev_attr_shiba_root_write.attr,
+#endif
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
+	&dev_attr_shiba_gpt_write.attr,
 #endif
 	NULL,
 };
@@ -3226,6 +3248,79 @@ unlock:
 	fput(userdata_file);
 put_root:
 	fput(root_file);
+	if (err)
+		return err;
+	return count;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
+static bool sd_shiba_gpt_userdata_valid(struct block_device *bdev,
+				       struct gendisk *disk)
+{
+	struct partition_meta_info *meta = bdev->bd_meta_info;
+
+	return bdev->bd_disk == disk && bdev_partno(bdev) == 34 && meta &&
+	       !strcmp((const char *)meta->volname, "userdata") &&
+	       uuid_is_valid(meta->uuid) &&
+	       strcmp(meta->uuid, "00000000-0000-0000-0000-000000000000") &&
+	       shiba_ufs_gpt_geometry_valid(get_capacity(disk),
+					  get_start_sect(bdev),
+					  bdev_nr_sectors(bdev));
+}
+
+static ssize_t shiba_gpt_write_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct scsi_disk *sdkp = to_scsi_disk(dev);
+	struct scsi_device *sdp = sdkp->device;
+	struct gendisk *disk = sdkp->disk;
+	struct block_device *userdata;
+	struct file *userdata_file;
+	dev_t userdata_devt;
+	int err;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EACCES;
+	if ((count != 1 && count != 2) ||
+	    (buf[0] != '0' && buf[0] != '1') ||
+	    (count == 2 && buf[1] != '\n'))
+		return -EINVAL;
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+	/* Closing never refills a budget and remains possible after scan changes.
+	 * It cannot cancel or retire a command already admitted to the device.
+	 */
+	if (buf[0] == '0') {
+		err = shiba_ufs_gpt_set_write(false);
+		if (err)
+			return err;
+		return count;
+	}
+	userdata_devt = part_devt(disk, 34);
+	if (!userdata_devt || part_devt(disk, 35))
+		return -EINVAL;
+	userdata_file = bdev_file_open_by_dev(userdata_devt, BLK_OPEN_READ,
+					      NULL, NULL);
+	if (IS_ERR(userdata_file))
+		return PTR_ERR(userdata_file);
+	userdata = file_bdev(userdata_file);
+	mutex_lock(&disk->open_mutex);
+	if (!disk_live(disk) || part_devt(disk, 35) ||
+	    !get_disk_ro(disk) || !sd_shiba_gpt_userdata_valid(userdata, disk)) {
+		err = -EINVAL;
+		goto unlock;
+	}
+	/* The exclusive worker verifies both complete original GPT snapshots
+	 * before this coarse geometry grant. Normal block disks remain RO.
+	 */
+	err = shiba_ufs_gpt_set_write(true);
+unlock:
+	mutex_unlock(&disk->open_mutex);
+	fput(userdata_file);
 	if (err)
 		return err;
 	return count;

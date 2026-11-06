@@ -3195,6 +3195,68 @@ static bool ufshcd_shiba_extent_write_allowed(struct ufs_hba *hba,
 #endif
 }
 
+/* Original GPT transport state. */
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
+/* One kernel-lifetime budget, independent of controller lifetime. */
+static DEFINE_SPINLOCK(shiba_gpt_lock);
+static struct shiba_ufs_gpt_state shiba_gpt_state;
+
+bool shiba_ufs_gpt_write_enabled(void)
+{
+	unsigned long flags;
+	bool enabled;
+
+	spin_lock_irqsave(&shiba_gpt_lock, flags);
+	enabled = shiba_gpt_state.armed;
+	spin_unlock_irqrestore(&shiba_gpt_lock, flags);
+	return enabled;
+}
+
+int shiba_ufs_gpt_set_write(bool enable)
+{
+	unsigned long flags;
+	int err = 0;
+
+	spin_lock_irqsave(&shiba_gpt_lock, flags);
+	if (enable) {
+		if (!shiba_ufs_gpt_arm_state(&shiba_gpt_state))
+			err = -EALREADY;
+	} else {
+		shiba_ufs_gpt_close_state(&shiba_gpt_state);
+	}
+	spin_unlock_irqrestore(&shiba_gpt_lock, flags);
+	return err;
+}
+#endif
+
+static bool ufshcd_shiba_gpt_write_allowed(struct ufs_hba *hba,
+					   struct scsi_cmnd *cmd)
+{
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
+	struct shiba_ufs_gpt_state snapshot;
+	unsigned long flags;
+	bool allowed;
+
+	spin_lock_irqsave(&shiba_gpt_lock, flags);
+	allowed = shiba_ufs_gpt_command_allowed(&shiba_gpt_state,
+		cmd->cmnd, cmd->cmd_len, cmd->sc_data_direction,
+		cmd->device->lun, cmd->device->sector_size, scsi_bufflen(cmd),
+		shiba_ufs_controller_matches(hba->dev),
+		blk_rq_is_passthrough(scsi_cmd_to_rq(cmd)));
+	snapshot = shiba_gpt_state;
+	spin_unlock_irqrestore(&shiba_gpt_lock, flags);
+	if (allowed)
+		pr_info("shiba-ufs-gpt: admission cdb=%*phN step=%u writes=%u flushes=%u\n",
+			cmd->cmd_len, cmd->cmnd, snapshot.step + 1,
+			snapshot.writes[snapshot.step],
+			snapshot.flushes[snapshot.step]);
+	return allowed;
+#else
+	return false;
+#endif
+}
+/* End original GPT transport state. */
+
 static bool ufshcd_shiba_root_write_allowed(struct ufs_hba *hba,
 					    struct scsi_cmnd *cmd)
 {
@@ -3231,6 +3293,7 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	    !ufshcd_shiba_prefix_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_block_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_extent_write_allowed(hba, cmd) &&
+	    !ufshcd_shiba_gpt_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_root_write_allowed(hba, cmd)) {
 		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);

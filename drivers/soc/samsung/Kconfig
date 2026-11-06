@@ -450,6 +450,27 @@ config SHIBA_UFS_IMAGE_RESTORE_TEST
 	  Require a separately verified original and exact-image approval.
 	  Leave disabled in normal kernels.
 
+config SHIBA_UFS_GPT_TEST
+	bool "Shiba bounded original GPT raw-SCSI write experiment"
+	depends on SHIBA_UFS_READ_ONLY && SCSI_UFSHCD=y
+	depends on !SHIBA_UFS_PREFIX_WRITE_TEST && !SHIBA_UFS_IMAGE_RESTORE_TEST
+	depends on !SHIBA_UFS_BLOCK_WRITE_TEST && !SHIBA_UFS_FILESYSTEM_TEST
+	depends on !SHIBA_UFS_ROOT_WRITE
+	default n
+	help
+	  Keep normal disks read-only. Require a privileged one-use grant
+	  after userspace verifies both complete original GPT snapshots.
+	  Admit synchronous raw WRITE(16), one 4096-byte block at native
+	  LBAs 62436348, 62436351, 3 and 1, in that order, plus all-zero
+	  whole-LUN SYNCHRONIZE CACHE(10). Each step has four write and
+	  four flush admissions, including redispatch before DMA. The first
+	  flush closes writes to that block. Budgets and grant consumption
+	  survive reset/reprobe; only a fresh kernel permits a new grant.
+	  This does not authenticate payloads, enforce producer exclusivity,
+	  prove command completion, restore failures or qualify power loss.
+	  Require an exclusive synchronous worker, checked flush/readbacks,
+	  intact-copy recovery and separate approval for the exact image.
+
 config SHIBA_UFS_ROOT_WRITE
 	bool "Shiba provisioned encrypted-root write policy"
 	depends on SHIBA_UFS_TEST_SUPPORTED && SCSI_UFSHCD=y

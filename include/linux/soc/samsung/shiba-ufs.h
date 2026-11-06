@@ -29,6 +29,101 @@ static inline bool shiba_ufs_controller_matches(const struct device *dev)
 bool shiba_ufs_root_write_enabled(void);
 #endif
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
+bool shiba_ufs_gpt_write_enabled(void);
+int shiba_ufs_gpt_set_write(bool enable);
+#endif
+
+/* Bounded original GPT experiment. */
+static inline bool shiba_ufs_gpt_geometry_valid(u64 disk_sectors,
+					      u64 userdata_start,
+					      u64 userdata_sectors)
+{
+	return disk_sectors == 499490816ULL &&
+	       userdata_start == 19599152ULL &&
+	       userdata_sectors == 479891624ULL;
+}
+
+struct shiba_ufs_gpt_state {
+	bool used;
+	bool armed;
+	unsigned int step;
+	unsigned int writes[4];
+	unsigned int flushes[4];
+};
+
+static inline bool shiba_ufs_gpt_arm_state(struct shiba_ufs_gpt_state *state)
+{
+	unsigned int i;
+
+	if (!IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST) || state->used || state->step)
+		return false;
+	for (i = 0; i < 4; i++)
+		if (state->writes[i] || state->flushes[i])
+			return false;
+	state->used = true;
+	state->armed = true;
+	return true;
+}
+
+static inline void shiba_ufs_gpt_close_state(struct shiba_ufs_gpt_state *state)
+{
+	state->used = true;
+	state->armed = false;
+}
+
+/*
+ * Charge every admission, including HOST_BUSY and redispatch, before DMA.
+ * A flush admission closes writes to that block, not its pending command.
+ * The exclusive producer must wait for synchronous completion and verify
+ * readbacks before submitting the next command. No payload authentication
+ * or producer ownership is inferred from CDB order.
+ */
+static inline bool shiba_ufs_gpt_command_allowed(
+		struct shiba_ufs_gpt_state *state, const unsigned char *cdb,
+		unsigned int length, int direction, u64 lun,
+		unsigned int logical_block_size, unsigned int payload_bytes,
+		bool controller_matches, bool passthrough)
+{
+	static const u64 blocks[4] = { 62436348, 62436351, 3, 1 };
+	unsigned int i, step = state->step;
+	u64 lba = 0;
+
+	if (!IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST) || !state->used ||
+	    !state->armed || step >= 4 || !controller_matches || lun ||
+	    logical_block_size != 4096 || !passthrough)
+		return false;
+	if (length == 16 && cdb[0] == WRITE_16) {
+		if (direction != DMA_TO_DEVICE || payload_bytes != 4096 ||
+		    cdb[1] || cdb[10] || cdb[11] || cdb[12] || cdb[13] != 1 ||
+		    cdb[14] || cdb[15])
+			return false;
+		for (i = 2; i < 10; i++)
+			lba = (lba << 8) | cdb[i];
+		if (lba != blocks[step]) {
+			if (step == 3 || !state->flushes[step] ||
+			    lba != blocks[step + 1])
+				return false;
+			step++;
+		}
+		if (state->flushes[step] || state->writes[step] >= 4)
+			return false;
+		state->step = step;
+		state->writes[step]++;
+		return true;
+	}
+	if (length != 10 || cdb[0] != SYNCHRONIZE_CACHE ||
+	    direction != DMA_NONE || payload_bytes || !state->writes[step] ||
+	    state->flushes[step] >= 4)
+		return false;
+	for (i = 1; i < 10; i++)
+		if (cdb[i])
+			return false;
+	state->flushes[step]++;
+	return true;
+}
+/* End original GPT experiment. */
+
 static inline bool shiba_ufs_block_lun_writable(u64 lun,
 						unsigned int logical_block_size,
 						bool controller_matches)
