@@ -471,6 +471,32 @@ config SHIBA_UFS_GPT_TEST
 	  Require an exclusive synchronous worker, checked flush/readbacks,
 	  intact-copy recovery and separate approval for the exact image.
 
+config SHIBA_UFS_GPT_REPAIR_TEST
+	bool "Shiba bounded original-layout GPT surviving-copy repair"
+	depends on SHIBA_UFS_READ_ONLY && SCSI_UFSHCD=y
+	depends on !SHIBA_UFS_GPT_TEST && !SHIBA_UFS_PREFIX_WRITE_TEST
+	depends on !SHIBA_UFS_BLOCK_WRITE_TEST && !SHIBA_UFS_FILESYSTEM_TEST
+	depends on !SHIBA_UFS_IMAGE_RESTORE_TEST && !SHIBA_UFS_ROOT_WRITE
+	default n
+	help
+	  Keep normal disks read-only. Require a privileged one-use explicit
+	  primary or backup victim grant after userspace authenticates both
+	  original snapshots and verifies exactly one intact live survivor.
+	  Admit only raw one-block 4096-byte WRITE(16) to the victim's four
+	  table blocks followed by its header: primary LBAs 2, 3, 4, 5, 1;
+	  backup LBAs 62436347 through 62436351. Never admit LBA0 or the
+	  survivor. All-zero whole-LUN SYNCHRONIZE CACHE(10) closes writes
+	  to each step before the next block can advance. Four write/four
+	  flush admissions per step include HOST_BUSY and redispatch before
+	  DMA: at most 20 writes/80 KiB plus 20 flush admissions per boot.
+	  One consumed grant covers both roles and survives reset/reprobe;
+	  closing never refills counters or retires an in-flight command.
+	  This does not authenticate payloads, enforce producer exclusivity,
+	  prove completion/durability or release bootloader quarantine.
+	  Require exclusive synchronous ownership, checked flush/readbacks,
+	  separate recovery qualification and exact-image write approval.
+	  Leave disabled in normal kernels.
+
 config SHIBA_UFS_ROOT_WRITE
 	bool "Shiba provisioned encrypted-root write policy"
 	depends on SHIBA_UFS_TEST_SUPPORTED && SCSI_UFSHCD=y

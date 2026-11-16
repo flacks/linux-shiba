@@ -124,6 +124,126 @@ static inline bool shiba_ufs_gpt_command_allowed(
 }
 /* End original GPT experiment. */
 
+/* Bounded repair GPT experiment. */
+enum shiba_ufs_gpt_repair_role {
+	SHIBA_UFS_GPT_REPAIR_NONE,
+	SHIBA_UFS_GPT_REPAIR_PRIMARY,
+	SHIBA_UFS_GPT_REPAIR_BACKUP,
+};
+
+struct shiba_ufs_gpt_repair_state {
+	bool used;
+	bool armed;
+	enum shiba_ufs_gpt_repair_role role;
+	unsigned int step;
+	unsigned int writes[5];
+	unsigned int flushes[5];
+};
+
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+enum shiba_ufs_gpt_repair_role shiba_ufs_gpt_repair_get_role(void);
+int shiba_ufs_gpt_repair_set_role(enum shiba_ufs_gpt_repair_role role);
+#endif
+
+static inline bool shiba_ufs_gpt_repair_profile_active(void)
+{
+	return IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST) &&
+		IS_ENABLED(CONFIG_SHIBA_UFS_READ_ONLY) &&
+		IS_ENABLED(CONFIG_SHIBA_UFS_HANDOFF) &&
+		IS_BUILTIN(CONFIG_SCSI_UFSHCD) &&
+		!IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST) &&
+		!IS_ENABLED(CONFIG_SHIBA_UFS_PREFIX_WRITE_TEST) &&
+		!IS_ENABLED(CONFIG_SHIBA_UFS_BLOCK_WRITE_TEST) &&
+		!IS_ENABLED(CONFIG_SHIBA_UFS_FILESYSTEM_TEST) &&
+		!IS_ENABLED(CONFIG_SHIBA_UFS_IMAGE_RESTORE_TEST) &&
+		!IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE);
+}
+
+static inline bool shiba_ufs_gpt_repair_arm_state(
+		struct shiba_ufs_gpt_repair_state *state,
+		enum shiba_ufs_gpt_repair_role role)
+{
+	unsigned int i;
+
+	if (!shiba_ufs_gpt_repair_profile_active() || state->used ||
+	    state->armed || state->role != SHIBA_UFS_GPT_REPAIR_NONE ||
+	    state->step || (role != SHIBA_UFS_GPT_REPAIR_PRIMARY &&
+			    role != SHIBA_UFS_GPT_REPAIR_BACKUP))
+		return false;
+	for (i = 0; i < 5; i++)
+		if (state->writes[i] || state->flushes[i])
+			return false;
+	state->used = true;
+	state->armed = true;
+	state->role = role;
+	return true;
+}
+
+static inline void shiba_ufs_gpt_repair_close_state(
+		struct shiba_ufs_gpt_repair_state *state)
+{
+	state->used = true;
+	state->armed = false;
+}
+
+/*
+ * Repair only the latched victim: its complete table precedes its header.
+ * Charge all admissions before DMA, including HOST_BUSY and redispatch.
+ * The first flush closes writes to that step. This does not authenticate
+ * payloads, establish exclusive ownership or prove command retirement.
+ */
+static inline bool shiba_ufs_gpt_repair_command_allowed(
+		struct shiba_ufs_gpt_repair_state *state, const unsigned char *cdb,
+		unsigned int length, int direction, u64 lun,
+		unsigned int logical_block_size, unsigned int payload_bytes,
+		bool controller_matches, bool passthrough)
+{
+	static const u64 primary[5] = { 2, 3, 4, 5, 1 };
+	static const u64 backup[5] = {
+		62436347, 62436348, 62436349, 62436350, 62436351
+	};
+	const u64 *blocks;
+	unsigned int i, step = state->step;
+	u64 lba = 0;
+
+	if (!shiba_ufs_gpt_repair_profile_active() || !state->used ||
+	    !state->armed || (state->role != SHIBA_UFS_GPT_REPAIR_PRIMARY &&
+			      state->role != SHIBA_UFS_GPT_REPAIR_BACKUP) ||
+	    step >= 5 || !controller_matches || lun ||
+	    logical_block_size != 4096 || !passthrough)
+		return false;
+	blocks = state->role == SHIBA_UFS_GPT_REPAIR_PRIMARY ? primary : backup;
+	if (length == 16 && cdb[0] == WRITE_16) {
+		if (direction != DMA_TO_DEVICE || payload_bytes != 4096 ||
+		    cdb[1] || cdb[10] || cdb[11] || cdb[12] || cdb[13] != 1 ||
+		    cdb[14] || cdb[15])
+			return false;
+		for (i = 2; i < 10; i++)
+			lba = (lba << 8) | cdb[i];
+		if (lba != blocks[step]) {
+			if (step == 4 || !state->flushes[step] ||
+			    lba != blocks[step + 1])
+				return false;
+			step++;
+		}
+		if (state->flushes[step] || state->writes[step] >= 4)
+			return false;
+		state->step = step;
+		state->writes[step]++;
+		return true;
+	}
+	if (length != 10 || cdb[0] != SYNCHRONIZE_CACHE ||
+	    direction != DMA_NONE || payload_bytes || !state->writes[step] ||
+	    state->flushes[step] >= 4)
+		return false;
+	for (i = 1; i < 10; i++)
+		if (cdb[i])
+			return false;
+	state->flushes[step]++;
+	return true;
+}
+/* End repair GPT experiment. */
+
 static inline bool shiba_ufs_block_lun_writable(u64 lun,
 						unsigned int logical_block_size,
 						bool controller_matches)

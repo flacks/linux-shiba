@@ -806,6 +806,34 @@ static ssize_t shiba_gpt_write_show(struct device *dev,
 static DEVICE_ATTR_RW(shiba_gpt_write);
 #endif
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+static ssize_t shiba_gpt_repair_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count);
+
+static ssize_t shiba_gpt_repair_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct scsi_device *sdp = to_scsi_disk(dev)->device;
+
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+	switch (shiba_ufs_gpt_repair_get_role()) {
+	case SHIBA_UFS_GPT_REPAIR_NONE:
+		return sysfs_emit(buf, "0\n");
+	case SHIBA_UFS_GPT_REPAIR_PRIMARY:
+		return sysfs_emit(buf, "primary\n");
+	case SHIBA_UFS_GPT_REPAIR_BACKUP:
+		return sysfs_emit(buf, "backup\n");
+	default:
+		return -EIO;
+	}
+}
+static DEVICE_ATTR_RW(shiba_gpt_repair);
+#endif
+
 static struct attribute *sd_disk_attrs[] = {
 	&dev_attr_cache_type.attr,
 	&dev_attr_FUA.attr,
@@ -830,6 +858,9 @@ static struct attribute *sd_disk_attrs[] = {
 #endif
 #if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
 	&dev_attr_shiba_gpt_write.attr,
+#endif
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+	&dev_attr_shiba_gpt_repair.attr,
 #endif
 	NULL,
 };
@@ -3254,7 +3285,8 @@ put_root:
 }
 #endif
 
-#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST) || \
+	IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
 static bool sd_shiba_gpt_userdata_valid(struct block_device *bdev,
 				       struct gendisk *disk)
 {
@@ -3268,7 +3300,9 @@ static bool sd_shiba_gpt_userdata_valid(struct block_device *bdev,
 					  get_start_sect(bdev),
 					  bdev_nr_sectors(bdev));
 }
+#endif
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
 static ssize_t shiba_gpt_write_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
@@ -3318,6 +3352,73 @@ static ssize_t shiba_gpt_write_store(struct device *dev,
 	 * before this coarse geometry grant. Normal block disks remain RO.
 	 */
 	err = shiba_ufs_gpt_set_write(true);
+unlock:
+	mutex_unlock(&disk->open_mutex);
+	fput(userdata_file);
+	if (err)
+		return err;
+	return count;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+static ssize_t shiba_gpt_repair_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct scsi_disk *sdkp = to_scsi_disk(dev);
+	struct scsi_device *sdp = sdkp->device;
+	struct gendisk *disk = sdkp->disk;
+	struct block_device *userdata;
+	struct file *userdata_file;
+	enum shiba_ufs_gpt_repair_role role;
+	dev_t userdata_devt;
+	int err;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EACCES;
+	if ((count == 7 && !memcmp(buf, "primary", 7)) ||
+	    (count == 8 && !memcmp(buf, "primary\n", 8)))
+		role = SHIBA_UFS_GPT_REPAIR_PRIMARY;
+	else if ((count == 6 && !memcmp(buf, "backup", 6)) ||
+		 (count == 7 && !memcmp(buf, "backup\n", 7)))
+		role = SHIBA_UFS_GPT_REPAIR_BACKUP;
+	else if ((count == 1 && buf[0] == '0') ||
+		 (count == 2 && !memcmp(buf, "0\n", 2)))
+		role = SHIBA_UFS_GPT_REPAIR_NONE;
+	else
+		return -EINVAL;
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+	/* Close after scan changes, but never infer in-flight command retirement. */
+	if (role == SHIBA_UFS_GPT_REPAIR_NONE) {
+		err = shiba_ufs_gpt_repair_set_role(role);
+		if (err)
+			return err;
+		return count;
+	}
+	if (!shiba_ufs_gpt_repair_profile_active())
+		return -EOPNOTSUPP;
+	userdata_devt = part_devt(disk, 34);
+	if (!userdata_devt || part_devt(disk, 35))
+		return -EINVAL;
+	userdata_file = bdev_file_open_by_dev(userdata_devt, BLK_OPEN_READ,
+					      NULL, NULL);
+	if (IS_ERR(userdata_file))
+		return PTR_ERR(userdata_file);
+	userdata = file_bdev(userdata_file);
+	mutex_lock(&disk->open_mutex);
+	if (!disk_live(disk) || part_devt(disk, 35) ||
+	    !get_disk_ro(disk) || !sd_shiba_gpt_userdata_valid(userdata, disk)) {
+		err = -EINVAL;
+		goto unlock;
+	}
+	/* Userspace authenticates/classifies both copies before requesting this
+	 * coarse role/geometry grant and retains exclusive synchronous ownership.
+	 */
+	err = shiba_ufs_gpt_repair_set_role(role);
 unlock:
 	mutex_unlock(&disk->open_mutex);
 	fput(userdata_file);

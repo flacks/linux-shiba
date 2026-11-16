@@ -3257,6 +3257,72 @@ static bool ufshcd_shiba_gpt_write_allowed(struct ufs_hba *hba,
 }
 /* End original GPT transport state. */
 
+/* Repair GPT transport state. */
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+/* Independent of controller lifetime; never reset or refill on reprobe. */
+static DEFINE_SPINLOCK(shiba_gpt_repair_lock);
+static struct shiba_ufs_gpt_repair_state shiba_gpt_repair_state;
+
+enum shiba_ufs_gpt_repair_role shiba_ufs_gpt_repair_get_role(void)
+{
+	enum shiba_ufs_gpt_repair_role role = SHIBA_UFS_GPT_REPAIR_NONE;
+	unsigned long flags;
+
+	spin_lock_irqsave(&shiba_gpt_repair_lock, flags);
+	if (shiba_ufs_gpt_repair_profile_active() && shiba_gpt_repair_state.armed)
+		role = shiba_gpt_repair_state.role;
+	spin_unlock_irqrestore(&shiba_gpt_repair_lock, flags);
+	return role;
+}
+
+int shiba_ufs_gpt_repair_set_role(enum shiba_ufs_gpt_repair_role role)
+{
+	unsigned long flags;
+	int err = 0;
+
+	spin_lock_irqsave(&shiba_gpt_repair_lock, flags);
+	if (role == SHIBA_UFS_GPT_REPAIR_NONE)
+		shiba_ufs_gpt_repair_close_state(&shiba_gpt_repair_state);
+	else if (role != SHIBA_UFS_GPT_REPAIR_PRIMARY &&
+		 role != SHIBA_UFS_GPT_REPAIR_BACKUP)
+		err = -EINVAL;
+	else if (!shiba_ufs_gpt_repair_profile_active())
+		err = -EOPNOTSUPP;
+	else if (!shiba_ufs_gpt_repair_arm_state(&shiba_gpt_repair_state, role))
+		err = -EALREADY;
+	spin_unlock_irqrestore(&shiba_gpt_repair_lock, flags);
+	return err;
+}
+#endif
+
+static bool ufshcd_shiba_gpt_repair_allowed(struct ufs_hba *hba,
+					  struct scsi_cmnd *cmd)
+{
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+	struct shiba_ufs_gpt_repair_state snapshot;
+	unsigned long flags;
+	bool allowed;
+
+	spin_lock_irqsave(&shiba_gpt_repair_lock, flags);
+	allowed = shiba_ufs_gpt_repair_command_allowed(&shiba_gpt_repair_state,
+		cmd->cmnd, cmd->cmd_len, cmd->sc_data_direction,
+		cmd->device->lun, cmd->device->sector_size, scsi_bufflen(cmd),
+		shiba_ufs_controller_matches(hba->dev),
+		blk_rq_is_passthrough(scsi_cmd_to_rq(cmd)));
+	snapshot = shiba_gpt_repair_state;
+	spin_unlock_irqrestore(&shiba_gpt_repair_lock, flags);
+	if (allowed)
+		pr_info("shiba-ufs-gpt-repair: admission role=%u cdb=%*phN step=%u writes=%u flushes=%u\n",
+			snapshot.role, cmd->cmd_len, cmd->cmnd, snapshot.step + 1,
+			snapshot.writes[snapshot.step],
+			snapshot.flushes[snapshot.step]);
+	return allowed;
+#else
+	return false;
+#endif
+}
+/* End repair GPT transport state. */
+
 static bool ufshcd_shiba_root_write_allowed(struct ufs_hba *hba,
 					    struct scsi_cmnd *cmd)
 {
@@ -3294,6 +3360,7 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	    !ufshcd_shiba_block_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_extent_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_gpt_write_allowed(hba, cmd) &&
+	    !ufshcd_shiba_gpt_repair_allowed(hba, cmd) &&
 	    !ufshcd_shiba_root_write_allowed(hba, cmd)) {
 		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);
