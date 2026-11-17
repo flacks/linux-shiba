@@ -78,6 +78,18 @@ static bool shiba_selector_exact_cell(struct device_node *np,
 	       be32_to_cpup(actual) == expected;
 }
 
+static bool shiba_selector_exact_path(struct device_node *np, const char *path)
+{
+	struct device_node *expected;
+	bool matches;
+
+	/* full_name is a leaf name; resolve the fixed absolute object instead. */
+	expected = of_find_node_by_path(path);
+	matches = np && np == expected;
+	of_node_put(expected);
+	return matches;
+}
+
 static int shiba_selector_identity(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
@@ -91,8 +103,8 @@ static int shiba_selector_identity(struct platform_device *pdev)
 					  (size_t)saved_command_line_len + 1) ||
 	    !of_machine_is_compatible("google,ZUMA SHIBA") ||
 	    !np || !parent || np->parent != parent ||
-	    strcmp(np->full_name, SHIBA_SELECTOR_CHILD) ||
-	    strcmp(parent->full_name, SHIBA_SELECTOR_PARENT) ||
+	    !shiba_selector_exact_path(np, SHIBA_SELECTOR_CHILD) ||
+	    !shiba_selector_exact_path(parent, SHIBA_SELECTOR_PARENT) ||
 	    !shiba_selector_exact_string(np, "compatible", SHIBA_SELECTOR_COMPAT) ||
 	    !shiba_selector_exact_string(parent, "compatible", "google,zuma-pmu") ||
 	    !of_device_is_available(np) || !of_device_is_available(parent) ||
