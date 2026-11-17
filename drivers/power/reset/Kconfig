@@ -9,6 +9,29 @@ menuconfig POWER_RESET
 
 if POWER_RESET
 
+config SHIBA_BOOTLOADER_SELECTOR_TEST
+	bool "Shiba fixed bootloader selector qualification"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && SYSFS
+	depends on EXYNOS_PMU=y && MFD_SYSCON=y && !MODULES
+	depends on SHIBA_USB_HANDOFF && SHIBA_WDT_CORE_HANDOFF
+	depends on SHIBA_UFS_READ_ONLY
+	depends on !SYSCON_REBOOT_MODE && !NVMEM_REBOOT_MODE
+	depends on !SHIBA_UFS_GPT_TEST && !SHIBA_UFS_GPT_REPAIR_TEST
+	depends on !SHIBA_UFS_PREFIX_WRITE_TEST && !SHIBA_UFS_IMAGE_RESTORE_TEST
+	depends on !SHIBA_UFS_BLOCK_WRITE_TEST && !SHIBA_UFS_FILESYSTEM_TEST
+	depends on !SHIBA_UFS_ROOT_WRITE
+	default n
+	help
+	  A built-in diagnostic for the pinned Shiba secure-PMU handoff only.
+	  Requires a custom replacement reboot-mode child and one literal
+	  shiba_selector_test=1 boot argument. Probe performs no selector I/O.
+	  Root with CAP_SYS_BOOT may attempt one checked arm and one checked
+	  clear of SYSIP_DAT0 per kernel lifetime. Errors consume attempts;
+	  remove and reboot seal the interface without touching the register.
+	  No arbitrary register/value access or restart operation is provided.
+	  This does not qualify retention or recovery across a hardware reset.
+	  If unsure, say N.
+
 config POWER_RESET_AS3722
 	bool "ams AS3722 power-off driver"
 	depends on MFD_AS3722
