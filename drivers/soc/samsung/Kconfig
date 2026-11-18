@@ -497,6 +497,28 @@ config SHIBA_UFS_GPT_REPAIR_TEST
 	  separate recovery qualification and exact-image write approval.
 	  Leave disabled in normal kernels.
 
+config SHIBA_UFS_GPT_ROLLBACK_TEST
+	bool "Shiba bounded two-block GPT rollback role"
+	depends on SHIBA_UFS_GPT_REPAIR_TEST
+	default n
+	help
+	  Select the exclusive rollback profile instead of surviving-copy repair.
+	  Expose shiba_gpt_rollback, never shiba_gpt_repair, and share its one-use
+	  role latch and pre-DMA budgets. Keep every normal disk read-only.
+	  Require original userdata geometry with no p35, or exactly 32 GiB
+	  userdata plus the named, distinct-UUID p35 root at the checked bounds.
+	  Admit only raw 4096-byte WRITE(16): primary native LBAs 3 then 1, or
+	  backup 62436348 then 62436351. An all-zero whole-LUN SYNCHRONIZE
+	  CACHE(10) must close each step before the next block is admitted.
+	  Four write and four flush admissions per step include redispatch,
+	  at most eight writes/32 KiB and eight flush admissions per boot.
+	  Closing never refills counters or proves in-flight retirement.
+	  Userspace must authenticate provenance, the current peer and exact
+	  payload before arming, retain exclusive synchronous ownership and
+	  verify completion/readback. This grants no general data, boot, misc
+	  or filesystem writes and does not release bootloader quarantine.
+	  Leave disabled in normal kernels.
+
 config SHIBA_UFS_ROOT_WRITE
 	bool "Shiba provisioned encrypted-root write policy"
 	depends on SHIBA_UFS_TEST_SUPPORTED && SCSI_UFSHCD=y

@@ -806,7 +806,8 @@ static ssize_t shiba_gpt_write_show(struct device *dev,
 static DEVICE_ATTR_RW(shiba_gpt_write);
 #endif
 
-#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST) && \
+	!IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST)
 static ssize_t shiba_gpt_repair_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count);
@@ -832,6 +833,35 @@ static ssize_t shiba_gpt_repair_show(struct device *dev,
 	}
 }
 static DEVICE_ATTR_RW(shiba_gpt_repair);
+#endif
+
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST) && \
+	IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST)
+static ssize_t shiba_gpt_rollback_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count);
+
+static ssize_t shiba_gpt_rollback_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct scsi_device *sdp = to_scsi_disk(dev)->device;
+
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+	switch (shiba_ufs_gpt_repair_get_role()) {
+	case SHIBA_UFS_GPT_REPAIR_NONE:
+		return sysfs_emit(buf, "0\n");
+	case SHIBA_UFS_GPT_REPAIR_PRIMARY:
+		return sysfs_emit(buf, "primary\n");
+	case SHIBA_UFS_GPT_REPAIR_BACKUP:
+		return sysfs_emit(buf, "backup\n");
+	default:
+		return -EIO;
+	}
+}
+static DEVICE_ATTR_RW(shiba_gpt_rollback);
 #endif
 
 static struct attribute *sd_disk_attrs[] = {
@@ -860,7 +890,11 @@ static struct attribute *sd_disk_attrs[] = {
 	&dev_attr_shiba_gpt_write.attr,
 #endif
 #if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST)
+	&dev_attr_shiba_gpt_rollback.attr,
+#else
 	&dev_attr_shiba_gpt_repair.attr,
+#endif
 #endif
 	NULL,
 };
@@ -3286,7 +3320,8 @@ put_root:
 #endif
 
 #if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST) || \
-	IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+	(IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST) && \
+	 !IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST))
 static bool sd_shiba_gpt_userdata_valid(struct block_device *bdev,
 				       struct gendisk *disk)
 {
@@ -3361,7 +3396,8 @@ unlock:
 }
 #endif
 
-#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST)
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST) && \
+	!IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST)
 static ssize_t shiba_gpt_repair_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count)
@@ -3421,6 +3457,126 @@ static ssize_t shiba_gpt_repair_store(struct device *dev,
 	err = shiba_ufs_gpt_repair_set_role(role);
 unlock:
 	mutex_unlock(&disk->open_mutex);
+	fput(userdata_file);
+	if (err)
+		return err;
+	return count;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_REPAIR_TEST) && \
+	IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST)
+static bool sd_shiba_gpt_rollback_partition(struct block_device *bdev,
+					  struct gendisk *disk,
+					  unsigned int number,
+					  const char *label)
+{
+	struct partition_meta_info *meta = bdev ? bdev->bd_meta_info : NULL;
+
+	return bdev && xa_load(&disk->part_tbl, number) == bdev &&
+	       bdev->bd_disk == disk && bdev_partno(bdev) == number && meta &&
+	       !strncmp((const char *)meta->volname, label,
+			sizeof(meta->volname)) &&
+	       !meta->uuid[sizeof(meta->uuid) - 1] && uuid_is_valid(meta->uuid) &&
+	       strcmp(meta->uuid, "00000000-0000-0000-0000-000000000000");
+}
+
+static bool sd_shiba_gpt_rollback_layout_valid(struct block_device *userdata,
+					     struct block_device *root,
+					     struct gendisk *disk)
+{
+	if (!sd_shiba_gpt_rollback_partition(userdata, disk, 34, "userdata"))
+		return false;
+	if (!root)
+		return !xa_load(&disk->part_tbl, 35) &&
+		       shiba_ufs_gpt_geometry_valid(get_capacity(disk),
+				get_start_sect(userdata), bdev_nr_sectors(userdata));
+	return sd_shiba_gpt_rollback_partition(root, disk, 35, "nixos-root") &&
+	       strcasecmp(userdata->bd_meta_info->uuid, root->bd_meta_info->uuid) &&
+	       shiba_ufs_root_geometry_valid(get_capacity(disk),
+			get_start_sect(userdata), bdev_nr_sectors(userdata),
+			get_start_sect(root), bdev_nr_sectors(root));
+}
+
+static ssize_t shiba_gpt_rollback_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct scsi_disk *sdkp = to_scsi_disk(dev);
+	struct scsi_device *sdp = sdkp->device;
+	struct gendisk *disk = sdkp->disk;
+	struct block_device *userdata, *root = NULL;
+	struct file *userdata_file, *root_file = NULL;
+	enum shiba_ufs_gpt_repair_role role;
+	dev_t userdata_devt, root_devt;
+	int err;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EACCES;
+	if ((count == 7 && !memcmp(buf, "primary", 7)) ||
+	    (count == 8 && !memcmp(buf, "primary\n", 8)))
+		role = SHIBA_UFS_GPT_REPAIR_PRIMARY;
+	else if ((count == 6 && !memcmp(buf, "backup", 6)) ||
+		 (count == 7 && !memcmp(buf, "backup\n", 7)))
+		role = SHIBA_UFS_GPT_REPAIR_BACKUP;
+	else if ((count == 1 && buf[0] == '0') ||
+		 (count == 2 && !memcmp(buf, "0\n", 2)))
+		role = SHIBA_UFS_GPT_REPAIR_NONE;
+	else
+		return -EINVAL;
+	if (!shiba_ufs_data_guard_active() || sdp->lun ||
+	    sdp->sector_size != 4096 ||
+	    !shiba_ufs_controller_matches(sdp->host->dma_dev))
+		return -ENODEV;
+	/* Closing consumes the shared latch even after a partition rescan.
+	 * It never cancels or proves retirement of an admitted command.
+	 */
+	if (role == SHIBA_UFS_GPT_REPAIR_NONE) {
+		err = shiba_ufs_gpt_repair_set_role(role);
+		if (err)
+			return err;
+		return count;
+	}
+	if (!shiba_ufs_gpt_rollback_profile_active())
+		return -EOPNOTSUPP;
+	userdata_devt = part_devt(disk, 34);
+	root_devt = part_devt(disk, 35);
+	if (!userdata_devt)
+		return -EINVAL;
+	/* Opening a block device takes open_mutex internally. Keep every open
+	 * and fput outside it, then revalidate the exact partition objects.
+	 */
+	userdata_file = bdev_file_open_by_dev(userdata_devt, BLK_OPEN_READ,
+					      NULL, NULL);
+	if (IS_ERR(userdata_file))
+		return PTR_ERR(userdata_file);
+	userdata = file_bdev(userdata_file);
+	if (root_devt) {
+		root_file = bdev_file_open_by_dev(root_devt, BLK_OPEN_READ,
+						NULL, NULL);
+		if (IS_ERR(root_file)) {
+			err = PTR_ERR(root_file);
+			goto put_userdata;
+		}
+		root = file_bdev(root_file);
+	}
+	mutex_lock(&disk->open_mutex);
+	if (!disk_live(disk) || !get_disk_ro(disk) ||
+	    part_devt(disk, 34) != userdata_devt ||
+	    part_devt(disk, 35) != root_devt ||
+	    !sd_shiba_gpt_rollback_layout_valid(userdata, root, disk)) {
+		err = -EINVAL;
+		goto unlock;
+	}
+	/* Userspace verifies both original archives, current peer and exact
+	 * rollback payload before this coarse geometry/role grant.
+	 */
+	err = shiba_ufs_gpt_repair_set_role(role);
+unlock:
+	mutex_unlock(&disk->open_mutex);
+	if (root_file)
+		fput(root_file);
+put_userdata:
 	fput(userdata_file);
 	if (err)
 		return err;

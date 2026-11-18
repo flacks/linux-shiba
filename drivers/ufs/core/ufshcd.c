@@ -3312,7 +3312,8 @@ static bool ufshcd_shiba_gpt_repair_allowed(struct ufs_hba *hba,
 	snapshot = shiba_gpt_repair_state;
 	spin_unlock_irqrestore(&shiba_gpt_repair_lock, flags);
 	if (allowed)
-		pr_info("shiba-ufs-gpt-repair: admission role=%u cdb=%*phN step=%u writes=%u flushes=%u\n",
+		pr_info("shiba-ufs-gpt-%s: admission role=%u cdb=%*phN step=%u writes=%u flushes=%u\n",
+			IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST) ? "rollback" : "repair",
 			snapshot.role, cmd->cmd_len, cmd->cmnd, snapshot.step + 1,
 			snapshot.writes[snapshot.step],
 			snapshot.flushes[snapshot.step]);

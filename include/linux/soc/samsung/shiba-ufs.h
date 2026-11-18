@@ -159,6 +159,12 @@ static inline bool shiba_ufs_gpt_repair_profile_active(void)
 		!IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE);
 }
 
+static inline bool shiba_ufs_gpt_rollback_profile_active(void)
+{
+	return IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST) &&
+		shiba_ufs_gpt_repair_profile_active();
+}
+
 static inline bool shiba_ufs_gpt_repair_arm_state(
 		struct shiba_ufs_gpt_repair_state *state,
 		enum shiba_ufs_gpt_repair_role role)
@@ -188,6 +194,8 @@ static inline void shiba_ufs_gpt_repair_close_state(
 
 /*
  * Repair only the latched victim: its complete table precedes its header.
+ * The exclusive rollback profile narrows this to its changed table block
+ * followed by its header, using the same one-use role and admission state.
  * Charge all admissions before DMA, including HOST_BUSY and redispatch.
  * The first flush closes writes to that step. This does not authenticate
  * payloads, establish exclusive ownership or prove command retirement.
@@ -202,17 +210,23 @@ static inline bool shiba_ufs_gpt_repair_command_allowed(
 	static const u64 backup[5] = {
 		62436347, 62436348, 62436349, 62436350, 62436351
 	};
+	static const u64 rollback_primary[2] = { 3, 1 };
+	static const u64 rollback_backup[2] = { 62436348, 62436351 };
 	const u64 *blocks;
 	unsigned int i, step = state->step;
+	unsigned int steps = IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST) ? 2 : 5;
 	u64 lba = 0;
 
 	if (!shiba_ufs_gpt_repair_profile_active() || !state->used ||
 	    !state->armed || (state->role != SHIBA_UFS_GPT_REPAIR_PRIMARY &&
 			      state->role != SHIBA_UFS_GPT_REPAIR_BACKUP) ||
-	    step >= 5 || !controller_matches || lun ||
+	    step >= steps || !controller_matches || lun ||
 	    logical_block_size != 4096 || !passthrough)
 		return false;
 	blocks = state->role == SHIBA_UFS_GPT_REPAIR_PRIMARY ? primary : backup;
+	if (IS_ENABLED(CONFIG_SHIBA_UFS_GPT_ROLLBACK_TEST))
+		blocks = state->role == SHIBA_UFS_GPT_REPAIR_PRIMARY ?
+			 rollback_primary : rollback_backup;
 	if (length == 16 && cdb[0] == WRITE_16) {
 		if (direction != DMA_TO_DEVICE || payload_bytes != 4096 ||
 		    cdb[1] || cdb[10] || cdb[11] || cdb[12] || cdb[13] != 1 ||
@@ -221,7 +235,7 @@ static inline bool shiba_ufs_gpt_repair_command_allowed(
 		for (i = 2; i < 10; i++)
 			lba = (lba << 8) | cdb[i];
 		if (lba != blocks[step]) {
-			if (step == 4 || !state->flushes[step] ||
+			if (step + 1 == steps || !state->flushes[step] ||
 			    lba != blocks[step + 1])
 				return false;
 			step++;
