@@ -483,6 +483,16 @@ config SHIBA_UFS_GPT_HEADER_FIRST
 	  verify that the padded original and resized arrays share a CRC.
 	  This order requires checked completion, flushes and readback.
 
+config SHIBA_UFS_GPT_PRIMARY_HEADER_PILOT
+	bool "Shiba primary GPT header pilot"
+	depends on SHIBA_UFS_GPT_HEADER_FIRST
+	default n
+	help
+	  Restrict the one-use GPT grant to native LBA 1 and its whole-LUN
+	  flush. This permits a widened primary header with the existing
+	  partition entries and backup GPT held intact. Userspace must
+	  authenticate the header and verify both GPT spans after the write.
+
 config SHIBA_UFS_GPT_REPAIR_TEST
 	bool "Shiba bounded original-layout GPT surviving-copy repair"
 	depends on SHIBA_UFS_READ_ONLY && SCSI_UFSHCD=y

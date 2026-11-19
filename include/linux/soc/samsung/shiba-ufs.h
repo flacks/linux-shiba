@@ -85,16 +85,19 @@ static inline bool shiba_ufs_gpt_command_allowed(
 		unsigned int logical_block_size, unsigned int payload_bytes,
 		bool controller_matches, bool passthrough)
 {
-#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_HEADER_FIRST)
-	static const u64 blocks[4] = { 62436351, 1, 62436348, 3 };
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_PRIMARY_HEADER_PILOT)
+	static const u64 blocks[] = { 1 };
+#elif IS_ENABLED(CONFIG_SHIBA_UFS_GPT_HEADER_FIRST)
+	static const u64 blocks[] = { 62436351, 1, 62436348, 3 };
 #else
-	static const u64 blocks[4] = { 62436348, 62436351, 3, 1 };
+	static const u64 blocks[] = { 62436348, 62436351, 3, 1 };
 #endif
+	const unsigned int steps = sizeof(blocks) / sizeof(blocks[0]);
 	unsigned int i, step = state->step;
 	u64 lba = 0;
 
 	if (!IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST) || !state->used ||
-	    !state->armed || step >= 4 || !controller_matches || lun ||
+	    !state->armed || step >= steps || !controller_matches || lun ||
 	    logical_block_size != 4096 || !passthrough)
 		return false;
 	if (length == 16 && cdb[0] == WRITE_16) {
@@ -105,7 +108,7 @@ static inline bool shiba_ufs_gpt_command_allowed(
 		for (i = 2; i < 10; i++)
 			lba = (lba << 8) | cdb[i];
 		if (lba != blocks[step]) {
-			if (step == 3 || !state->flushes[step] ||
+			if (step + 1 == steps || !state->flushes[step] ||
 			    lba != blocks[step + 1])
 				return false;
 			step++;
