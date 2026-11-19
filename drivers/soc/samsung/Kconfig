@@ -461,7 +461,7 @@ config SHIBA_UFS_GPT_TEST
 	  Keep normal disks read-only. Require a privileged one-use grant
 	  after userspace verifies both complete original GPT snapshots.
 	  Admit synchronous raw WRITE(16), one 4096-byte block at native
-	  LBAs 62436348, 62436351, 3 and 1, in that order, plus all-zero
+	  LBAs 62436348, 62436351, 3 and 1 in the default order, plus all-zero
 	  whole-LUN SYNCHRONIZE CACHE(10). Each step has four write and
 	  four flush admissions, including redispatch before DMA. The first
 	  flush closes writes to that block. Budgets and grant consumption
@@ -470,6 +470,18 @@ config SHIBA_UFS_GPT_TEST
 	  prove command completion, restore failures or qualify power loss.
 	  Require an exclusive synchronous worker, checked flush/readbacks,
 	  intact-copy recovery and separate approval for the exact image.
+
+config SHIBA_UFS_GPT_HEADER_FIRST
+	bool "Shiba header-first GPT expansion order"
+	depends on SHIBA_UFS_GPT_TEST
+	default n
+	help
+	  Use native LBAs 62436351, 1, 62436348 and 3 in that order for
+	  the bounded GPT grant. Widen both headers before replacing either
+	  table block. The original geometry gate, one-use grant and per-step
+	  budgets still apply. Userspace must authenticate both layouts and
+	  verify that the padded original and resized arrays share a CRC.
+	  This order requires checked completion, flushes and readback.
 
 config SHIBA_UFS_GPT_REPAIR_TEST
 	bool "Shiba bounded original-layout GPT surviving-copy repair"

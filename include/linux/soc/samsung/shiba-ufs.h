@@ -85,7 +85,11 @@ static inline bool shiba_ufs_gpt_command_allowed(
 		unsigned int logical_block_size, unsigned int payload_bytes,
 		bool controller_matches, bool passthrough)
 {
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_HEADER_FIRST)
+	static const u64 blocks[4] = { 62436351, 1, 62436348, 3 };
+#else
 	static const u64 blocks[4] = { 62436348, 62436351, 3, 1 };
+#endif
 	unsigned int i, step = state->step;
 	u64 lba = 0;
 
