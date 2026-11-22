@@ -22,6 +22,12 @@
 #define SHIBA_DECON0_BASE	0x19470000
 #define SHIBA_DPP0_SIZE		0x1000
 #define SHIBA_DECON0_SIZE	0x6000
+#define SHIBA_DECON_GLOBAL_CON	0x20
+#define SHIBA_DECON_TRIG_CON	0x30
+#define SHIBA_DECON_RUNNING	0x133
+#define SHIBA_TRIG_INHERITED	0x3070
+#define SHIBA_TRIG_EN		BIT(0)
+#define SHIBA_TRIG_MASK_DECON	BIT(4)
 
 static const unsigned int shiba_dpp_offsets[] __initconst = {
 	0x18, 0x40, 0x44, 0x48,
@@ -54,6 +60,25 @@ static int __init shiba_display_resource(struct device_node *np,
 		return -EINVAL;
 	return 0;
 }
+
+#ifdef CONFIG_SHIBA_DISPLAY_TRIGGER_UNMASK
+static int __init shiba_display_unmask_trigger(struct shiba_display_region *decon,
+					       u32 global_con, u32 trig_con)
+{
+	u32 value;
+
+	if (global_con != SHIBA_DECON_RUNNING ||
+	    trig_con != SHIBA_TRIG_INHERITED)
+		return -EINVAL;
+	value = (trig_con & ~SHIBA_TRIG_MASK_DECON) | SHIBA_TRIG_EN;
+	writel(value, decon->base + SHIBA_DECON_TRIG_CON);
+	if (readl(decon->base + SHIBA_DECON_TRIG_CON) != value)
+		return -EIO;
+	pr_info("trigger unmasked: %08x -> %08x\n",
+		SHIBA_TRIG_INHERITED, value);
+	return 0;
+}
+#endif
 
 static int __init shiba_display_handoff_probe_init(void)
 {
@@ -111,7 +136,15 @@ static int __init shiba_display_handoff_probe_init(void)
 					sample, uptime_ms, regions[i].name,
 					regions[i].offsets[j], values[i][j]);
 	}
+#ifdef CONFIG_SHIBA_DISPLAY_TRIGGER_UNMASK
+	pr_info("complete; 2 samples, 6 registers; unmasking DECON0 trigger\n");
+	ret = shiba_display_unmask_trigger(&regions[1], values[1][0],
+					   values[1][1]);
+	if (ret)
+		goto cleanup;
+#else
 	pr_info("complete; 2 samples, 6 registers; no display writes\n");
+#endif
 	ret = 0;
 cleanup:
 	for (i = 0; i < ARRAY_SIZE(regions); i++) {

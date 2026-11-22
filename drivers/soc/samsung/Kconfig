@@ -269,6 +269,19 @@ config SHIBA_DISPLAY_HANDOFF_PROBE
 	  frozen because the command-mode panel needs a trigger update.
 	  Leave disabled outside this temporary bring-up diagnostic.
 
+config SHIBA_DISPLAY_TRIGGER_UNMASK
+	bool "Unmask Shiba DECON0 hardware trigger after the display probe"
+	depends on SHIBA_DISPLAY_HANDOFF_PROBE
+	help
+	  After two equal handoff samples, require DECON0 GLOBAL_CON to be
+	  running command mode and TRIG_CON to be the inherited 0x3070.
+	  Clear HW_TRIG_MASK_DECON (bit 4), set HW_TRIG_EN (bit 0), and verify
+	  the readback. The panel is in command mode, so this lets DECON send
+	  the framebuffer contents on each TE pulse. The framebuffer memory is
+	  not reserved by this option; pair it with an exact reserved-memory
+	  region and simple-framebuffer. Leave disabled unless a visible
+	  console is the experiment.
+
 config SHIBA_PERIC1_CLOCK_SNAPSHOT
 	bool "Read-only Shiba PERIC1 clock snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
