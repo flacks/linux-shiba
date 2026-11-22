@@ -6,6 +6,7 @@ obj-$(CONFIG_SHIBA_ACPM_INVENTORY) += shiba-acpm-inventory.o
 obj-$(CONFIG_SHIBA_HSI2C11_ADAPTER) += shiba-hsi2c11-adapter.o
 obj-$(CONFIG_SHIBA_HSI0_CLOCK_SNAPSHOT) += shiba-hsi0-clock-snapshot.o
 obj-$(CONFIG_SHIBA_HSI2C11_SNAPSHOT) += shiba-hsi2c11-snapshot.o
+obj-$(CONFIG_SHIBA_DISPLAY_HANDOFF_PROBE) += shiba-display-handoff-probe.o
 obj-$(CONFIG_SHIBA_PERIC1_CLOCK_SNAPSHOT) += shiba-peric1-clock-snapshot.o
 obj-$(CONFIG_SHIBA_BOOT_WDT_DIAGNOSTICS) += shiba-boot-wdt-diagnostics.o
 obj-$(CONFIG_SHIBA_BOOT_WDT_HANDOFF) += shiba-boot-wdt-handoff.o

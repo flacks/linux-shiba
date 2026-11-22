@@ -256,6 +256,19 @@ config SHIBA_HSI2C11_SNAPSHOT
 	  No FIFO data, clock enable, register writes or adapter registration.
 	  Leave disabled outside bring-up.
 
+config SHIBA_DISPLAY_HANDOFF_PROBE
+	bool "Read-only Shiba display handoff probe"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on !DRM && !FB
+	help
+	  Read two allowlisted samples of the inherited DPP0 scanout address,
+	  image size, format and DECON0 configuration/trigger registers on
+	  Pixel 8. Reserve the exact stock MMIO regions before reading them and
+	  release both before printing. No display register, clock, power or
+	  framebuffer memory is written. The bootloader's frame may remain
+	  frozen because the command-mode panel needs a trigger update.
+	  Leave disabled outside this temporary bring-up diagnostic.
+
 config SHIBA_PERIC1_CLOCK_SNAPSHOT
 	bool "Read-only Shiba PERIC1 clock snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
