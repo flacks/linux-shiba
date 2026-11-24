@@ -259,7 +259,7 @@ config SHIBA_HSI2C11_SNAPSHOT
 config SHIBA_DISPLAY_HANDOFF_PROBE
 	bool "Read-only Shiba display handoff probe"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
-	depends on !DRM && !FB
+	depends on !FB
 	help
 	  Read two allowlisted samples of the inherited DPP0 scanout address,
 	  image size, format and DECON0 configuration/trigger registers on
