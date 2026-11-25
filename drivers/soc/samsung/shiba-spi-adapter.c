@@ -164,7 +164,7 @@ static int __init shiba_spi20_adapter_init(void)
 		goto put_root;
 	}
 	if (!of_device_is_compatible(old, "samsung,exynos-spi") ||
-	    of_device_is_available(old) ||
+	    !of_device_is_available(old) ||
 	    shiba_spi_resource(old, SHIBA_SPI20_BASE, SHIBA_SPI20_USI_SIZE) ||
 	    of_property_read_u32(old, "samsung,usi-offset", &offset) ||
 	    offset != SHIBA_SPI20_USI_OFFSET) {
