@@ -35,3 +35,4 @@ obj-$(CONFIG_SHIBA_USB_HANDOFF) += shiba-usb-handoff.o
 obj-$(CONFIG_SHIBA_UFS_HANDOFF) += shiba-ufs-handoff.o
 # After USB's early secure-PMU DT adaptation, before driver_init/population.
 obj-$(CONFIG_SHIBA_WDT_CORE_HANDOFF) += shiba-watchdog-core.o
+obj-$(CONFIG_SHIBA_TOUCH_PROBE) += shiba-touch-probe.o

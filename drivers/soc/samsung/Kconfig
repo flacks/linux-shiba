@@ -295,6 +295,15 @@ config SHIBA_SPI_ADAPTER
 	  step. No SPI FIFO access, clock-rate change or client is added.
 	  Leave disabled outside this bounded bring-up experiment.
 
+config SHIBA_TOUCH_PROBE
+	bool "Read-only Shiba touch identification probe"
+	depends on ARM64 && ARCH_EXYNOS && OF && SPI && GPIOLIB
+	help
+	  On the SPI20 child created by the Shiba adapter, request only the
+	  touch IRQ pin and perform one bounded READ_ONE_EVENT with the stock
+	  sec_ts frame. No reset line, rail, mode write or IRQ handling.
+	  Leave disabled outside this bounded bring-up diagnostic.
+
 config SHIBA_PERIC1_CLOCK_SNAPSHOT
 	bool "Read-only Shiba PERIC1 clock snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP

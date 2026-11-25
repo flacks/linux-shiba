@@ -26,6 +26,9 @@
 #define SHIBA_SPI20_CHILD_SIZE	0xc0
 #define SHIBA_SPI20_USI_OFFSET	0x101c
 #define SHIBA_SPI20_IRQ		408
+/* GPN0-0 carries the touch IRQ; it is an EINTW bank in the signed tree. */
+#define SHIBA_TOUCH_IRQ_PHANDLE	0x2bf
+#define SHIBA_TOUCH_IRQ_PIN	0
 
 static struct of_changeset shiba_spi_changes;
 static bool shiba_spi_ready;
@@ -83,7 +86,7 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 	const u32 sysreg_args[] = { sysreg->phandle, SHIBA_SPI20_USI_OFFSET };
 	const u32 irq[] = { 0, irq_spi, 4, 0 };
 	struct of_changeset *cs = &shiba_spi_changes;
-	struct device_node *usi, *spi;
+	struct device_node *usi, *spi, *touch;
 	int ret;
 
 	usi = of_changeset_create_node(cs, root, "usi@111d00c0");
@@ -131,6 +134,28 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 		ret = of_changeset_add_prop_string_array(cs, spi, "clock-names", spi_names, 2);
 	if (!ret)
 		ret = of_changeset_add_prop_u32_array(cs, spi, "interrupts", irq, ARRAY_SIZE(irq));
+	/*
+	 * One read-only identification child. It names only the IRQ pin so the
+	 * probe driver never touches the shared reset line or the touch rails.
+	 */
+	if (!ret)
+		touch = of_changeset_create_node(cs, spi, "touch@0");
+	else
+		touch = NULL;
+	if (!ret && !touch)
+		ret = -ENOMEM;
+	if (!ret)
+		ret = of_changeset_add_prop_string(cs, touch, "compatible", "shiba,touch-probe");
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, "reg", 0);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, "spi-max-frequency", 1000000);
+	if (!ret)
+		ret = of_changeset_add_prop_u32_array(cs, touch, "irq-gpios",
+						     (const u32[]){ SHIBA_TOUCH_IRQ_PHANDLE,
+								    SHIBA_TOUCH_IRQ_PIN }, 2);
+	if (touch)
+		of_node_put(touch);
 	/* The changeset entries own references, including on construction failure. */
 	of_node_put(spi);
 	of_node_put(usi);
