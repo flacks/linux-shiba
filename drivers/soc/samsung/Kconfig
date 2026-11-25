@@ -282,6 +282,19 @@ config SHIBA_DISPLAY_TRIGGER_UNMASK
 	  region and simple-framebuffer. Leave disabled unless a visible
 	  console is the experiment.
 
+config SHIBA_SPI_ADAPTER
+	bool "Shiba USI2_HSI0 SPI topology for touch"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on SPI_S3C64XX=y
+	select OF_DYNAMIC
+	select EXYNOS_USI
+	help
+	  Split the bootloader-fixed spi@111D0000 node into a bounded USI
+	  parent and an SPI child on Pixel 8, and leave the bus without
+	  children. The touchscreen is bound by a later, separately reviewed
+	  step. No SPI FIFO access, clock-rate change or client is added.
+	  Leave disabled outside this bounded bring-up experiment.
+
 config SHIBA_PERIC1_CLOCK_SNAPSHOT
 	bool "Read-only Shiba PERIC1 clock snapshot"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP

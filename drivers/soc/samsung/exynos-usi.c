@@ -122,7 +122,7 @@ static const struct exynos_usi_variant exynos8895_usi_data = {
 static const struct exynos_usi_variant zuma_usi_data = {
 	.ver		= USI_VER2,
 	.sw_conf_mask	= USI_V2_SW_CONF_MASK,
-	.min_mode	= USI_MODE_I2C,
+	.min_mode	= USI_MODE_SPI,
 	.max_mode	= USI_MODE_I2C,
 	.num_clks	= ARRAY_SIZE(exynos850_usi_clk_names),
 	.clk_names	= exynos850_usi_clk_names,
@@ -342,10 +342,15 @@ static int exynos_usi_probe(struct platform_device *pdev)
 	usi->data = of_device_get_match_data(dev);
 	if (!usi->data)
 		return -EINVAL;
-	if (usi->data == &zuma_usi_data &&
-	    (!shiba_hsi2c11_adapter_ready() ||
-	     !of_machine_is_compatible("google,ZUMA SHIBA")))
-		return -ENODEV;
+	if (usi->data == &zuma_usi_data) {
+		bool usi2_hsi0 =
+			of_property_read_bool(np, "samsung,usi2-hsi0");
+		bool ready = usi2_hsi0 ? shiba_spi20_adapter_ready() :
+			shiba_hsi2c11_adapter_ready();
+
+		if (!ready || !of_machine_is_compatible("google,ZUMA SHIBA"))
+			return -ENODEV;
+	}
 
 	ret = exynos_usi_parse_dt(np, usi);
 	if (ret)

@@ -22,4 +22,14 @@ static inline bool shiba_hsi2c11_adapter_ready(void)
 }
 #endif
 
+#ifdef CONFIG_SHIBA_SPI_ADAPTER
+bool shiba_spi20_adapter_ready(void);
+#else
+static inline bool shiba_spi20_adapter_ready(void)
+{
+	return false;
+}
+#endif
+
+
 #endif
