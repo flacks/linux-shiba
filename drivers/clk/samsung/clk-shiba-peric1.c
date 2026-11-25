@@ -27,6 +27,9 @@
 #define SHIBA_CMU_SIZE	0x8000
 #define SHIBA_USI11_IPCLK	0x585
 #define SHIBA_USI11_PCLK	0x57c
+/* USI2_HSI0 (SPI20) uses the same inherited TOP/MISC sources. */
+#define SHIBA_USI2_IPCLK	0x238
+#define SHIBA_USI2_PCLK		0x233
 #define SHIBA_OSCCLK	1
 #define SHIBA_WDT_CL0_PCLK 1253
 
@@ -200,6 +203,14 @@ static struct clk_hw *shiba_clock_get(struct of_phandle_args *args, void *data)
 			return &cmu->clocks[SHIBA_IPCLK].hw;
 		break;
 	case SHIBA_USI11_PCLK:
+		if (IS_ENABLED(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS))
+			return &cmu->clocks[SHIBA_PCLK].hw;
+		break;
+	case SHIBA_USI2_IPCLK:
+		if (IS_ENABLED(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS))
+			return &cmu->clocks[SHIBA_IPCLK].hw;
+		break;
+	case SHIBA_USI2_PCLK:
 		if (IS_ENABLED(CONFIG_SHIBA_PERIC1_INHERITED_CLOCKS))
 			return &cmu->clocks[SHIBA_PCLK].hw;
 		break;
