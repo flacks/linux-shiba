@@ -70,11 +70,13 @@ static int __init shiba_spi_update_status(struct device_node *np,
 }
 
 static int __init shiba_spi_add_usi(struct device_node *root,
+				    struct device_node *old,
 				    struct device_node *sysreg,
 				    struct device_node *clock, u32 irq_spi)
 {
-	static const char * const usi_names[] = { "pclk", "ipclk" };
-	static const char * const spi_names[] = { "ipclk_spi", "gate_spi_clk" };
+	const char *usi_names_live[] = { "pclk", "ipclk" };
+	/* spi-s3c64xx looks these up by name: "spi" then "spi_busclk<src_clk_nr>". */
+	static const char * const spi_names[] = { "spi", "spi_busclk0" };
 	const u32 usi_reg[] = { 0, SHIBA_SPI20_BASE + 0xc0, 0x20 };
 	const u32 spi_reg[] = { 0, SHIBA_SPI20_BASE, SHIBA_SPI20_CHILD_SIZE };
 	const u32 usi_clocks[] = { clock->phandle, 0x57c, clock->phandle, 0x585 };
@@ -93,6 +95,13 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 		of_node_put(usi);
 		return -ENOMEM;
 	}
+	/*
+	 * The stock node is a flattened shell, so take its clock names as a
+	 * packed string list; a missing property falls back to the two names.
+	 */
+	if (of_property_count_strings(old, "clock-names") == 2)
+		of_property_read_string_array(old, "clock-names",
+					      usi_names_live, 2);
 	ret = of_changeset_add_prop_string(cs, usi, "compatible", "google,zuma-usi");
 	if (!ret)
 		ret = of_changeset_add_prop_u32_array(cs, usi, "reg", usi_reg, ARRAY_SIZE(usi_reg));
@@ -113,7 +122,8 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 		ret = of_changeset_add_prop_u32_array(cs, usi, "clocks", usi_clocks,
 						      ARRAY_SIZE(usi_clocks));
 	if (!ret)
-		ret = of_changeset_add_prop_string_array(cs, usi, "clock-names", usi_names, 2);
+		ret = of_changeset_add_prop_string_array(cs, usi, "clock-names",
+							usi_names_live, 2);
 	if (!ret)
 		ret = of_changeset_add_prop_string(cs, spi, "compatible", "google,zuma-spi");
 	if (!ret)
@@ -199,7 +209,7 @@ static int __init shiba_spi20_adapter_init(void)
 	ret = shiba_spi_update_status(old, "disabled");
 	if (ret)
 		goto destroy;
-	ret = shiba_spi_add_usi(root, sysreg, clock, irq_spi);
+	ret = shiba_spi_add_usi(root, old, sysreg, clock, irq_spi);
 	if (ret)
 		goto destroy;
 	/* A failed apply leaves an uncertain tree: stop this RAM boot. */

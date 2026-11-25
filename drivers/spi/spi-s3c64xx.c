@@ -16,6 +16,7 @@
 #include <linux/of.h>
 #include <linux/platform_data/spi-s3c64xx.h>
 #include <linux/platform_device.h>
+#include <linux/soc/samsung/shiba.h>
 #include <linux/pm_runtime.h>
 #include <linux/spi/spi.h>
 #include <linux/types.h>
@@ -1252,6 +1253,9 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 	int ret, irq;
 	char clk_name[16];
 
+	if (of_device_is_compatible(pdev->dev.of_node, "google,zuma-spi") &&
+	    !shiba_spi20_adapter_ready())
+		return -ENODEV;
 	if (!sci && pdev->dev.of_node) {
 		sci = s3c64xx_spi_parse_dt(&pdev->dev);
 		if (IS_ERR(sci))
@@ -1607,6 +1611,20 @@ static const struct s3c64xx_spi_port_config gs101_spi_port_config = {
 	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
 };
 
+/* Zuma keeps the GS101 register layout; its USI mode is owned by the Shiba adapter. */
+static const struct s3c64xx_spi_port_config zuma_spi_port_config = {
+	.fifo_depth	= 64,
+	.rx_fifomask	= S3C64XX_SPI_ST_RX_FIFO_RDY_V2,
+	.tx_fifomask	= S3C64XX_SPI_ST_TX_FIFO_RDY_V2,
+	.tx_st_done	= 25,
+	.clk_div	= 4,
+	.high_speed	= true,
+	.clk_from_cmu	= true,
+	.has_loopback	= true,
+	.use_32bit_io	= true,
+	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
+};
+
 static const struct platform_device_id s3c64xx_spi_driver_ids[] = {
 	{
 		.name = "s3c6410-spi",
@@ -1619,6 +1637,9 @@ MODULE_DEVICE_TABLE(platform, s3c64xx_spi_driver_ids);
 static const struct of_device_id s3c64xx_spi_dt_match[] = {
 	{ .compatible = "google,gs101-spi",
 			.data = &gs101_spi_port_config,
+	},
+	{ .compatible = "google,zuma-spi",
+			.data = &zuma_spi_port_config,
 	},
 	{ .compatible = "samsung,s3c6410-spi",
 			.data = &s3c6410_spi_port_config,
