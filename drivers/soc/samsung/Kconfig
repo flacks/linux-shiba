@@ -283,6 +283,15 @@ config SHIBA_DISPLAY_TRIGGER_UNMASK
 	  region and simple-framebuffer. Leave disabled unless a visible
 	  console is the experiment.
 
+config SHIBA_DSIM_BRIGHTNESS
+	bool "Shiba inherited DSIM panel brightness"
+	depends on SHIBA_DISPLAY_TRIGGER_UNMASK && DEBUG_FS && !DRM_SAMSUNG_DSIM
+	select BACKLIGHT_CLASS_DEVICE
+	help
+	  Expose the Shoreline panel's normal brightness range through the
+	  backlight class while the bootloader's DSIM0 link is active. Keep
+	  DCS reads and a temporary dim-and-restore test available in debugfs.
+
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
