@@ -181,6 +181,7 @@ struct tcpci;
  *		preamble. Return a negative errno on failure, zero to continue the
  *		generic register sequence, or positive when vendor initialization
  *		is complete and the generic sequence must be skipped.
+ * @connector: optional board-supplied connector for a software-instantiated TCPC
  * @TX_BUF_BYTE_x_hidden:
  *		optional; Set when TX_BUF_BYTE_x can only be accessed through I2C_WRITE_BYTE_COUNT.
  * @frs_sourcing_vbus:
@@ -216,6 +217,7 @@ struct tcpci;
  */
 struct tcpci_data {
 	struct regmap *regmap;
+	struct fwnode_handle *connector;
 	unsigned char TX_BUF_BYTE_x_hidden:1;
 	unsigned char auto_discharge_disconnect:1;
 	unsigned char vbus_vsafe0v:1;

@@ -119,10 +119,67 @@ free:
 	return ret;
 }
 
+#define SHIBA_USB_NODE "/shiba-usb-handoff/usb@11210000"
+
+static int __init shiba_usb_endpoint(struct of_changeset *cs, struct device_node *parent,
+				     const char *port_name, const char *endpoint_name,
+				     u32 handle, u32 remote)
+{
+	struct device_node *port __free(device_node) = of_changeset_create_node(cs, parent, port_name);
+	struct device_node *endpoint __free(device_node) = NULL;
+	int ret;
+
+	if (!port)
+		return -ENOMEM;
+	endpoint = of_changeset_create_node(cs, port, endpoint_name);
+	if (!endpoint)
+		return -ENOMEM;
+	ret = shiba_usb_phandle(endpoint, handle);
+	if (ret)
+		return ret;
+	return of_changeset_add_prop_u32(cs, endpoint, "remote-endpoint", remote);
+}
+
+static int __init shiba_usb_connector(struct of_changeset *cs, struct device_node *usb, u32 first)
+{
+	struct device_node *connector __free(device_node) = NULL;
+	int ret;
+
+	ret = of_changeset_add_prop_bool(cs, usb, "usb-role-switch");
+	if (ret)
+		return ret;
+	connector = of_changeset_create_node(cs, usb, SHIBA_USB_NODE "/connector");
+	if (!connector)
+		return -ENOMEM;
+	ret = of_changeset_add_prop_string(cs, connector, "compatible", "usb-c-connector");
+	if (ret)
+		return ret;
+	ret = of_changeset_add_prop_string(cs, connector, "power-role", "sink");
+	if (ret)
+		return ret;
+	ret = of_changeset_add_prop_string(cs, connector, "data-role", "device");
+	if (ret)
+		return ret;
+	ret = of_changeset_add_prop_string(cs, connector, "typec-power-opmode", "default");
+	if (ret)
+		return ret;
+	ret = of_changeset_add_prop_bool(cs, connector, "pd-disable");
+	if (ret)
+		return ret;
+	ret = shiba_usb_endpoint(cs, usb, SHIBA_USB_NODE "/port",
+				 SHIBA_USB_NODE "/port/endpoint", first, first + 1);
+	if (ret)
+		return ret;
+	return shiba_usb_endpoint(cs, connector, SHIBA_USB_NODE "/connector/port",
+				  SHIBA_USB_NODE "/connector/port/endpoint", first + 1, first);
+}
+
 static int __init shiba_usb_add(struct device_node *pmu,
 				struct device_node *gic, u32 first)
 {
 	static const char * const hs_clocks[] = { "ref", "bus", "ctrl" };
+	static const char * const role_compat[] = { "google,shiba-dwc3-handoff", "snps,dwc3" };
+	bool tcpm_role = IS_ENABLED(CONFIG_SHIBA_USB_RECONNECT);
 	struct of_changeset *cs = &shiba_usb_changes;
 	struct device_node *bus = NULL, *clock = NULL, *hs = NULL;
 	struct device_node *link = NULL, *usb = NULL;
@@ -231,7 +288,11 @@ static int __init shiba_usb_add(struct device_node *pmu,
 		ret = -ENOMEM;
 		goto out;
 	}
-	ret = of_changeset_add_prop_string(cs, usb, "compatible", "snps,dwc3");
+	if (tcpm_role)
+		ret = of_changeset_add_prop_string_array(cs, usb, "compatible", role_compat,
+							 ARRAY_SIZE(role_compat));
+	else
+		ret = of_changeset_add_prop_string(cs, usb, "compatible", "snps,dwc3");
 	if (ret)
 		goto out;
 	ret = of_changeset_add_prop_u32_array(cs, usb, "reg",
@@ -260,8 +321,8 @@ static int __init shiba_usb_add(struct device_node *pmu,
 	if (ret)
 		goto out;
 	ret = of_changeset_add_prop_bool(cs, usb, "snps,dis_u3_susphy_quirk");
-	if (ret)
-		goto out;
+	if (!ret && tcpm_role)
+		ret = shiba_usb_connector(cs, usb, first + 3);
 out:
 	of_node_put(usb);
 	of_node_put(link);
@@ -311,7 +372,7 @@ static int __init shiba_usb_handoff_init(void)
 			}
 		}
 	}
-	if (max_handle > U32_MAX - 4) {
+	if (max_handle > U32_MAX - 6) {
 		ret = -EOVERFLOW;
 		goto out;
 	}

@@ -32,6 +32,7 @@ obj-$(CONFIG_SHIBA_MAILBOX_HANDOFF)	+= shiba-mailbox-handoff.o
 obj-$(CONFIG_SHIBA_PMIC_ID)	+= shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_PMIC_RAILS_READ) += shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_PMIC_LDO19_REWRITE) += shiba-pmic-id.o
+obj-$(CONFIG_SHIBA_USB_RECONNECT) += shiba-tcpm.o
 obj-$(CONFIG_SHIBA_USB_HANDOFF) += shiba-usb-handoff.o
 # Both topology fixups are early initcalls; USB must run first for PMU fixups.
 obj-$(CONFIG_SHIBA_UFS_HANDOFF) += shiba-ufs-handoff.o

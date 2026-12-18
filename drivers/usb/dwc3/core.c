@@ -35,6 +35,7 @@
 #include <linux/usb/gadget.h>
 #include <linux/usb/of.h>
 #include <linux/usb/otg.h>
+#include <linux/usb/role.h>
 
 #include "core.h"
 #include "gadget.h"
@@ -2449,11 +2450,24 @@ err_put_psy:
 }
 EXPORT_SYMBOL_GPL(dwc3_core_probe);
 
+/* The Shiba handoff starts in peripheral mode before its TCPM port exists. */
+static int dwc3_handoff_set_role(struct usb_role_switch *sw, enum usb_role role)
+{
+	struct dwc3 *dwc = usb_role_switch_get_drvdata(sw);
+
+	if (role != USB_ROLE_DEVICE && role != USB_ROLE_NONE)
+		return -EOPNOTSUPP;
+
+	return usb_udc_vbus_handler_sync(dwc->gadget, role == USB_ROLE_DEVICE);
+}
+
 static int dwc3_probe(struct platform_device *pdev)
 {
 	struct dwc3_probe_data probe_data = {};
+	struct usb_role_switch_desc role = {};
 	struct resource *res;
 	struct dwc3 *dwc;
+	int ret;
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res) {
@@ -2472,7 +2486,24 @@ static int dwc3_probe(struct platform_device *pdev)
 	probe_data.res = res;
 	probe_data.properties = DWC3_DEFAULT_PROPERTIES;
 
-	return dwc3_core_probe(&probe_data);
+	ret = dwc3_core_probe(&probe_data);
+	if (ret)
+		return ret;
+
+	if (IS_ENABLED(CONFIG_SHIBA_USB_RECONNECT) &&
+	    of_device_is_compatible(pdev->dev.of_node, "google,shiba-dwc3-handoff") &&
+	    device_property_read_bool(&pdev->dev, "usb-role-switch")) {
+		role.fwnode = dev_fwnode(&pdev->dev);
+		role.driver_data = dwc;
+		role.set = dwc3_handoff_set_role;
+		dwc->role_sw = usb_role_switch_register(&pdev->dev, &role);
+		if (IS_ERR(dwc->role_sw)) {
+			ret = PTR_ERR(dwc->role_sw);
+			dwc3_core_remove(dwc);
+			return dev_err_probe(&pdev->dev, ret, "cannot register peripheral role switch\n");
+		}
+	}
+	return 0;
 }
 
 void dwc3_core_remove(struct dwc3 *dwc)
@@ -2510,7 +2541,11 @@ EXPORT_SYMBOL_GPL(dwc3_core_remove);
 
 static void dwc3_remove(struct platform_device *pdev)
 {
-	dwc3_core_remove(platform_get_drvdata(pdev));
+	struct dwc3 *dwc = platform_get_drvdata(pdev);
+
+	if (IS_ENABLED(CONFIG_SHIBA_USB_RECONNECT) && dwc->role_sw)
+		usb_role_switch_unregister(dwc->role_sw);
+	dwc3_core_remove(dwc);
 }
 
 #ifdef CONFIG_PM

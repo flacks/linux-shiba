@@ -835,8 +835,10 @@ static int tcpci_parse_config(struct tcpci *tcpci)
 {
 	tcpci->controls_vbus = true; /* XXX */
 
-	tcpci->tcpc.fwnode = device_get_named_child_node(tcpci->dev,
-							 "connector");
+	if (tcpci->data->connector)
+		tcpci->tcpc.fwnode = fwnode_handle_get(tcpci->data->connector);
+	else
+		tcpci->tcpc.fwnode = device_get_named_child_node(tcpci->dev, "connector");
 	if (!tcpci->tcpc.fwnode) {
 		dev_err(tcpci->dev, "Can't find connector node.\n");
 		return -EINVAL;

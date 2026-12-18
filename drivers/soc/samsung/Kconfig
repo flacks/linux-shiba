@@ -28,6 +28,17 @@ config SHIBA_USB_HANDOFF
 	  adapter performs no PMIC, Type-C policy or persistent operation.
 	  Leave disabled outside this temporary USB enumeration experiment.
 
+config SHIBA_USB_RECONNECT
+	bool "Shiba fixed-sink USB-C reconnect pilot"
+	depends on SHIBA_USB_HANDOFF && SHIBA_HSI2C11_TRANSFERS
+	depends on TYPEC_TCPCI=y && USB_ROLE_SWITCH=y && GPIOLIB && PINCTRL_ZUMA
+	help
+	  Add the peripheral role switch and an opt-in MAX77759 driver for
+	  the inherited USB2 link on Shiba. A client must be created on the
+	  remapped HSI2C11 bus and armed on a working data connection.
+	  Only a confirmed first detach transfers the port to TCPM.
+	  No host mode, power delivery negotiation or charger control.
+
 config SHIBA_PMIC_LDO19_REWRITE
 	bool "Fixed bounded Shiba S2MPG14 LDO19 same-value write"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
