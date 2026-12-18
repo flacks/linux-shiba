@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config SHIBA_TRUSTY_TRANSPORT
+	bool "Shiba KeyMint hardware-info diagnostic"
+	depends on SHIBA_STOCK_SIMPLEFB && SHIBA_UFS_ROOT_WRITE
+	depends on KVM=y && ARM64 && OF && HAS_DMA && !ARM_FFA_TRANSPORT
+	select ARCH_HAS_DMA_OPS
+	select DMA_SHARED_BUFFER
+	select VIRTIO
+	help
+	  Build the stock-compatible Trusty SMC, interrupt and virtio IPC
+	  drivers for a protected KVM USB boot. Expose only the KeyMint
+	  hardware-info operation to privileged userspace. Keep disabled
+	  in ordinary handheld builds.
