@@ -672,6 +672,15 @@ config I2C_EMEV2
 	  If you say yes to this option, support will be included for the
 	  I2C interface on the Renesas Electronics EM/EV family of processors.
 
+config I2C_SHIBA_ACPM
+	bool "Shiba ACPM MFD bus container"
+	depends on OF && OF_DYNAMIC && (ARCH_EXYNOS || COMPILE_TEST)
+	help
+	  The "google,i2c-acpm" node on Shiba hosts the S2MPG14 PMIC. ACPM
+	  traffic is owned by the ACPM protocol driver, so this driver only
+	  populates the node's children as platform devices; it performs no
+	  I2C transfers.
+
 config I2C_EXYNOS5
 	tristate "Exynos high-speed I2C driver"
 	depends on OF

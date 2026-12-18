@@ -43,6 +43,9 @@
 #define ACPM_TX_TIMEOUT_US		500000
 
 #define ACPM_GS101_INITDATA_BASE	0xa000
+/* Fallback when the DT omits initdata-base; Zuma's signed tree uses the same. */
+#define ACPM_INITDATA_BASE_FALLBACK	0xa000
+#define ACPM_ZUMA_APM_INTGR		0x40
 
 /**
  * struct acpm_shmem - shared memory configuration information.
@@ -200,6 +203,8 @@ struct acpm_info {
 	const struct acpm_rx_limits *rx_limits;
 	raw_spinlock_t rx_atomic_lock;
 	int rx_error;
+	/* Direct INTGR doorbell when the node has no mailbox phandle (Zuma). */
+	void __iomem *intgr;
 };
 
 /**
@@ -240,6 +245,7 @@ struct acpm_rx_limits {
  * @channel_policy: NULL preserves legacy descriptor admission.
  * @rx_limits: NULL preserves unbounded, mutex-protected legacy polling.
  * @populate_children: register child devices described in DT.
+ * @direct_doorbell: use the controller's INTGR when there is no mailbox phandle.
  */
 struct acpm_match_data {
 	loff_t initdata_base;
@@ -248,6 +254,7 @@ struct acpm_match_data {
 	const struct acpm_channel_policy *channel_policy;
 	const struct acpm_rx_limits *rx_limits;
 	bool populate_children;
+	bool direct_doorbell;
 };
 
 #define client_to_acpm_chan(c) container_of(c, struct acpm_chan, cl)
@@ -672,6 +679,17 @@ static int acpm_send_doorbell(struct acpm_chan *achan, unsigned int id)
 	struct exynos_mbox_msg *msg = &achan->mbox_msg;
 	int ret;
 
+	/*
+	 * Zuma has no mailbox phandle: the vendor interface rings APM_INTGR
+	 * directly with the hardware ID of this request's SRAM queue.
+	 */
+	if (achan->acpm->intgr) {
+		if (achan->transport_dead)
+			return -ESHUTDOWN;
+		writel(BIT(achan->id), achan->acpm->intgr);
+		return 0;
+	}
+
 	msg->chan_id = id;
 	msg->chan_type = EXYNOS_MBOX_CHAN_TYPE_DOORBELL;
 	msg->result = -EINPROGRESS;
@@ -746,12 +764,16 @@ int acpm_do_xfer(struct acpm_handle *handle, const struct acpm_xfer *xfer)
 			if (acpm->rx_error)
 				return acpm->rx_error;
 		}
-		if (achan->transport_dead || !achan->chan)
+		if (achan->transport_dead)
 			return -ESHUTDOWN;
-		/* Only this serialized producer may use the freshly bound queue. */
-		if (mbox_chan_tx_slots_available(achan->chan) != achan->tx_slots) {
-			acpm_close_mbox(achan);
-			return -EIO;
+		if (!acpm->intgr) {
+			if (!achan->chan)
+				return -ESHUTDOWN;
+			/* Only this serialized producer may use the freshly bound queue. */
+			if (mbox_chan_tx_slots_available(achan->chan) != achan->tx_slots) {
+				acpm_close_mbox(achan);
+				return -EIO;
+			}
 		}
 
 		tx_front = readl(achan->tx.front);
@@ -1102,6 +1124,25 @@ static int acpm_channels_init(struct acpm_info *acpm)
 
 	count = readl(&shmem->num_chans);
 	offset = readl(&shmem->chans);
+	/*
+	 * Bounded read-only dump of the firmware header and the first
+	 * descriptors, so a rejected table can be compared with the expected
+	 * ABI instead of guessed at. No registers are written.
+	 */
+	dev_info(dev, "shmem: num_chans=%u chans_off=0x%x sram=%zu headroom=%u\n",
+		 count, offset, acpm->sram_size, acpm->rx_headroom);
+	for (i = 0; i < min_t(u32, count, 16) &&
+		    acpm_sram_range(acpm->sram_size, offset, count, sizeof(*chans_shmem)); i++) {
+		struct acpm_chan_shmem __iomem *c = acpm->sram_base + offset + i * sizeof(*c);
+
+		dev_info(dev, "chan%u: id=%u res=%08x %08x %08x rx=%u/%u/%u tx=%u/%u/%u qlen=%u mlen=%u res2=%08x %08x poll=%u\n",
+			 i, readl(&c->id), readl(&c->reserved[0]), readl(&c->reserved[1]),
+			 readl(&c->reserved[2]), readl(&c->rx_rear), readl(&c->rx_front),
+			 readl(&c->rx_base), readl(&c->tx_rear), readl(&c->tx_front),
+			 readl(&c->tx_base), readl(&c->qlen), readl(&c->mlen),
+			 readl(&c->reserved2[0]), readl(&c->reserved2[1]),
+			 readl(&c->poll_completion));
+	}
 	if (acpm->channel_policy &&
 	    (!count || count > 16 || acpm->channel_policy->mask >> count))
 		return -EINVAL;
@@ -1156,6 +1197,8 @@ static int acpm_channels_init(struct acpm_info *acpm)
 
 		if (!achan->admitted)
 			continue;
+		if (acpm->intgr)
+			continue;
 		ret = acpm_request_mbox(achan);
 		if (ret)
 			return ret;
@@ -1203,7 +1246,10 @@ static int acpm_probe(struct platform_device *pdev)
 	struct device_node *shmem;
 	struct acpm_info *acpm;
 	resource_size_t size;
-	struct resource res;
+	struct resource res, *res_int;
+	struct device_node *mbox_np;
+	u32 dt_base;
+	loff_t initdata_base;
 	int ret;
 
 	acpm = devm_kzalloc(dev, sizeof(*acpm), GFP_KERNEL);
@@ -1225,19 +1271,31 @@ static int acpm_probe(struct platform_device *pdev)
 	     acpm->channel_policy->mask & ~GENMASK(15, 0)))
 		return dev_err_probe(dev, -EINVAL, "Invalid channel mask.\n");
 
+	/*
+	 * GS101 points at a separate shmem node. Zuma's signed tree has no
+	 * such phandle: the ACPM SRAM is the second entry of this node's reg
+	 * (0x15700000/0x58000), so fall back to the node's own resource.
+	 */
 	shmem = of_parse_phandle(dev->of_node, "shmem", 0);
-	ret = of_address_to_resource(shmem, 0, &res);
-	of_node_put(shmem);
+	if (shmem) {
+		ret = of_address_to_resource(shmem, 0, &res);
+		of_node_put(shmem);
+	} else {
+		ret = of_address_to_resource(dev->of_node, 1, &res);
+	}
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "Failed to get shared memory.\n");
 
 	size = resource_size(&res);
+	initdata_base = match_data->initdata_base;
+	if (!of_property_read_u32(dev->of_node, "initdata-base", &dt_base))
+		initdata_base = dt_base;
 	/* The firmware offsets and existing runtime slot products are u32. */
 	if (resource_type(&res) != IORESOURCE_MEM ||
 	    !IS_ALIGNED(res.start, sizeof(u32)) || size > U32_MAX ||
-	    match_data->initdata_base < 0 || (u64)match_data->initdata_base > size ||
-	    !acpm_sram_range(size, match_data->initdata_base, 1, sizeof(*acpm->shmem)))
+	    initdata_base < 0 || (u64)initdata_base > size ||
+	    !acpm_sram_range(size, initdata_base, 1, sizeof(*acpm->shmem)))
 		return dev_err_probe(dev, -EINVAL, "Invalid shared memory extent.\n");
 	acpm->sram_size = size;
 	acpm->sram_base = devm_ioremap(dev, res.start, size);
@@ -1245,7 +1303,23 @@ static int acpm_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -ENOMEM,
 				     "Failed to ioremap shared memory.\n");
 
-	acpm->shmem = acpm->sram_base + match_data->initdata_base;
+	/*
+	 * Zuma's signed tree gives the mailbox register block as reg[0].
+	 * Its AP-to-APM doorbell is INTGR1 within that block.
+	 */
+	mbox_np = of_parse_phandle(dev->of_node, "mboxes", 0);
+	if (!mbox_np && match_data->direct_doorbell) {
+		res_int = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+		if (!res_int || resource_size(res_int) < ACPM_ZUMA_APM_INTGR + sizeof(u32))
+			return dev_err_probe(dev, -EINVAL, "Invalid ACPM mailbox extent\n");
+		acpm->intgr = devm_ioremap_resource(dev, res_int);
+		if (IS_ERR(acpm->intgr))
+			return PTR_ERR(acpm->intgr);
+		acpm->intgr += ACPM_ZUMA_APM_INTGR;
+	}
+	of_node_put(mbox_np);
+
+	acpm->shmem = acpm->sram_base + initdata_base;
 	acpm->dev = dev;
 
 	ret = acpm_channels_init(acpm);
@@ -1399,10 +1473,34 @@ static const struct acpm_match_data acpm_gs101 = {
 	.populate_children = true,
 };
 
+/*
+ * Zuma: the signed tree sets initdata-base=0xa000 over 0x58000 of SRAM. The
+ * transport requires two-entry RX-front spacing with qlen>=3. No Zuma DVFS
+ * clock names are established, so no clock child is registered; the PMIC
+ * child devices still come from DT.
+ */
+static const struct acpm_channel_policy acpm_zuma_policy = {
+	/* PMIC uses IPC2; the other firmware queues have separate owners. */
+	.mask = BIT(2),
+};
+
+static const struct acpm_match_data acpm_zuma = {
+	.initdata_base = ACPM_INITDATA_BASE_FALLBACK,
+	.acpm_clk_dev_name = NULL,
+	.rx_headroom = 2,
+	.channel_policy = &acpm_zuma_policy,
+	.populate_children = true,
+	.direct_doorbell = true,
+};
+
 static const struct of_device_id acpm_match[] = {
 	{
 		.compatible = "google,gs101-acpm-ipc",
 		.data = &acpm_gs101,
+	},
+	{
+		.compatible = "google,gs-acpm-ipc",
+		.data = &acpm_zuma,
 	},
 	{},
 };

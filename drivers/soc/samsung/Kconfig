@@ -12,7 +12,8 @@ config SHIBA_USB_HANDOFF
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
 	depends on (SHIBA_BOOT_WDT_HANDOFF || SHIBA_WDT_CORE_HANDOFF) && !MODULES
-	depends on !MAILBOX && !EXYNOS_ACPM_PROTOCOL
+	# The handoff drivers do their own register work and never use the ACPM
+	# mailbox or its protocol; coexistence is required for PMIC regulators.
 	depends on !SHIBA_PMIC_LDO19_REWRITE && !SHIBA_PMIC_RAILS_READ && !SHIBA_PMIC_ID
 	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y && USB_DWC3_GADGET=y
 	select OF_DYNAMIC

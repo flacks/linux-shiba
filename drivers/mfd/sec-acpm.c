@@ -397,8 +397,10 @@ static const struct regmap_config s2mpg14_regmap_config_common = {
 };
 
 static const struct regmap_range s2mpg14_pmic_registers[] = {
+	regmap_reg_range(S2MPG14_PMIC_L4CTRL, S2MPG14_PMIC_L4CTRL),
 	regmap_reg_range(S2MPG14_PMIC_L8CTRL, S2MPG14_PMIC_L9CTRL),
 	regmap_reg_range(S2MPG14_PMIC_L19CTRL, S2MPG14_PMIC_L19CTRL),
+	regmap_reg_range(S2MPG14_PMIC_L25CTRL, S2MPG14_PMIC_L25CTRL),
 	regmap_reg_range(S2MPG14_PMIC_LDO_CTRL1, S2MPG14_PMIC_LDO_CTRL1),
 };
 
@@ -592,9 +594,14 @@ static int sec_pmic_acpm_probe(struct platform_device *pdev)
 	     device_property_present(dev, "system-power-controller")))
 		return dev_err_probe(dev, -EINVAL, "Unsupported regulator-only PMIC property\n");
 
-	acpm = devm_acpm_get_by_node(dev, dev->parent->of_node);
-	if (IS_ERR(acpm))
-		return dev_err_probe(dev, PTR_ERR(acpm), "failed to get acpm\n");
+	/*
+	 * The ACPM handle comes from the "google,i2c-acpm" container that hosts
+	 * this PMIC; it is a sibling of the ACPM node, not an ancestor.
+	 */
+	acpm = dev_get_drvdata(dev->parent);
+	if (!acpm)
+		return dev_err_probe(dev, -EPROBE_DEFER, "no ACPM handle from %s\n",
+				     dev_name(dev->parent));
 
 	irq = 0;
 	if (!pdata->regulators_only) {
@@ -681,6 +688,8 @@ static const struct sec_pmic_acpm_platform_data s2mpg14_data = {
 
 static const struct of_device_id sec_pmic_acpm_of_match[] = {
 	{ .compatible = "samsung,s2mpg14-pmic", .data = &s2mpg14_data, },
+	/* The signed Zuma tree names the node s2mpg14mfd. */
+	{ .compatible = "samsung,s2mpg14mfd", .data = &s2mpg14_data },
 	{ .compatible = "samsung,s2mpg10-pmic", .data = &s2mpg10_data, },
 	{ .compatible = "samsung,s2mpg11-pmic", .data = &s2mpg11_data, },
 	{ },

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Samsung S2MPG14: initial LDO8M, LDO9M and LDO19M regulator support. */
+/* Samsung S2MPG14 regulators for Shiba USB and touch. */
 
 #include <linux/bitops.h>
 #include <linux/mfd/samsung/core.h>
@@ -21,7 +21,8 @@ static const struct regulator_ops s2mpg14_ldo_ops = {
 	.disable = regulator_disable_regmap,
 };
 
-#define S2MPG14_LDO(_id, _name, _min, _step, _reg, _mask, _count, _ereg, _emask) { \
+#define S2MPG14_LDO(_id, _name, _min, _step, _reg, _mask, _count, _ereg, _emask) \
+[_id] = { \
 	.name = _name, \
 	.id = _id, \
 	.ops = &s2mpg14_ldo_ops, \
@@ -43,24 +44,18 @@ static const struct regulator_ops s2mpg14_ldo_ops = {
  * physical output when an external control signal owns the rail.
  */
 static const struct regulator_desc s2mpg14_regulators[] = {
-	S2MPG14_LDO(0, "ldo8m", 300000, 12500, S2MPG14_PMIC_L8CTRL, GENMASK(6, 0), 128,
+	S2MPG14_LDO(S2MPG14_LDO8M, "ldo8m", 300000, 12500, S2MPG14_PMIC_L8CTRL, GENMASK(6, 0), 128,
 		    S2MPG14_PMIC_LDO_CTRL1, GENMASK(1, 0)),
-	S2MPG14_LDO(1, "ldo9m", 725000, 12500, S2MPG14_PMIC_L9CTRL, GENMASK(5, 0), 64,
+	S2MPG14_LDO(S2MPG14_LDO9M, "ldo9m", 725000, 12500, S2MPG14_PMIC_L9CTRL, GENMASK(5, 0), 64,
 		    S2MPG14_PMIC_L9CTRL, GENMASK(7, 6)),
-	S2MPG14_LDO(2, "ldo19m", 1800000, 25000, S2MPG14_PMIC_L19CTRL, GENMASK(5, 0), 64,
+	S2MPG14_LDO(S2MPG14_LDO19M, "ldo19m", 1800000, 25000, S2MPG14_PMIC_L19CTRL, GENMASK(5, 0), 64,
 		    S2MPG14_PMIC_L19CTRL, GENMASK(7, 6)),
+	/* Touch rails: VLDO4M avdd, VLDO25M vdd (vendor voltage groups 5 and 4). */
+	S2MPG14_LDO(S2MPG14_LDO4M, "ldo4m", 1800000, 25000, S2MPG14_PMIC_L4CTRL, GENMASK(5, 0), 64,
+		    S2MPG14_PMIC_L4CTRL, GENMASK(7, 6)),
+	S2MPG14_LDO(S2MPG14_LDO25M, "ldo25m", 700000, 25000, S2MPG14_PMIC_L25CTRL, GENMASK(5, 0), 64,
+		    S2MPG14_PMIC_L25CTRL, GENMASK(7, 6)),
 };
-
-static int s2mpg14_regulator_index(struct device_node *node)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(s2mpg14_regulators); i++)
-		if (of_node_name_eq(node, s2mpg14_regulators[i].name))
-			return i;
-
-	return -EINVAL;
-}
 
 static void s2mpg14_regulator_node_put(void *data)
 {
@@ -76,6 +71,7 @@ static int s2mpg14_regulator_probe(struct platform_device *pdev)
 	const struct regulator_desc *desc;
 	struct regulator_dev *rdev;
 	unsigned int count = 0, i;
+	bool stock;
 	int index, ret;
 
 	if (!pmic || pmic->device_type != S2MPG14 || !pmic->regmap_pmic)
@@ -85,9 +81,10 @@ static int s2mpg14_regulator_probe(struct platform_device *pdev)
 	if (!of_device_is_available(regulators))
 		return -ENODEV;
 
+	stock = of_device_is_compatible(dev->parent->of_node, "samsung,s2mpg14mfd");
 	/* Parse the supported node set before registration can apply constraints. */
 	for_each_available_child_of_node_scoped(regulators, child) {
-		index = s2mpg14_regulator_index(child);
+		index = s2mpg14_regulator_id_from_node(child, stock);
 		if (index < 0 || of_property_present(child, "regulator-compatible"))
 			return dev_err_probe(dev, -EINVAL, "Unsupported regulator %pOFn\n", child);
 		if (config[index].init_data)
