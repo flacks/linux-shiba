@@ -23,6 +23,7 @@
 
 #define MAX_SPI_PORTS		12
 #define S3C64XX_SPI_QUIRK_CS_AUTO	(1 << 1)
+#define S3C64XX_SPI_QUIRK_PIO_PACKET_CNT_STAGED	(1 << 2)
 #define AUTOSUSPEND_TIMEOUT	2000
 
 /* Registers and bit-fields */
@@ -211,6 +212,7 @@ struct s3c64xx_spi_driver_data {
 	struct clk                      *ioclk;
 	struct platform_device          *pdev;
 	struct spi_controller           *host;
+	struct shiba_spi20_clock_trace	*clock_trace;
 	struct s3c64xx_spi_info         *cntrlr_info;
 	spinlock_t                      lock;
 	unsigned long                   sfr_start;
@@ -353,28 +355,31 @@ static int s3c64xx_prepare_dma(struct s3c64xx_spi_dma_data *dma,
 	return 0;
 }
 
+static bool s3c64xx_spi_manual_cs(struct spi_device *spi)
+{
+	const struct s3c64xx_spi_csinfo *cs = spi->controller_data;
+
+	return !IS_ERR_OR_NULL(cs) && cs->manual_cs;
+}
+
 static void s3c64xx_spi_set_cs(struct spi_device *spi, bool enable)
 {
 	struct s3c64xx_spi_driver_data *sdd =
 					spi_controller_get_devdata(spi->controller);
+	bool auto_cs = (sdd->port_conf->quirks & S3C64XX_SPI_QUIRK_CS_AUTO) &&
+		       !s3c64xx_spi_manual_cs(spi);
 
 	if (sdd->cntrlr_info->no_cs)
 		return;
 
-	if (enable) {
-		if (!(sdd->port_conf->quirks & S3C64XX_SPI_QUIRK_CS_AUTO)) {
-			writel(0, sdd->regs + S3C64XX_SPI_CS_REG);
-		} else {
-			u32 ssel = readl(sdd->regs + S3C64XX_SPI_CS_REG);
+	if (!auto_cs) {
+		writel(enable ? 0 : S3C64XX_SPI_CS_SIG_INACT,
+		       sdd->regs + S3C64XX_SPI_CS_REG);
+	} else if (enable) {
+		u32 ssel = readl(sdd->regs + S3C64XX_SPI_CS_REG);
 
-			ssel |= (S3C64XX_SPI_CS_AUTO |
-						S3C64XX_SPI_CS_NSC_CNT_2);
-			writel(ssel, sdd->regs + S3C64XX_SPI_CS_REG);
-		}
-	} else {
-		if (!(sdd->port_conf->quirks & S3C64XX_SPI_QUIRK_CS_AUTO))
-			writel(S3C64XX_SPI_CS_SIG_INACT,
-			       sdd->regs + S3C64XX_SPI_CS_REG);
+		ssel |= S3C64XX_SPI_CS_AUTO | S3C64XX_SPI_CS_NSC_CNT_2;
+		writel(ssel, sdd->regs + S3C64XX_SPI_CS_REG);
 	}
 }
 
@@ -489,7 +494,7 @@ static void s3c64xx_iowrite_rep(const struct s3c64xx_spi_driver_data *sdd,
 }
 
 static int s3c64xx_enable_datapath(struct s3c64xx_spi_driver_data *sdd,
-				    struct spi_transfer *xfer, int dma_mode)
+				    struct spi_transfer *xfer, int dma_mode, u32 *packet_load)
 {
 	void __iomem *regs = sdd->regs;
 	u32 modecfg, chcfg;
@@ -504,14 +509,22 @@ static int s3c64xx_enable_datapath(struct s3c64xx_spi_driver_data *sdd,
 	if (dma_mode) {
 		chcfg &= ~S3C64XX_SPI_CH_RXCH_ON;
 	} else {
+		void __iomem *packet_cnt = regs + S3C64XX_SPI_PACKET_CNT;
+		u32 count = (xfer->len * 8 / sdd->cur_bpw) & S3C64XX_SPI_PACKET_CNT_MASK;
+
 		/* Always shift in data in FIFO, even if xfer is Tx only,
 		 * this helps setting PCKT_CNT value for generating clocks
 		 * as exactly needed.
 		 */
 		chcfg |= S3C64XX_SPI_CH_RXCH_ON;
-		writel(((xfer->len * 8 / sdd->cur_bpw) & 0xffff)
-					| S3C64XX_SPI_PACKET_CNT_EN,
-					regs + S3C64XX_SPI_PACKET_CNT);
+		if (sdd->port_conf->quirks & S3C64XX_SPI_QUIRK_PIO_PACKET_CNT_STAGED) {
+			/* Load the count with the enable bit clear before arming Zuma PIO. */
+			writel(readl(packet_cnt) & ~S3C64XX_SPI_PACKET_CNT_EN, packet_cnt);
+			writel(count, packet_cnt);
+			count = readl(packet_cnt);
+			*packet_load = count;
+		}
+		writel(count | S3C64XX_SPI_PACKET_CNT_EN, packet_cnt);
 	}
 
 	if (xfer->tx_buf != NULL) {
@@ -772,12 +785,25 @@ static int s3c64xx_spi_config(struct s3c64xx_spi_driver_data *sdd)
 
 #define XFER_DMAADDR_INVALID DMA_BIT_MASK(32)
 
+static bool s3c64xx_spi_is_shiba(struct device *dev)
+{
+	return IS_ENABLED(CONFIG_SHIBA_SPI_ADAPTER) &&
+	       of_device_is_compatible(dev->of_node, "google,zuma-spi");
+}
+
 static int s3c64xx_spi_prepare_message(struct spi_controller *host,
 				       struct spi_message *msg)
 {
 	struct s3c64xx_spi_driver_data *sdd = spi_controller_get_devdata(host);
 	struct spi_device *spi = msg->spi;
 	struct s3c64xx_spi_csinfo *cs = spi->controller_data;
+
+	if (s3c64xx_spi_is_shiba(&sdd->pdev->dev)) {
+		int ret = shiba_spi20_clock_prepare(sdd->clock_trace, &spi->dev);
+
+		if (ret)
+			return dev_err_probe(&spi->dev, ret, "Shiba SPI20 divider preparation failed\n");
+	}
 
 	/* Configure feedback delay */
 	if (!cs)
@@ -789,11 +815,48 @@ static int s3c64xx_spi_prepare_message(struct spi_controller *host,
 	return 0;
 }
 
+static int s3c64xx_spi_unprepare_message(struct spi_controller *host,
+					struct spi_message *msg)
+{
+	struct s3c64xx_spi_driver_data *sdd = spi_controller_get_devdata(host);
+	int ret = shiba_spi20_clock_restore(sdd->clock_trace, &msg->spi->dev);
+
+	if (ret && !msg->status)
+		msg->status = ret;
+	return ret;
+}
+
 static size_t s3c64xx_spi_max_transfer_size(struct spi_device *spi)
 {
 	struct spi_controller *ctlr = spi->controller;
+	struct s3c64xx_spi_driver_data *sdd = spi_controller_get_devdata(ctlr);
 
+	/* Let regmap restart large Goodix reads with a fresh address and CS. */
+	if (s3c64xx_spi_is_shiba(&sdd->pdev->dev))
+		return sdd->fifo_depth - 1;
 	return ctlr->can_dma ? S3C64XX_SPI_PACKET_CNT_MASK : SIZE_MAX;
+}
+
+struct s3c64xx_spi_snapshot {
+	u32 ch_cfg;
+	u32 clk_cfg;
+	u32 mode_cfg;
+	u32 cs_reg;
+	u32 packet_cnt;
+	u32 status;
+};
+
+static void s3c64xx_spi_snapshot(struct s3c64xx_spi_driver_data *sdd,
+				 struct s3c64xx_spi_snapshot *snapshot)
+{
+	void __iomem *regs = sdd->regs;
+
+	snapshot->status = readl(regs + S3C64XX_SPI_STATUS);
+	snapshot->ch_cfg = readl(regs + S3C64XX_SPI_CH_CFG);
+	snapshot->clk_cfg = readl(regs + S3C64XX_SPI_CLK_CFG);
+	snapshot->mode_cfg = readl(regs + S3C64XX_SPI_MODE_CFG);
+	snapshot->cs_reg = readl(regs + S3C64XX_SPI_CS_REG);
+	snapshot->packet_cnt = readl(regs + S3C64XX_SPI_PACKET_CNT);
 }
 
 static int s3c64xx_spi_transfer_one(struct spi_controller *host,
@@ -801,12 +864,15 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 				    struct spi_transfer *xfer)
 {
 	struct s3c64xx_spi_driver_data *sdd = spi_controller_get_devdata(host);
+	struct s3c64xx_spi_snapshot start, end;
 	const unsigned int fifo_len = sdd->fifo_depth;
+	const bool manual_cs = s3c64xx_spi_manual_cs(spi);
 	const void *tx_buf = NULL;
 	void *rx_buf = NULL;
 	int target_len = 0, origin_len = 0;
 	int use_dma = 0;
 	bool use_irq = false;
+	bool trace_pio;
 	int status;
 	u32 speed;
 	u8 bpw;
@@ -816,17 +882,18 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 
 	reinit_completion(&sdd->xfer_completion);
 
-	/* Only BPW and Speed may change across transfers */
 	bpw = xfer->bits_per_word;
 	speed = xfer->speed_hz;
 
-	if (bpw != sdd->cur_bpw || speed != sdd->cur_speed) {
+	if (bpw != sdd->cur_bpw || speed != sdd->cur_speed || spi->mode != sdd->cur_mode) {
 		sdd->cur_bpw = bpw;
 		sdd->cur_speed = speed;
 		sdd->cur_mode = spi->mode;
 		status = s3c64xx_spi_config(sdd);
-		if (status)
+		if (status) {
+			sdd->cur_speed = 0;
 			return status;
+		}
 	}
 
 	if (!is_polling(sdd) && xfer->len >= fifo_len &&
@@ -840,7 +907,14 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 		xfer->len = fifo_len - 1;
 	}
 
+	trace_pio = !use_dma && of_device_is_compatible(spi->dev.of_node, "shiba,touch-probe");
+	if (manual_cs)
+		s3c64xx_spi_set_cs(spi, false);
+
 	do {
+		u32 packet_load = 0;
+		bool release_cs;
+
 		/* transfer size is greater than 32, change to IRQ mode */
 		if (!use_dma && xfer->len > S3C64XX_SPI_POLLING_SIZE)
 			use_irq = true;
@@ -872,6 +946,9 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 
 		}
 
+		if (trace_pio)
+			shiba_spi20_clock_sample(sdd->clock_trace, SHIBA_SPI20_CLOCK_BEFORE);
+
 		spin_lock_irqsave(&sdd->lock, flags);
 
 		/* Pending only which is to be done */
@@ -879,9 +956,15 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 		sdd->state &= ~TXBUSY;
 
 		/* Start the signals */
-		s3c64xx_spi_set_cs(spi, true);
+		if (!manual_cs)
+			s3c64xx_spi_set_cs(spi, true);
 
-		status = s3c64xx_enable_datapath(sdd, xfer, use_dma);
+		status = s3c64xx_enable_datapath(sdd, xfer, use_dma, &packet_load);
+		/* The signed zero-delay sequence asserts CS after enabling the datapath. */
+		if (manual_cs)
+			s3c64xx_spi_set_cs(spi, !status);
+		if (trace_pio && !status)
+			s3c64xx_spi_snapshot(sdd, &start);
 
 		spin_unlock_irqrestore(&sdd->lock, flags);
 
@@ -890,10 +973,18 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 			break;
 		}
 
+		if (trace_pio)
+			shiba_spi20_clock_sample(sdd->clock_trace, SHIBA_SPI20_CLOCK_START);
+
 		if (use_dma)
 			status = s3c64xx_wait_for_dma(sdd, xfer);
 		else
 			status = s3c64xx_wait_for_pio(sdd, xfer, use_irq);
+
+		if (trace_pio) {
+			s3c64xx_spi_snapshot(sdd, &end);
+			shiba_spi20_clock_sample(sdd->clock_trace, SHIBA_SPI20_CLOCK_END);
+		}
 
 		if (status) {
 			dev_err(&spi->dev,
@@ -920,9 +1011,33 @@ static int s3c64xx_spi_transfer_one(struct spi_controller *host,
 					dev_err(&spi->dev, "RX residue: %d\n", s.residue);
 				}
 			}
-		} else {
-			s3c64xx_flush_fifo(sdd);
 		}
+		if (!status || manual_cs)
+			s3c64xx_flush_fifo(sdd);
+
+		/* Keep software CS asserted across FIFO chunks. */
+		release_cs = manual_cs && (status || target_len <= xfer->len);
+		if (release_cs)
+			s3c64xx_spi_set_cs(spi, false);
+
+		if (trace_pio) {
+			dev_info(&spi->dev,
+				 "Shiba SPI PIO mode=%#x speed=%u bpw=%u len=%u result=%d: "
+				 "CH_CFG=%08x->%08x CLK_CFG=%08x->%08x MODE_CFG=%08x->%08x "
+				 "CS_REG=%08x->%08x PACKET_CNT=%08x->%08x STATUS=%08x->%08x PACKET_LOAD=%08x\n",
+				 spi->mode, speed, bpw, xfer->len, status,
+				 start.ch_cfg, end.ch_cfg, start.clk_cfg, end.clk_cfg,
+				 start.mode_cfg, end.mode_cfg, start.cs_reg, end.cs_reg,
+				 start.packet_cnt, end.packet_cnt, start.status, end.status, packet_load);
+			shiba_spi20_clock_report(sdd->clock_trace, &spi->dev, spi->mode, xfer->len);
+			if (release_cs)
+				dev_info(&spi->dev, "Shiba SPI manual CS idle CS_REG=%08x\n",
+					 readl(sdd->regs + S3C64XX_SPI_CS_REG));
+		}
+
+		if (manual_cs && status)
+			break;
+
 		if (target_len > 0) {
 			target_len -= xfer->len;
 
@@ -955,6 +1070,7 @@ static struct s3c64xx_spi_csinfo *s3c64xx_get_target_ctrldata(
 	struct s3c64xx_spi_csinfo *cs;
 	struct device_node *target_np;
 	u32 fb_delay = 0;
+	u32 cs_mode;
 
 	target_np = spi->dev.of_node;
 	if (!target_np) {
@@ -975,6 +1091,9 @@ static struct s3c64xx_spi_csinfo *s3c64xx_get_target_ctrldata(
 
 	of_property_read_u32(data_np, "samsung,spi-feedback-delay", &fb_delay);
 	cs->fb_delay = fb_delay;
+	if (s3c64xx_spi_is_shiba(spi->controller->dev.parent) &&
+	    !of_property_read_u32(data_np, "samsung,spi-chip-select-mode", &cs_mode) && !cs_mode)
+		cs->manual_cs = true;
 	return cs;
 }
 
@@ -1046,15 +1165,15 @@ static int s3c64xx_spi_setup(struct spi_device *spi)
 		}
 	}
 
-	pm_runtime_put_autosuspend(&sdd->pdev->dev);
 	s3c64xx_spi_set_cs(spi, false);
+	pm_runtime_put_autosuspend(&sdd->pdev->dev);
 
 	return 0;
 
 setup_exit:
-	pm_runtime_put_autosuspend(&sdd->pdev->dev);
 	/* setup() returns with device de-selected */
 	s3c64xx_spi_set_cs(spi, false);
+	pm_runtime_put_autosuspend(&sdd->pdev->dev);
 
 	spi_set_ctldata(spi, NULL);
 
@@ -1324,6 +1443,19 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 	if (IS_ERR(sdd->regs))
 		return PTR_ERR(sdd->regs);
 	sdd->sfr_start = mem_res->start;
+
+	if (s3c64xx_spi_is_shiba(&pdev->dev)) {
+		sdd->clock_trace = shiba_spi20_clock_init(&pdev->dev, mem_res->start);
+		if (IS_ERR(sdd->clock_trace)) {
+			ret = PTR_ERR(sdd->clock_trace);
+			if (ret == -EPROBE_DEFER)
+				return ret;
+			dev_warn(&pdev->dev, "Shiba SPI20 clock trace unavailable: %d\n", ret);
+			sdd->clock_trace = NULL;
+		} else {
+			host->unprepare_message = s3c64xx_spi_unprepare_message;
+		}
+	}
 
 	if (sci->cfg_gpio && sci->cfg_gpio())
 		return dev_err_probe(&pdev->dev, -EBUSY,
@@ -1611,7 +1743,13 @@ static const struct s3c64xx_spi_port_config gs101_spi_port_config = {
 	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
 };
 
-/* Zuma keeps the GS101 register layout; its USI mode is owned by the Shiba adapter. */
+/*
+ * Zuma keeps the GS101 register layout; its USI mode is owned by the Shiba adapter.
+ * The Shiba CMU provider is a read-only inherited-state placeholder: it cannot
+ * take a rate or enable the SPI block clock, so clk_from_cmu would leave
+ * CLK_CFG at zero and the controller would never shift data. Let the driver
+ * program the PSR divider and enable the clock itself instead.
+ */
 static const struct s3c64xx_spi_port_config zuma_spi_port_config = {
 	.fifo_depth	= 64,
 	.rx_fifomask	= S3C64XX_SPI_ST_RX_FIFO_RDY_V2,
@@ -1619,10 +1757,10 @@ static const struct s3c64xx_spi_port_config zuma_spi_port_config = {
 	.tx_st_done	= 25,
 	.clk_div	= 4,
 	.high_speed	= true,
-	.clk_from_cmu	= true,
+	.clk_from_cmu	= false,
 	.has_loopback	= true,
 	.use_32bit_io	= true,
-	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO,
+	.quirks		= S3C64XX_SPI_QUIRK_CS_AUTO | S3C64XX_SPI_QUIRK_PIO_PACKET_CNT_STAGED,
 };
 
 static const struct platform_device_id s3c64xx_spi_driver_ids[] = {

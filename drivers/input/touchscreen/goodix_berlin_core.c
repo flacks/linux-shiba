@@ -38,6 +38,7 @@
 #include "goodix_berlin.h"
 
 #define GOODIX_BERLIN_MAX_TOUCH			10
+#define GOODIX_BERLIN_MAX_POINT_SIZE		14
 
 #define GOODIX_BERLIN_NORMAL_RESET_DELAY_MS	100
 
@@ -142,7 +143,7 @@ struct goodix_berlin_touch {
 	__le16 x;
 	__le16 y;
 	__le16 w;
-};
+} __packed;
 #define GOODIX_BERLIN_TOUCH_SIZE	sizeof(struct goodix_berlin_touch)
 
 struct goodix_berlin_header {
@@ -156,8 +157,7 @@ struct goodix_berlin_header {
 
 struct goodix_berlin_event {
 	struct goodix_berlin_header hdr;
-	/* The data below is u16/__le16 aligned */
-	u8 data[GOODIX_BERLIN_TOUCH_SIZE * GOODIX_BERLIN_MAX_TOUCH +
+	u8 data[GOODIX_BERLIN_MAX_POINT_SIZE * GOODIX_BERLIN_MAX_TOUCH +
 		GOODIX_BERLIN_CHECKSUM_SIZE];
 };
 
@@ -174,6 +174,7 @@ struct goodix_berlin_core {
 
 	/* Runtime parameters extracted from IC_INFO buffer  */
 	u32 touch_data_addr;
+	u16 point_size;
 
 	const struct goodix_berlin_ic_data *ic_data;
 
@@ -321,8 +322,9 @@ static int goodix_berlin_read_version(struct goodix_berlin_core *cd)
 static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
 				       const u8 *data, u16 length)
 {
-	struct goodix_berlin_ic_info_misc *misc;
+	const struct goodix_berlin_ic_info_misc *misc;
 	unsigned int offset = 0;
+	u16 head_size, point_size;
 
 	offset += sizeof(__le16); /* length */
 	offset += sizeof(struct goodix_berlin_ic_info_version);
@@ -347,8 +349,23 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
 	ADVANCE_LE16_PARAMS(); /* stylus_freq_num */
 #undef ADVANCE_LE16_PARAMS
 
-	misc = (struct goodix_berlin_ic_info_misc *)&data[offset];
+	if (offset + offsetofend(struct goodix_berlin_ic_info_misc, point_struct_len) +
+	    GOODIX_BERLIN_CHECKSUM_SIZE > length)
+		goto invalid_offset;
+
+	misc = (const struct goodix_berlin_ic_info_misc *)&data[offset];
+	head_size = le16_to_cpu(misc->touch_data_head_len);
+	point_size = le16_to_cpu(misc->point_struct_len) ?: GOODIX_BERLIN_TOUCH_SIZE;
+	if ((head_size && head_size != GOODIX_BERLIN_HEADER_SIZE) ||
+	    point_size < GOODIX_BERLIN_TOUCH_SIZE ||
+	    point_size > GOODIX_BERLIN_MAX_POINT_SIZE) {
+		dev_err(cd->dev, "Unsupported touch layout: header %u bytes, point %u bytes\n",
+			head_size, point_size);
+		return -EINVAL;
+	}
+
 	cd->touch_data_addr = le32_to_cpu(misc->touch_data_addr);
+	cd->point_size = point_size;
 
 	return 0;
 
@@ -410,20 +427,21 @@ static int goodix_berlin_get_ic_info(struct goodix_berlin_core *cd)
 		return -EINVAL;
 	}
 
+	dev_info(cd->dev, "IC info %u bytes, touch data at %#x, %u bytes per contact\n",
+		 length, cd->touch_data_addr, cd->point_size);
 	return 0;
 }
 
 static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 						int n)
 {
-	size_t offset = 2 * GOODIX_BERLIN_TOUCH_SIZE +
-				GOODIX_BERLIN_CHECKSUM_SIZE;
+	size_t offset = 2 * cd->point_size + GOODIX_BERLIN_CHECKSUM_SIZE;
 	u32 addr = cd->touch_data_addr + GOODIX_BERLIN_HEADER_SIZE + offset;
 	int error;
 
 	error = regmap_raw_read(cd->regmap, addr,
 				&cd->event.data[offset],
-				(n - 2) * GOODIX_BERLIN_TOUCH_SIZE);
+				(n - 2) * cd->point_size);
 	if (error) {
 		dev_err_ratelimited(cd->dev, "failed to get touch data, %d\n",
 				    error);
@@ -435,14 +453,12 @@ static int goodix_berlin_get_remaining_contacts(struct goodix_berlin_core *cd,
 
 static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n)
 {
-	struct goodix_berlin_touch *touch_data =
-			(struct goodix_berlin_touch *)cd->event.data;
-	struct goodix_berlin_touch *t;
 	int i;
 	u8 type, id;
 
 	for (i = 0; i < n; i++) {
-		t = &touch_data[i];
+		const struct goodix_berlin_touch *t =
+			(const struct goodix_berlin_touch *)&cd->event.data[i * cd->point_size];
 
 		type = FIELD_GET(GOODIX_BERLIN_POINT_TYPE_MASK, t->status);
 		if (type == GOODIX_BERLIN_POINT_TYPE_STYLUS ||
@@ -491,7 +507,7 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 	}
 
 	if (touch_num) {
-		int len = touch_num * GOODIX_BERLIN_TOUCH_SIZE +
+		int len = touch_num * cd->point_size +
 			  GOODIX_BERLIN_CHECKSUM_SIZE;
 		if (!goodix_berlin_checksum_valid(cd->event.data, len)) {
 			dev_err(cd->dev, "touch data checksum error: %*ph\n",
@@ -519,45 +535,14 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 	struct goodix_berlin_core *cd = data;
 	int error;
 
-	/*
-	 * First, read buffer with space for 2 touch events:
-	 * - GOODIX_BERLIN_HEADER_SIZE = 8 bytes
-	 * - GOODIX_BERLIN_TOUCH_SIZE * 2 = 16 bytes
-	 * - GOODIX_BERLIN_CHECKLSUM_SIZE = 2 bytes
-	 * For a total of 26 bytes.
-	 *
-	 * If only a single finger is reported, we will read 8 bytes more than
-	 * needed:
-	 * - bytes 0-7:   Header (GOODIX_BERLIN_HEADER_SIZE)
-	 * - bytes 8-15:  Finger 0 Data
-	 * - bytes 24-25: Checksum
-	 * - bytes 18-25: Unused 8 bytes
-	 *
-	 * If 2 fingers are reported, we would have read the exact needed
-	 * amount of data and checksum would be at the end of the buffer:
-	 * - bytes 0-7:   Header (GOODIX_BERLIN_HEADER_SIZE)
-	 * - bytes 8-15:  Finger 0 Bytes 0-7
-	 * - bytes 16-23: Finger 1 Bytes 0-7
-	 * - bytes 24-25: Checksum
-	 *
-	 * If more than 2 fingers were reported, the "Checksum" bytes would
-	 * in fact contain part of the next finger data, and then
-	 * goodix_berlin_get_remaining_contacts() would complete the buffer
-	 * with the missing bytes, including the trailing checksum.
-	 * For example, if 3 fingers are reported, then we would do:
-	 * Read 1:
-	 * - bytes 0-7:   Header (GOODIX_BERLIN_HEADER_SIZE)
-	 * - bytes 8-15:  Finger 0 Bytes 0-7
-	 * - bytes 16-23: Finger 1 Bytes 0-7
-	 * - bytes 24-25: Finger 2 Bytes 0-1
-	 * Read 2 (with length of (3 - 2) * 8 = 8 bytes):
-	 * - bytes 26-31: Finger 2 Bytes 2-7
-	 * - bytes 32-33: Checksum
+	/* Prefetch the header, two points, and space for the checksum.
+	 * For more than two points, the last two bytes start the third point.
+	 * goodix_berlin_get_remaining_contacts() reads the rest of the frame.
 	 */
 	error = regmap_raw_read(cd->regmap, cd->touch_data_addr,
 				&cd->event,
 				GOODIX_BERLIN_HEADER_SIZE +
-					2 * GOODIX_BERLIN_TOUCH_SIZE +
+					2 * cd->point_size +
 					GOODIX_BERLIN_CHECKSUM_SIZE);
 	if (error) {
 		dev_warn_ratelimited(cd->dev,

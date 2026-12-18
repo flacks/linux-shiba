@@ -291,18 +291,17 @@ config SHIBA_SPI_ADAPTER
 	select EXYNOS_USI
 	help
 	  Split the bootloader-fixed spi@111D0000 node into a bounded USI
-	  parent and an SPI child on Pixel 8, and leave the bus without
-	  children. The touchscreen is bound by a later, separately reviewed
-	  step. No SPI FIFO access, clock-rate change or client is added.
+	  parent and an SPI child on Pixel 8. Preserve the SPI20 pad mux
+	  inherited from firmware.
 	  Leave disabled outside this bounded bring-up experiment.
 
 config SHIBA_TOUCH_PROBE
-	bool "Read-only Shiba touch identification probe"
-	depends on ARM64 && ARCH_EXYNOS && OF && SPI && GPIOLIB
+	bool "Shiba Goodix Berlin-D touch identification probe"
+	depends on SHIBA_SPI_ADAPTER && GPIOLIB && REGULATOR
 	help
-	  On the SPI20 child created by the Shiba adapter, request only the
-	  touch IRQ pin and perform one bounded READ_ONE_EVENT with the stock
-	  sec_ts frame. No reset line, rail, mode write or IRQ handling.
+	  Power and release reset on the Goodix Berlin-D touchscreen
+	  described by the signed Shiba tree. Confirm the device over SPI20
+	  and validate its firmware version checksum.
 	  Leave disabled outside this bounded bring-up diagnostic.
 
 config SHIBA_PERIC1_CLOCK_SNAPSHOT

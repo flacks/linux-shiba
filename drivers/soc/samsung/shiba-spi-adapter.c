@@ -2,17 +2,16 @@
 /*
  * Zuma USI2_HSI0 SPI topology for the Shiba touch controller.
  *
- * The bootloader-fixed tree keeps spi@111D0000 disabled behind a flat USI
- * consumer. Split it into a bounded USI parent (0x111d0000/0x1000) and an
- * SPI child (0x111d0000/0xc0), disable the stock node, and leave the bus
- * without children: the touchscreen is a later, separately reviewed step.
- * No SPI FIFO access, no register writes outside the USI mode, no clock
- * rate change and no client binding.
+ * Split the stock spi@111D0000 node into a bounded USI parent and SPI
+ * child. Preserve the inherited SPI20 pad mux and use the signed Goodix
+ * node's supply and GPIO wiring for the Goodix touchscreen.
  */
 
 #define pr_fmt(fmt) "shiba-spi-adapter: " fmt
 
+#include <dt-bindings/gpio/gpio.h>
 #include <linux/init.h>
+#include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -20,15 +19,16 @@
 #include <linux/ioport.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/shiba.h>
 
 #define SHIBA_SPI20_BASE	0x111d0000
 #define SHIBA_SPI20_USI_SIZE	0x1000
 #define SHIBA_SPI20_CHILD_SIZE	0xc0
 #define SHIBA_SPI20_USI_OFFSET	0x101c
 #define SHIBA_SPI20_IRQ		408
-/* GPN0-0 carries the touch IRQ; it is an EINTW bank in the signed tree. */
-#define SHIBA_TOUCH_IRQ_PHANDLE	0x2bf
+/* GPN0-0 carries the touch IRQ and GPP21-2 carries reset. */
 #define SHIBA_TOUCH_IRQ_PIN	0
+#define SHIBA_TOUCH_RESET_PIN	2
 
 static struct of_changeset shiba_spi_changes;
 static bool shiba_spi_ready;
@@ -72,7 +72,126 @@ static int __init shiba_spi_update_status(struct device_node *np,
 					   status);
 }
 
+static int __init shiba_spi_add_touch_cs(struct of_changeset *cs,
+					struct device_node *touch,
+					struct device_node *stock,
+					bool required)
+{
+	struct device_node *data __free(device_node) = of_get_child_by_name(stock, "controller-data");
+	struct device_node *active __free(device_node) = NULL;
+	u32 mode, delay;
+
+	/* SPI20 uses the signed zero-delay manual CS sequence. */
+	if (!data || of_property_read_u32(data, "samsung,spi-chip-select-mode", &mode) || mode)
+		return required ? -EINVAL : 0;
+	if (of_find_property(data, "cs-clock-delay", NULL) &&
+	    (of_property_read_u32(data, "cs-clock-delay", &delay) || delay))
+		return required ? -EINVAL : 0;
+
+	active = of_changeset_create_node(cs, touch, "controller-data");
+	if (!active)
+		return -ENOMEM;
+	return of_changeset_add_prop_u32(cs, active, "samsung,spi-chip-select-mode", mode);
+}
+
+static int __init shiba_spi_add_touch_input(struct of_changeset *cs,
+					   struct device_node *touch,
+					   struct device_node *stock,
+					   const u32 irq[3])
+{
+	struct device_node *bank __free(device_node) = of_find_node_by_phandle(irq[0]);
+	/* The signed bank uses three cells. The IRQ domain consumes the first two. */
+	const u32 spec[] = { irq[0], irq[1], IRQ_TYPE_EDGE_FALLING, 0 };
+	u32 irq_type, cells, max_x, max_y;
+	int ret;
+
+	if (!of_node_name_eq(bank, "gpn0") ||
+	    !of_property_read_bool(bank, "interrupt-controller") ||
+	    of_property_read_u32(bank, "#interrupt-cells", &cells) || cells != 3 ||
+	    of_property_read_u32(stock, "goodix,irq-flags", &irq_type) ||
+	    irq_type != IRQ_TYPE_EDGE_FALLING ||
+	    of_property_read_u32(stock, "goodix,panel-max-x", &max_x) ||
+	    of_property_read_u32(stock, "goodix,panel-max-y", &max_y) ||
+	    !max_x || max_x > U16_MAX || !max_y || max_y > U16_MAX)
+		return -EINVAL;
+
+	ret = of_changeset_add_prop_u32_array(cs, touch, "interrupts-extended",
+					     spec, ARRAY_SIZE(spec));
+	/* Vendor maxima are inclusive, while the generic binding takes sizes. */
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, "touchscreen-size-x", max_x + 1);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, "touchscreen-size-y", max_y + 1);
+	return ret;
+}
+
+static int __init shiba_spi_add_touch(struct of_changeset *cs,
+				     struct device_node *spi, struct device_node *old)
+{
+	const bool input = IS_ENABLED(CONFIG_TOUCHSCREEN_GOODIX_BERLIN_SPI);
+	struct device_node *stock __free(device_node) =
+		of_get_compatible_child(old, "goodix,brl-d");
+	struct device_node *vdd __free(device_node) = NULL;
+	struct device_node *avdd __free(device_node) = NULL;
+	struct device_node *touch __free(device_node) = NULL;
+	u32 reset[3], irq[3], reg, rate = 1000000;
+	int ret;
+
+	if (!of_device_is_available(stock) ||
+	    of_property_read_u32(stock, "reg", &reg) || reg)
+		return -EINVAL;
+
+	vdd = of_parse_phandle(stock, "vdd-supply", 0);
+	avdd = of_parse_phandle(stock, "avdd-supply", 0);
+	if (!of_device_is_available(vdd) || !of_node_name_eq(vdd, "LDO25M") ||
+	    !of_device_is_available(avdd) || !of_node_name_eq(avdd, "LDO4M"))
+		return -EINVAL;
+
+	if (of_property_read_u32_array(stock, "goodix,reset-gpio", reset, ARRAY_SIZE(reset)) ||
+	    of_property_read_u32_array(stock, "goodix,irq-gpio", irq, ARRAY_SIZE(irq)) ||
+	    !reset[0] || reset[1] != SHIBA_TOUCH_RESET_PIN ||
+	    !irq[0] || irq[1] != SHIBA_TOUCH_IRQ_PIN)
+		return -EINVAL;
+
+	/* The qualified divider gives a fixed 6.24 MHz on the actual wire path. */
+	if (input && (of_property_read_u32(stock, "spi-max-frequency", &rate) ||
+		      rate < 6240000))
+		return -EINVAL;
+
+	/* The vendor driver drives raw levels: low asserts reset. */
+	reset[2] = GPIO_ACTIVE_LOW;
+	touch = of_changeset_create_node(cs, spi, input ? "touchscreen@0" : "touch@0");
+	if (!touch)
+		return -ENOMEM;
+
+	ret = of_changeset_add_prop_string(cs, touch, "compatible",
+					  input ? "goodix,gt9916" : "shiba,touch-probe");
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, "reg", reg);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, "spi-max-frequency", rate);
+	if (!ret)
+		ret = of_changeset_add_prop_u32_array(cs, touch, "reset-gpios",
+						     reset, ARRAY_SIZE(reset));
+	if (!ret) {
+		if (input)
+			ret = shiba_spi_add_touch_input(cs, touch, stock, irq);
+		else
+			ret = of_changeset_add_prop_u32_array(cs, touch, "irq-gpios",
+							     irq, ARRAY_SIZE(irq));
+	}
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, input ? "vddio-supply" : "vdd-supply",
+					      vdd->phandle);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, touch, "avdd-supply", avdd->phandle);
+	if (!ret)
+		ret = shiba_spi_add_touch_cs(cs, touch, stock, input);
+	return ret;
+}
+
 static int __init shiba_spi_add_usi(struct device_node *root,
+				    struct device_node *old,
 				    struct device_node *sysreg,
 				    struct device_node *clock, u32 irq_spi)
 {
@@ -86,7 +205,7 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 	const u32 sysreg_args[] = { sysreg->phandle, SHIBA_SPI20_USI_OFFSET };
 	const u32 irq[] = { 0, irq_spi, 4, 0 };
 	struct of_changeset *cs = &shiba_spi_changes;
-	struct device_node *usi, *spi, *touch;
+	struct device_node *usi, *spi;
 	int ret;
 
 	usi = of_changeset_create_node(cs, root, "usi@111d00c0");
@@ -134,28 +253,10 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 		ret = of_changeset_add_prop_string_array(cs, spi, "clock-names", spi_names, 2);
 	if (!ret)
 		ret = of_changeset_add_prop_u32_array(cs, spi, "interrupts", irq, ARRAY_SIZE(irq));
-	/*
-	 * One read-only identification child. It names only the IRQ pin so the
-	 * probe driver never touches the shared reset line or the touch rails.
-	 */
-	if (!ret)
-		touch = of_changeset_create_node(cs, spi, "touch@0");
-	else
-		touch = NULL;
-	if (!ret && !touch)
-		ret = -ENOMEM;
-	if (!ret)
-		ret = of_changeset_add_prop_string(cs, touch, "compatible", "shiba,touch-probe");
-	if (!ret)
-		ret = of_changeset_add_prop_u32(cs, touch, "reg", 0);
-	if (!ret)
-		ret = of_changeset_add_prop_u32(cs, touch, "spi-max-frequency", 1000000);
-	if (!ret)
-		ret = of_changeset_add_prop_u32_array(cs, touch, "irq-gpios",
-						     (const u32[]){ SHIBA_TOUCH_IRQ_PHANDLE,
-								    SHIBA_TOUCH_IRQ_PIN }, 2);
-	if (touch)
-		of_node_put(touch);
+	/* The signed SPI20 node leaves pinctrl empty. SPI11's group uses reset. */
+	if (!ret && (IS_ENABLED(CONFIG_TOUCHSCREEN_GOODIX_BERLIN_SPI) ||
+		     IS_ENABLED(CONFIG_SHIBA_TOUCH_PROBE)))
+		ret = shiba_spi_add_touch(cs, spi, old);
 	/* The changeset entries own references, including on construction failure. */
 	of_node_put(spi);
 	of_node_put(usi);
@@ -226,7 +327,7 @@ static int __init shiba_spi20_adapter_init(void)
 	ret = shiba_spi_update_status(old, "disabled");
 	if (ret)
 		goto destroy;
-	ret = shiba_spi_add_usi(root, sysreg, clock, irq_spi);
+	ret = shiba_spi_add_usi(root, old, sysreg, clock, irq_spi);
 	if (ret)
 		goto destroy;
 	/* A failed apply leaves an uncertain tree: stop this RAM boot. */
@@ -234,7 +335,7 @@ static int __init shiba_spi20_adapter_init(void)
 	if (ret)
 		panic("shiba-spi-adapter: DT apply failed: %d", ret);
 	shiba_spi_ready = true;
-	pr_info("USI2_HSI0 topology installed; SPI20 has no children\n");
+	pr_info("USI2_HSI0 topology installed with inherited SPI20 pad mux\n");
 	ret = 0;
 	goto put_irq;
 destroy:

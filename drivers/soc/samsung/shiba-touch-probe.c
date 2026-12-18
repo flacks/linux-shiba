@@ -1,113 +1,208 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * Read-only S6SY79x touch identification over the Shiba SPI20 controller.
- *
- * After the SPI controller probed, the adapter adds one child with a
- * dedicated compatible. This driver requests only the touch IRQ pin
- * (GPN0-0, input) and performs one bounded READ_ONE_EVENT using the frame
- * from the stock sec_ts driver: a 7-byte request (0xAA, 0, 1, len_hi,
- * len_lo, reg, checksum) followed by a read of len + 8 bytes whose reply
- * echoes the register and carries the payload at offset 7.
- *
- * No reset line, rail, mode write, IRQ request or event handling is added.
- */
+/* Powered Goodix Berlin-D identification over Shiba SPI20. */
 
-#define pr_fmt(fmt) "shiba-touch-probe: " fmt
-
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
-#include <linux/kernel.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 #include <linux/spi/spi.h>
+#include <linux/unaligned.h>
 
-#define SHIBA_TOUCH_SYNC		0xaa
-#define SHIBA_TOUCH_READ_HEADER	7
-#define SHIBA_TOUCH_CMD_OK	0x00
-#define SHIBA_TOUCH_READ_ONE	0x60
-#define SHIBA_TOUCH_EVENT_SIZE	8
-#define SHIBA_TOUCH_MAX_READ	64
+#define SHIBA_GOODIX_READ		0xf1
+#define SHIBA_GOODIX_WRITE		0xf0
+#define SHIBA_GOODIX_CMD_LEN		5
+#define SHIBA_GOODIX_READ_DUMMY		3
+#define SHIBA_GOODIX_BOOTOPTION		0x10000
+#define SHIBA_GOODIX_FW_ADDR		0x10014
+#define SHIBA_GOODIX_FW_VERSION_LEN	28
+#define SHIBA_GOODIX_CONFIRM_LEN	8
+#define SHIBA_GOODIX_CONFIRM_BYTE	0xaa
 
-static int shiba_touch_read(struct spi_device *spi, u8 reg, u8 *data, u8 len)
+static void shiba_goodix_check_loopback(struct spi_device *spi)
 {
-	u8 request[SHIBA_TOUCH_READ_HEADER];
-	u8 reply[SHIBA_TOUCH_READ_HEADER + SHIBA_TOUCH_MAX_READ + 1];
-	unsigned int read_len, i;
-	u8 checksum = 0;
-	struct spi_transfer xfers[1] = { };
-	struct spi_message message;
+	const size_t len = SHIBA_GOODIX_CMD_LEN + SHIBA_GOODIX_CONFIRM_LEN;
+	const u32 mode = spi->mode;
+	struct spi_transfer transfer = { .len = len };
+	u8 *buf __free(kfree) = NULL;
 	int ret;
 
-	if (!len || len > SHIBA_TOUCH_MAX_READ)
-		return -EINVAL;
-	request[0] = SHIBA_TOUCH_SYNC;
-	request[1] = 0;
-	request[2] = 1;
-	request[3] = 0;
-	request[4] = len;
-	request[5] = reg;
-	for (i = 0; i < 6; i++)
-		checksum += request[i];
-	request[6] = checksum;
-	read_len = (len + SHIBA_TOUCH_READ_HEADER + 1 + 3) & ~3;
+	if (!(spi->controller->mode_bits & SPI_LOOP)) {
+		dev_warn(&spi->dev, "SPI controller loopback unavailable\n");
+		return;
+	}
 
-	spi_message_init(&message);
-	xfers[0].tx_buf = request;
-	xfers[0].len = sizeof(request);
-	spi_message_add_tail(&xfers[0], &message);
-	ret = spi_sync(spi, &message);
+	buf = kzalloc(2 * len, GFP_KERNEL);
+	if (!buf) {
+		dev_warn(&spi->dev, "SPI controller loopback buffer unavailable\n");
+		return;
+	}
+
+	memset(buf, 0xa5, len);
+	transfer.tx_buf = buf;
+	transfer.rx_buf = buf + len;
+	/* The probe owns the device and s3c64xx applies mode per transfer. */
+	spi->mode = mode | SPI_LOOP;
+	ret = spi_sync_transfer(spi, &transfer, 1);
+	spi->mode = mode;
+	if (ret)
+		dev_warn(&spi->dev, "SPI controller loopback failed: %d\n", ret);
+	else if (memcmp(buf, transfer.rx_buf, len))
+		dev_warn(&spi->dev, "SPI controller loopback mismatch: %*ph\n",
+			 (int)len, transfer.rx_buf);
+	else
+		dev_info(&spi->dev, "SPI controller loopback echoed all %zu bytes\n", len);
+}
+
+static int shiba_goodix_read(struct spi_device *spi, u32 address,
+			     u8 *data, size_t len)
+{
+	const size_t prefix = SHIBA_GOODIX_CMD_LEN + SHIBA_GOODIX_READ_DUMMY;
+	u8 *buf __free(kfree) = kzalloc(prefix + len, GFP_KERNEL);
+	struct spi_transfer transfer = {
+		.tx_buf = buf,
+		.rx_buf = buf,
+		.len = prefix + len,
+	};
+	int ret;
+
+	if (!buf)
+		return -ENOMEM;
+
+	buf[0] = SHIBA_GOODIX_READ;
+	put_unaligned_be32(address, buf + 1);
+	memset(buf + SHIBA_GOODIX_CMD_LEN, 0xff, SHIBA_GOODIX_READ_DUMMY);
+	ret = spi_sync_transfer(spi, &transfer, 1);
 	if (ret)
 		return ret;
 
-	memset(reply, 0, sizeof(reply));
-	spi_message_init(&message);
-	xfers[0].tx_buf = NULL;
-	xfers[0].rx_buf = reply;
-	xfers[0].len = read_len;
-	spi_message_add_tail(&xfers[0], &message);
-	ret = spi_sync(spi, &message);
-	if (ret)
-		return ret;
-
-	checksum = 0;
-	for (i = 0; i < (unsigned int)SHIBA_TOUCH_READ_HEADER + len; i++)
-		checksum += reply[i];
-	pr_info("request_reg=%02x reply=%*ph echoed=%02x command=%02x checksum=%02x ok=%d\n",
-		reg, SHIBA_TOUCH_READ_HEADER + len + 1, reply,
-		reply[5], reply[6], checksum,
-		reply[0] == SHIBA_TOUCH_SYNC && reply[5] == reg &&
-		reply[6] == SHIBA_TOUCH_CMD_OK &&
-		checksum == reply[SHIBA_TOUCH_READ_HEADER + len]);
-	if (reply[0] != SHIBA_TOUCH_SYNC || reply[5] != reg)
-		return -EIO;
-	memcpy(data, reply + SHIBA_TOUCH_READ_HEADER, len);
+	memcpy(data, buf + prefix, len);
 	return 0;
+}
+
+static int shiba_goodix_confirm(struct spi_device *spi)
+{
+	u8 reply[SHIBA_GOODIX_CONFIRM_LEN];
+	const size_t len = SHIBA_GOODIX_CMD_LEN + sizeof(reply);
+	u8 *tx __free(kfree) = kmalloc(len, GFP_KERNEL);
+	int tries, ret;
+
+	if (!tx)
+		return -ENOMEM;
+
+	tx[0] = SHIBA_GOODIX_WRITE;
+	put_unaligned_be32(SHIBA_GOODIX_BOOTOPTION, tx + 1);
+	memset(tx + SHIBA_GOODIX_CMD_LEN, SHIBA_GOODIX_CONFIRM_BYTE, sizeof(reply));
+
+	for (tries = 0; tries < 3; tries++) {
+		ret = spi_write(spi, tx, len);
+		if (ret)
+			return ret;
+
+		ret = shiba_goodix_read(spi, SHIBA_GOODIX_BOOTOPTION, reply, sizeof(reply));
+		if (ret)
+			return ret;
+
+		if (!memcmp(reply, tx + SHIBA_GOODIX_CMD_LEN, sizeof(reply))) {
+			dev_info(&spi->dev, "Goodix confirmation matched %*ph\n",
+				 (int)sizeof(reply), reply);
+			return 0;
+		}
+
+		usleep_range(5000, 5100);
+	}
+
+	dev_err(&spi->dev, "Goodix confirmation mismatch: %*ph\n",
+		(int)sizeof(reply), reply);
+	return -ENODEV;
+}
+
+static int shiba_goodix_read_version(struct spi_device *spi)
+{
+	u8 version[SHIBA_GOODIX_FW_VERSION_LEN];
+	const size_t payload_len = sizeof(version) - sizeof(u16);
+	bool valid_data = false;
+	u16 checksum = 0;
+	size_t i;
+	int ret;
+
+	ret = shiba_goodix_read(spi, SHIBA_GOODIX_FW_ADDR, version, sizeof(version));
+	if (ret)
+		return ret;
+
+	/* The Berlin-D version record ends in a little-endian byte sum. */
+	for (i = 0; i < payload_len; i++) {
+		checksum += version[i];
+		valid_data |= version[i] != 0 && version[i] != 0xff;
+	}
+	if (!valid_data || checksum != get_unaligned_le16(version + payload_len))
+		return -EBADMSG;
+
+	dev_info(&spi->dev, "Goodix Berlin-D firmware version %*ph\n",
+		 (int)sizeof(version), version);
+	return 0;
+}
+
+static void shiba_touch_assert_reset(void *data)
+{
+	gpiod_set_value_cansleep(data, 1);
 }
 
 static int shiba_touch_probe(struct spi_device *spi)
 {
-	struct gpio_desc *irq;
-	u8 event[SHIBA_TOUCH_EVENT_SIZE];
+	struct device *dev = &spi->dev;
+	struct gpio_desc *irq, *reset;
 	int ret;
 
-	irq = devm_gpiod_get(&spi->dev, "irq", GPIOD_IN);
-	if (IS_ERR(irq)) {
-		ret = PTR_ERR(irq);
-		pr_err("IRQ pin unavailable: %d\n", ret);
+	irq = devm_gpiod_get(dev, "irq", GPIOD_IN);
+	if (IS_ERR(irq))
+		return dev_err_probe(dev, PTR_ERR(irq), "failed to get IRQ GPIO\n");
+
+	reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(reset))
+		return dev_err_probe(dev, PTR_ERR(reset), "failed to assert reset\n");
+
+	/* These supplies are required. Optional lookup rejects dummy regulators. */
+	ret = devm_regulator_get_enable_optional(dev, "vdd");
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to enable vdd\n");
+	usleep_range(3000, 3100);
+
+	ret = devm_regulator_get_enable_optional(dev, "avdd");
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to enable avdd\n");
+	usleep_range(15000, 15100);
+
+	/* Assert reset before devres turns either rail off. */
+	ret = devm_add_action_or_reset(dev, shiba_touch_assert_reset, reset);
+	if (ret)
 		return ret;
-	}
-	pr_info("IRQ pin level=%d\n", gpiod_get_value_cansleep(irq));
-	ret = shiba_touch_read(spi, SHIBA_TOUCH_READ_ONE, event, sizeof(event));
-	if (ret) {
-		pr_err("one event read failed: %d\n", ret);
-		return ret;
-	}
-	pr_info("one event read ok: event_id=%02x touch_state=%u complete\n",
-		event[0] & 0x03, event[0] >> 6);
+
+	/* Keep the Goodix in reset during the internal controller check. */
+	shiba_goodix_check_loopback(spi);
+
+	ret = gpiod_set_value_cansleep(reset, 0);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to release reset\n");
+	usleep_range(4000, 4100);
+	dev_info(dev, "Goodix supplies enabled, reset released, IRQ level %d\n",
+		 gpiod_get_value_cansleep(irq));
+
+	ret = shiba_goodix_confirm(spi);
+	if (ret)
+		return dev_err_probe(dev, ret, "Goodix device confirmation failed\n");
+
+	msleep(100);
+	ret = shiba_goodix_read_version(spi);
+	if (ret)
+		return dev_err_probe(dev, ret, "Goodix firmware version read failed\n");
+
 	return 0;
 }
 
 static const struct spi_device_id shiba_touch_id[] = {
-	{ .name = "shiba-touch-probe" },
+	{ .name = "touch-probe" },
 	{ }
 };
 MODULE_DEVICE_TABLE(spi, shiba_touch_id);
@@ -128,5 +223,5 @@ static struct spi_driver shiba_touch_driver = {
 };
 module_spi_driver(shiba_touch_driver);
 
-MODULE_DESCRIPTION("Read-only Shiba touch identification probe");
+MODULE_DESCRIPTION("Powered Shiba Goodix Berlin-D identification probe");
 MODULE_LICENSE("GPL");

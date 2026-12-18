@@ -2,6 +2,8 @@
 #ifndef __LINUX_SOC_SAMSUNG_SHIBA_H
 #define __LINUX_SOC_SAMSUNG_SHIBA_H
 
+#include <linux/errno.h>
+#include <linux/stddef.h>
 #include <linux/types.h>
 
 #ifdef CONFIG_SHIBA_HSI0_CLOCK_SNAPSHOT
@@ -31,5 +33,67 @@ static inline bool shiba_spi20_adapter_ready(void)
 }
 #endif
 
+struct device;
+struct shiba_spi20_clock_trace;
+
+struct shiba_spi20_top_snapshot {
+	u32 mux, div, gate;
+	u32 pll_con3, pll_con8;
+	u32 oscillator;
+};
+
+#if defined(CONFIG_SHIBA_INHERITED_CLOCKS) && defined(CONFIG_SHIBA_SPI_ADAPTER)
+int shiba_spi20_top_sample(struct shiba_spi20_top_snapshot *snapshot);
+#else
+static inline int shiba_spi20_top_sample(struct shiba_spi20_top_snapshot *snapshot)
+{
+	return -ENODEV;
+}
+#endif
+
+enum shiba_spi20_clock_phase {
+	SHIBA_SPI20_CLOCK_BEFORE,
+	SHIBA_SPI20_CLOCK_START,
+	SHIBA_SPI20_CLOCK_END,
+};
+
+#ifdef CONFIG_SHIBA_SPI_ADAPTER
+struct shiba_spi20_clock_trace *shiba_spi20_clock_init(struct device *dev,
+						      resource_size_t spi_base);
+int shiba_spi20_clock_prepare(struct shiba_spi20_clock_trace *trace, struct device *dev);
+int shiba_spi20_clock_restore(struct shiba_spi20_clock_trace *trace, struct device *dev);
+void shiba_spi20_clock_sample(struct shiba_spi20_clock_trace *trace,
+			      enum shiba_spi20_clock_phase phase);
+void shiba_spi20_clock_report(struct shiba_spi20_clock_trace *trace,
+			      struct device *dev, u32 mode, unsigned int len);
+#else
+static inline struct shiba_spi20_clock_trace *
+shiba_spi20_clock_init(struct device *dev, resource_size_t spi_base)
+{
+	return NULL;
+}
+
+static inline int shiba_spi20_clock_prepare(struct shiba_spi20_clock_trace *trace,
+					    struct device *dev)
+{
+	return -ENODEV;
+}
+
+static inline int shiba_spi20_clock_restore(struct shiba_spi20_clock_trace *trace,
+					    struct device *dev)
+{
+	return 0;
+}
+
+static inline void shiba_spi20_clock_sample(struct shiba_spi20_clock_trace *trace,
+					   enum shiba_spi20_clock_phase phase)
+{
+}
+
+static inline void shiba_spi20_clock_report(struct shiba_spi20_clock_trace *trace,
+					   struct device *dev, u32 mode, unsigned int len)
+{
+}
+#endif
 
 #endif

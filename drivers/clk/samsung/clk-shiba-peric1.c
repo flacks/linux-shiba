@@ -15,6 +15,7 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of_address.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 
@@ -50,16 +51,17 @@ struct shiba_peric1 {
 	struct shiba_inherited_clk wdt_clocks[2];
 };
 
+static const u32 shiba_pll_offsets[] = { 0x14c, 0x1cc, 0x20c, 0x24c };
+
 static void shiba_read_state(struct shiba_peric1 *cmu,
 			     struct shiba_peric1_state *s)
 {
-	static const u32 pll_offsets[] = { 0x14c, 0x1cc, 0x20c, 0x24c };
 	static const u32 user_offsets[] = { 0x640, 0x610 };
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(pll_offsets); i++) {
-		s->pll[i][0] = readl(cmu->top + pll_offsets[i]);
-		s->pll[i][1] = readl(cmu->top + pll_offsets[i] + 0x14);
+	for (i = 0; i < ARRAY_SIZE(shiba_pll_offsets); i++) {
+		s->pll[i][0] = readl(cmu->top + shiba_pll_offsets[i]);
+		s->pll[i][1] = readl(cmu->top + shiba_pll_offsets[i] + 0x14);
 	}
 	for (i = 0; i < 2; i++) {
 		s->mux[i] = readl(cmu->top + 0x10f4 + i * 4);
@@ -125,12 +127,11 @@ static const struct clk_ops shiba_clock_ops = {
 static void shiba_wdt_read_state(struct shiba_peric1 *cmu,
 				 struct shiba_wdt_clock_state *s)
 {
-	static const u32 pll_offsets[] = { 0x14c, 0x1cc, 0x20c, 0x24c };
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(pll_offsets); i++) {
-		s->pll[i][0] = readl(cmu->top + pll_offsets[i]);
-		s->pll[i][1] = readl(cmu->top + pll_offsets[i] + 0x14);
+	for (i = 0; i < ARRAY_SIZE(shiba_pll_offsets); i++) {
+		s->pll[i][0] = readl(cmu->top + shiba_pll_offsets[i]);
+		s->pll[i][1] = readl(cmu->top + shiba_pll_offsets[i] + 0x14);
 	}
 	s->top_mux = readl(cmu->top + 0x10d0);
 	s->top_div = readl(cmu->top + 0x18c4);
@@ -523,6 +524,8 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 	if (wdt_consumer)
 		dev_info(dev, "inherited CL0 clocks: source=%lu pclk=%lu; lookup/enable passed; no clock writes\n",
 			 wdt_rates[SHIBA_WDT_SOURCE], wdt_rates[SHIBA_WDT_BUS]);
+	if (IS_ENABLED(CONFIG_SHIBA_SPI_ADAPTER))
+		platform_set_drvdata(pdev, cmu);
 put_consumer:
 	of_node_put(wdt_consumer);
 	of_node_put(consumer);
@@ -541,4 +544,54 @@ static struct platform_driver shiba_peric1_driver = {
 		.of_match_table = shiba_peric1_match,
 	},
 };
+
+#ifdef CONFIG_SHIBA_SPI_ADAPTER
+static void shiba_read_spi20_top(struct shiba_peric1 *cmu,
+				struct shiba_spi20_top_snapshot *snapshot)
+{
+	u32 pll;
+
+	snapshot->mux = readl(cmu->top + 0x1098);
+	snapshot->div = readl(cmu->top + 0x1890);
+	snapshot->gate = readl(cmu->top + 0x20c0);
+	pll = shiba_pll_offsets[snapshot->mux & 3];
+	snapshot->pll_con3 = readl(cmu->top + pll);
+	snapshot->pll_con8 = readl(cmu->top + pll + 0x14);
+	snapshot->oscillator = cmu->oscillator;
+}
+
+int shiba_spi20_top_sample(struct shiba_spi20_top_snapshot *snapshot)
+{
+	struct shiba_spi20_top_snapshot before;
+	struct shiba_peric1 *cmu;
+	struct platform_device *pdev;
+	struct device_node *node;
+	int ret = -ENODEV;
+
+	node = of_find_node_by_path("/clock-controller@26040000");
+	if (!node)
+		return -ENODEV;
+	pdev = of_find_device_by_node(node);
+	of_node_put(node);
+	if (!pdev)
+		return -ENODEV;
+
+	/* Pin the existing mapping against unbind without waiting in the SPI path. */
+	if (!device_trylock(&pdev->dev)) {
+		ret = -EAGAIN;
+		goto put_provider;
+	}
+	cmu = platform_get_drvdata(pdev);
+	if (pdev->dev.driver == &shiba_peric1_driver.driver && cmu) {
+		shiba_read_spi20_top(cmu, &before);
+		shiba_read_spi20_top(cmu, snapshot);
+		ret = memcmp(&before, snapshot, sizeof(before)) ? -EAGAIN : 0;
+	}
+	device_unlock(&pdev->dev);
+put_provider:
+	put_device(&pdev->dev);
+	return ret;
+}
+#endif
+
 builtin_platform_driver(shiba_peric1_driver);
