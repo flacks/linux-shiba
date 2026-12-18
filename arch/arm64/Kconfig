@@ -2539,6 +2539,14 @@ config CMDLINE_FROM_BOOTLOADER
 	  the boot loader doesn't provide any, the default kernel command
 	  string provided in CMDLINE will be used.
 
+config CMDLINE_EXTEND
+	bool "Append the default kernel string to the bootloader arguments"
+	depends on OF
+	help
+	  Use the generic OF command-line append path. The bootloader's
+	  arguments come first. Very early arm64 ID register overrides
+	  still use the firmware command line.
+
 config CMDLINE_FORCE
 	bool "Always use the default kernel command string"
 	help
