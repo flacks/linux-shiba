@@ -201,7 +201,11 @@ static int shiba_attach_identity(struct shiba_attach *a, bool present)
 	    last[1] & (TCPC_POWER_STATUS_SOURCING_VBUS | TCPC_POWER_STATUS_UNINIT))
 		return -ENOLINK;
 	if (present) {
-		if (last[0] != 0x13 || !(last[1] & TCPC_POWER_STATUS_VBUS_PRES) ||
+		/* Require the same Rp on exactly one pin in either orientation. */
+		if (last[0] != (TCPC_CC_STATUS_TERM | TCPC_CC_STATUS_CC1) &&
+		    last[0] != (TCPC_CC_STATUS_TERM | TCPC_CC_STATUS_CC2))
+			return -ENOLINK;
+		if (!(last[1] & TCPC_POWER_STATUS_VBUS_PRES) ||
 		    sw != 9 || (bc & BIT(6)) || ((bc & 3) != 1 && (bc & 3) != 2))
 			return -ENOLINK;
 		a->initial_cc = last[0];
