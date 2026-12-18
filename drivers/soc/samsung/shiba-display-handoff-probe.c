@@ -16,6 +16,7 @@
 #include <linux/kernel.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/soc/samsung/shiba.h>
 #include <linux/timekeeping.h>
 
 #define SHIBA_DPP0_BASE		0x19900000
@@ -130,6 +131,15 @@ static int __init shiba_display_handoff_probe_init(void)
 			for (j = 0; j < regions[i].count; j++)
 				values[i][j] = readl(regions[i].base +
 						     regions[i].offsets[j]);
+#ifdef CONFIG_SHIBA_STOCK_SIMPLEFB
+		if (values[0][0] || !shiba_scanout_matches(values[0][1]) ||
+		    values[0][2] || values[0][3] ||
+		    values[1][0] != SHIBA_DECON_RUNNING ||
+		    values[1][1] != SHIBA_TRIG_INHERITED) {
+			ret = -EINVAL;
+			goto cleanup;
+		}
+#endif
 		for (i = 0; i < ARRAY_SIZE(regions); i++)
 			for (j = 0; j < regions[i].count; j++)
 				pr_info("sample=%u uptime_ms=%llu block=%s offset=%04x value=%08x\n",
@@ -142,6 +152,11 @@ static int __init shiba_display_handoff_probe_init(void)
 					   values[1][1]);
 	if (ret)
 		goto cleanup;
+#ifdef CONFIG_SHIBA_STOCK_SIMPLEFB
+	ret = shiba_register_scanout();
+	if (ret)
+		goto cleanup;
+#endif
 #else
 	pr_info("complete; 2 samples, 6 registers; no display writes\n");
 #endif

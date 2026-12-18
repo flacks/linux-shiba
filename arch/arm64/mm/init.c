@@ -22,6 +22,9 @@
 #include <linux/sort.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
+#ifdef CONFIG_SHIBA_STOCK_SIMPLEFB
+#include <linux/soc/samsung/shiba.h>
+#endif
 #include <linux/dma-direct.h>
 #include <linux/dma-map-ops.h>
 #include <linux/efi.h>
@@ -298,6 +301,9 @@ void __init arm64_memblock_init(void)
 	}
 
 	early_init_fdt_scan_reserved_mem();
+#ifdef CONFIG_SHIBA_STOCK_SIMPLEFB
+	shiba_reserve_scanout();
+#endif
 }
 
 void __init bootmem_init(void)

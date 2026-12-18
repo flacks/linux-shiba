@@ -283,6 +283,17 @@ config SHIBA_DISPLAY_TRIGGER_UNMASK
 	  region and simple-framebuffer. Leave disabled unless a visible
 	  console is the experiment.
 
+config SHIBA_STOCK_SIMPLEFB
+	bool "Use the inherited Shiba scanout with the stock v4 device tree"
+	depends on SHIBA_DISPLAY_TRIGGER_UNMASK && DRM_SIMPLEDRM=y
+	depends on ARM64_4K_PAGES && OF_EARLY_FLATTREE && INITRAMFS_FORCE
+	help
+	  The MP Shiba firmware leaves the display running but omits the
+	  simple framebuffer and its memory reservation from the stock DT.
+	  Exclude the qualified range before paging and publish it only
+	  after the DPP and DECON handoff checks pass. Leave this disabled
+	  for the v2 image with its dedicated display DT.
+
 config SHIBA_DSIM_BRIGHTNESS
 	bool "Shiba inherited DSIM panel brightness"
 	depends on SHIBA_DISPLAY_TRIGGER_UNMASK && DEBUG_FS && !DRM_SAMSUNG_DSIM
