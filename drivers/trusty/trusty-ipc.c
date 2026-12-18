@@ -903,7 +903,14 @@ EXPORT_SYMBOL(tipc_chan_destroy);
 
 /***************************************************************************/
 
+#ifdef CONFIG_SHIBA_KEYMINT_TEST
+#include "shiba-keymint-test.h"
+#endif
+
 struct tipc_dn_chan {
+#ifdef CONFIG_SHIBA_KEYMINT_TEST
+	struct shiba_km_test test;
+#endif
 	int state;
 	struct mutex lock; /* protects rx_msg_queue list and channel state */
 	struct tipc_chan *chan;
@@ -1235,6 +1242,9 @@ static ssize_t tipc_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 		goto out;
 	}
 
+#ifdef CONFIG_SHIBA_KEYMINT_TEST
+	km_test_reply(&dn->test, (u8 *)mb->buf_va + mb->rpos, len);
+#endif
 	if (copy_to_iter(mb_get_data(mb, len), len, iter) != len) {
 		ret = -EFAULT;
 		goto out;
@@ -1250,37 +1260,50 @@ out:
 	return ret;
 }
 
-/* A private copy keeps arbitrary input out of Trusty-shared memory.
- * The only accepted packet is DeviceGetHardwareInfo([0x11, []]).
- */
+/* Inspect a private copy before allocating Trusty-shared memory. */
 static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 {
 	static const u8 request[] = { 0x82, 0x11, 0x80 };
 	struct file *filp = iocb->ki_filp;
 	struct tipc_dn_chan *dn = filp->private_data;
 	struct tipc_msg_buf *txbuf;
+	size_t len = iov_iter_count(iter);
+#ifdef CONFIG_SHIBA_KEYMINT_TEST
+	u8 payload[KM_TEST_MAX];
+	bool allowed;
+#else
 	u8 payload[sizeof(request)];
+#endif
 	int ret;
 
-	if (iov_iter_count(iter) != sizeof(request))
+	if (len < sizeof(request) || len > sizeof(payload))
 		return -EPERM;
-	if (copy_from_iter(payload, sizeof(payload), iter) != sizeof(payload))
+	if (copy_from_iter(payload, len, iter) != len)
 		return -EFAULT;
-	if (memcmp(payload, request, sizeof(request)))
+	if (len != sizeof(request) || memcmp(payload, request, sizeof(request))) {
+#ifdef CONFIG_SHIBA_KEYMINT_TEST
+		mutex_lock(&dn->lock);
+		allowed = km_test_allow(&dn->test, payload, len);
+		mutex_unlock(&dn->lock);
+		if (!allowed)
+			return -EPERM;
+#else
 		return -EPERM;
+#endif
+	}
 
 	txbuf = tipc_chan_get_txbuf_timeout(dn->chan,
 			(filp->f_flags & O_NONBLOCK) ? 0 : TXBUF_TIMEOUT);
 	if (IS_ERR(txbuf))
 		return PTR_ERR(txbuf);
-	if (mb_avail_space(txbuf) < sizeof(request)) {
+	if (mb_avail_space(txbuf) < len) {
 		ret = -EMSGSIZE;
 		goto release;
 	}
-	memcpy(mb_put_data(txbuf, sizeof(request)), request, sizeof(request));
+	memcpy(mb_put_data(txbuf, len), payload, len);
 	ret = tipc_chan_queue_msg(dn->chan, txbuf);
 	if (!ret)
-		return sizeof(request);
+		return len;
 release:
 	tipc_chan_put_txbuf(dn->chan, txbuf);
 	return ret;

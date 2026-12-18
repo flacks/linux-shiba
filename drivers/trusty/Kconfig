@@ -12,3 +12,11 @@ config SHIBA_TRUSTY_TRANSPORT
 	  drivers for a protected KVM USB boot. Expose only the KeyMint
 	  hardware-info operation to privileged userspace. Keep disabled
 	  in ordinary handheld builds.
+
+config SHIBA_KEYMINT_TEST
+	bool "Allow the disposable Shiba KeyMint AES-GCM test"
+	depends on SHIBA_TRUSTY_TRANSPORT && !SHIBA_SLOT_CONFIRM
+	help
+	  Permit the additional test-only key generation and fixed AES-GCM
+	  round trip. Requires a dedicated USB image. Leave off for the
+	  hardware-info query or installed system.
