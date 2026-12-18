@@ -634,6 +634,18 @@ config SHIBA_UFS_ROOT_WRITE
 	  and survives controller reset/reprobe. This does not provision a
 	  filesystem, qualify Android recreation or authorize installation.
 
+config SHIBA_SLOT_CONFIRM
+	bool "Shiba maintenance boot for manual slot B confirmation"
+	depends on SHIBA_UFS_ROOT_WRITE && SHIBA_STOCK_SIMPLEFB
+	depends on CRYPTO_LIB_SHA256=y && BLK_DEV_SD=y
+	help
+	  Allow the operator to confirm the previously tested B image from
+	  a separate maintenance kernel. Require the reviewed DevInfo v3.19
+	  state and an independently saved digest of the whole partition.
+	  Permit at most one kernel-owned 4 KiB write per boot. This records
+	  slot success only. It does not perform Android rollback management.
+	  Leave disabled on normal handheld and recovery kernels.
+
 # There is no need to enable these drivers for ARMv8
 config EXYNOS_ASV_ARM
 	bool "Exynos ASV ARMv7-specific driver extensions" if COMPILE_TEST

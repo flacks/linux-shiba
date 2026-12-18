@@ -196,6 +196,7 @@ scsi_mod-$(CONFIG_BLK_DEV_BSG)	+= scsi_bsg.o
 hv_storvsc-y			:= storvsc_drv.o
 
 sd_mod-objs	:= sd.o
+sd_mod-$(CONFIG_SHIBA_SLOT_CONFIRM) += sd-shiba-confirm.o
 sd_mod-$(CONFIG_BLK_DEV_INTEGRITY) += sd_dif.o
 sd_mod-$(CONFIG_BLK_DEV_ZONED) += sd_zbc.o
 

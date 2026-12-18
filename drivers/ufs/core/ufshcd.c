@@ -3362,7 +3362,8 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	    !ufshcd_shiba_extent_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_gpt_write_allowed(hba, cmd) &&
 	    !ufshcd_shiba_gpt_repair_allowed(hba, cmd) &&
-	    !ufshcd_shiba_root_write_allowed(hba, cmd)) {
+	    !ufshcd_shiba_root_write_allowed(hba, cmd) &&
+	    !shiba_slot_admit(cmd)) {
 		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
 		scsi_done(cmd);
 		return 0;

@@ -2,6 +2,10 @@
 #ifndef _SCSI_DISK_H
 #define _SCSI_DISK_H
 
+#ifdef CONFIG_SHIBA_SLOT_CONFIRM
+extern struct device_attribute dev_attr_shiba_slot_confirm;
+#endif
+
 /*
  * More than enough for everybody ;)  The huge number of majors
  * is a leftover from 16bit dev_t days, we don't really need that

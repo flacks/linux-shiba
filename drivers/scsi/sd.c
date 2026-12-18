@@ -886,6 +886,9 @@ static struct attribute *sd_disk_attrs[] = {
 #if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
 	&dev_attr_shiba_root_write.attr,
 #endif
+#ifdef CONFIG_SHIBA_SLOT_CONFIRM
+	&dev_attr_shiba_slot_confirm.attr,
+#endif
 #if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
 	&dev_attr_shiba_gpt_write.attr,
 #endif

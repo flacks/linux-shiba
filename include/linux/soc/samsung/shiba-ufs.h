@@ -29,6 +29,16 @@ static inline bool shiba_ufs_controller_matches(const struct device *dev)
 bool shiba_ufs_root_write_enabled(void);
 #endif
 
+struct scsi_cmnd;
+#ifdef CONFIG_SHIBA_SLOT_CONFIRM
+bool shiba_slot_admit(struct scsi_cmnd *cmd);
+#else
+static inline bool shiba_slot_admit(struct scsi_cmnd *cmd)
+{
+	return false;
+}
+#endif
+
 #if IS_ENABLED(CONFIG_SHIBA_UFS_GPT_TEST)
 bool shiba_ufs_gpt_write_enabled(void);
 int shiba_ufs_gpt_set_write(bool enable);
