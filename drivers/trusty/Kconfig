@@ -18,5 +18,6 @@ config SHIBA_KEYMINT_TEST
 	depends on SHIBA_TRUSTY_TRANSPORT && !SHIBA_SLOT_CONFIRM
 	help
 	  Permit the additional test-only key generation and fixed AES-GCM
-	  round trip. Requires a dedicated USB image. Leave off for the
-	  hardware-info query or installed system.
+	  round trip and root-only Trusty log category counts. Requires a
+	  dedicated USB image. Leave off for the hardware-info query or
+	  installed system.
