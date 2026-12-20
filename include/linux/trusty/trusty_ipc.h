@@ -22,6 +22,15 @@ struct tipc_msg_buf {
 	size_t rpos;
 	size_t shm_cnt;
 	struct list_head node;
+#ifdef CONFIG_SHIBA_KEYMINT_TEST
+	/* Local descriptor metadata, never part of the shared message. */
+	enum {
+		TIPC_TX_CONNECT,
+		TIPC_TX_DATA,
+		TIPC_TX_DISCONNECT,
+		TIPC_TX_KINDS,
+	} tx_kind;
+#endif
 };
 
 enum tipc_chan_event {
