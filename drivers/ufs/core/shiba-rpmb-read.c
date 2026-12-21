@@ -295,6 +295,19 @@ ssize_t shiba_rpmb_read(struct shiba_rpmb_reader *reader,
 	transfer->request.block_count = cpu_to_be16(q.blocks);
 	memcpy(transfer->request.nonce, q.nonce, sizeof(q.nonce));
 
+	/*
+	 * Both response types end in zero. A short copy into zeroed
+	 * storage could therefore pass even with the last byte missing
+	 * if the transport reported the requested size. Every byte of
+	 * the result and type must change for any accepted response.
+	 */
+	for (i = 0; i < count; i++) {
+		struct rpmb_frame *frame = &transfer->response.frames[i];
+
+		frame->result = cpu_to_be16(0xffff);
+		frame->req_resp = cpu_to_be16(0xffff);
+	}
+
 	bytes = count * sizeof(struct rpmb_frame);
 	ret = -EIO;
 	if (!exchange_frames(port, transfer, bytes))

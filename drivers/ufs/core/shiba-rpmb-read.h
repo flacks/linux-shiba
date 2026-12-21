@@ -40,6 +40,7 @@ struct shiba_rpmb_status {
  * A reset must prevent further dispatch and commit. Callbacks run under
  * the port mutex, never retry and retain no caller buffers. test_ready
  * has no transfer buffer. Frame callbacks return bytes or negative errno.
+ * Receive must leave uncopied bytes untouched, including the frame tails.
  */
 struct shiba_rpmb_transport {
 	bool (*claim)(void *ctx);
