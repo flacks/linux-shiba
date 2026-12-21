@@ -40,7 +40,7 @@ static int slot_prepare(u8 *data)
 	static const u8 header[] = { 'D', 'E', 'V', 'I', 3, 0, 19, 0 };
 
 	if (memcmp(data, header, sizeof(header)) ||
-	    data[48] != 2 || data[49] != 0x0a ||
+	    (data[48] != 2 && data[48] != 3) || data[49] != 0x0a ||
 	    !data[52] || data[52] > 3 || data[SLOT_B_FLAGS] != 0x0c)
 		return -ESTALE;
 
