@@ -24,13 +24,15 @@ enum shiba_rpmb_phase {
 };
 
 void shiba_rpmb_port_init(struct shiba_rpmb_port *port,
-			  const struct shiba_rpmb_transport *transport, void *ctx)
+			  const struct shiba_rpmb_transport *transport, void *ctx,
+			  enum shiba_rpmb_reply_policy policy)
 {
 	mutex_init(&port->lock);
 	atomic_set(&port->phase, UNCLAIMED);
 	port->owner = NULL;
 	port->transport = transport;
 	port->ctx = ctx;
+	port->policy = policy;
 }
 
 /* A fresh reader must be zeroed and private until the claim completes. */
@@ -102,7 +104,8 @@ void shiba_rpmb_shutdown(struct shiba_rpmb_port *port)
 }
 
 enum shiba_completion {
-	SHIBA_INVALID, SHIBA_COVERED_ONLY, SHIBA_GOOD, SHIBA_RESET_NOTICE,
+	SHIBA_INVALID, SHIBA_COVERED_GOOD, SHIBA_COVERED_RESET,
+	SHIBA_GOOD, SHIBA_RESET_NOTICE,
 };
 
 static bool reset_sense(const struct utp_upiu_rsp *rsp, size_t segment)
@@ -169,7 +172,7 @@ static enum shiba_completion assess_response(const struct shiba_rpmb_status *sta
 	if (!status->result) {
 		if (hdr->response || segment || prefix != declared)
 			return SHIBA_INVALID;
-		return bytes ? SHIBA_GOOD : SHIBA_COVERED_ONLY;
+		return bytes ? SHIBA_GOOD : SHIBA_COVERED_GOOD;
 	}
 	if (status->result != SAM_STAT_CHECK_CONDITION || !reset_sense(rsp, segment))
 		return SHIBA_INVALID;
@@ -177,7 +180,17 @@ static enum shiba_completion assess_response(const struct shiba_rpmb_status *sta
 	/* Allow the observed 52/64 fixed reset only. No general rounding rule. */
 	if (prefix != declared && !(hdr->response == 1 && declared == 52 && prefix == 64))
 		return SHIBA_INVALID;
-	return bytes ? SHIBA_RESET_NOTICE : SHIBA_COVERED_ONLY;
+	return bytes ? SHIBA_RESET_NOTICE : SHIBA_COVERED_RESET;
+}
+
+static bool completion_matches(const struct shiba_rpmb_port *port,
+			       enum shiba_completion completion,
+			       enum shiba_completion counted,
+			       enum shiba_completion covered)
+{
+	return completion == counted ||
+	       (port->policy == SHIBA_RPMB_TRUSTY_AUTHENTICATES &&
+		completion == covered);
 }
 
 static bool advance(struct shiba_rpmb_port *port, int from, int to)
@@ -203,7 +216,8 @@ static bool admit_send(struct shiba_rpmb_port *port)
 		return false;
 
 	completion = assess_response(&status);
-	if (completion == SHIBA_RESET_NOTICE) {
+	if (completion_matches(port, completion, SHIBA_RESET_NOTICE,
+			       SHIBA_COVERED_RESET)) {
 		if (!advance(port, phase, RETESTING_READY))
 			return false;
 		phase = RETESTING_READY;
@@ -212,7 +226,9 @@ static bool admit_send(struct shiba_rpmb_port *port)
 			return false;
 		completion = assess_response(&status);
 	}
-	return completion == SHIBA_GOOD && advance(port, phase, SENDING);
+	return completion_matches(port, completion, SHIBA_GOOD,
+				  SHIBA_COVERED_GOOD) &&
+	       advance(port, phase, SENDING);
 }
 
 static bool exchange_frames(struct shiba_rpmb_port *port, struct shiba_rpmb_transfer *transfer,
@@ -225,13 +241,17 @@ static bool exchange_frames(struct shiba_rpmb_port *port, struct shiba_rpmb_tran
 	if (!admit_send(port))
 		return false;
 	n = ops->send(port->ctx, &transfer->request, &status);
-	if (n != (ssize_t)sizeof(transfer->request) || assess_response(&status) != SHIBA_GOOD ||
+	if (n != (ssize_t)sizeof(transfer->request) ||
+	    !completion_matches(port, assess_response(&status), SHIBA_GOOD,
+				SHIBA_COVERED_GOOD) ||
 	    !advance(port, SENDING, RECEIVING))
 		return false;
 
 	memset(&status, 0, sizeof(status));
 	n = ops->receive(port->ctx, transfer->response.frames, bytes, &status);
-	return n == (ssize_t)bytes && assess_response(&status) == SHIBA_GOOD;
+	return n == (ssize_t)bytes &&
+	       completion_matches(port, assess_response(&status), SHIBA_GOOD,
+				  SHIBA_COVERED_GOOD);
 }
 
 static int response_frames(const struct shiba_rpmb_query *q)

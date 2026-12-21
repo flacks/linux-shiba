@@ -56,6 +56,15 @@ struct shiba_rpmb_transport {
 			   struct shiba_rpmb_status *status);
 };
 
+enum shiba_rpmb_reply_policy {
+	SHIBA_RPMB_COUNTED_ONLY,
+	/*
+	 * Read-only Trusty requests. The caller must authenticate every
+	 * returned frame and must never use this policy for an RPMB write.
+	 */
+	SHIBA_RPMB_TRUSTY_AUTHENTICATES,
+};
+
 /* One shared port per transport lifetime, including across client opens. */
 struct shiba_rpmb_port {
 	struct mutex lock;
@@ -63,6 +72,7 @@ struct shiba_rpmb_port {
 	struct shiba_rpmb_reader *owner;
 	const struct shiba_rpmb_transport *transport;
 	void *ctx;
+	enum shiba_rpmb_reply_policy policy;
 };
 
 struct shiba_rpmb_reader {
@@ -70,7 +80,8 @@ struct shiba_rpmb_reader {
 };
 
 void shiba_rpmb_port_init(struct shiba_rpmb_port *port,
-			  const struct shiba_rpmb_transport *transport, void *ctx);
+			  const struct shiba_rpmb_transport *transport, void *ctx,
+			  enum shiba_rpmb_reply_policy policy);
 int shiba_rpmb_claim(struct shiba_rpmb_port *port, struct shiba_rpmb_reader *reader);
 void shiba_rpmb_revoke(struct shiba_rpmb_port *port);
 void shiba_rpmb_shutdown(struct shiba_rpmb_port *port);
