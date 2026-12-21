@@ -109,11 +109,18 @@ static bool valid_response(const struct shiba_rpmb_status *status, int result)
 {
 	const struct utp_upiu_rsp *rsp = &status->rsp;
 	const struct utp_upiu_header *hdr = &rsp->header;
-	size_t segment = be16_to_cpu(hdr->data_segment_length);
 	size_t base = offsetof(struct utp_upiu_rsp, sr.sense_data_len);
+	size_t bytes = status->received_upiu_bytes;
+	size_t segment;
 
+	/* Shiba's UTRD retains the programmed capacity on completion.
+	 * Bound the independent count before consulting any header fields.
+	 */
+	if (bytes < base || bytes > status->upiu_capacity || bytes > sizeof(*rsp))
+		return false;
+	segment = be16_to_cpu(hdr->data_segment_length);
 	if (status->ocs != OCS_SUCCESS || status->result != result || status->resid ||
-	    status->response_bytes != base + segment ||
+	    bytes != base + segment ||
 	    hdr->transaction_code != UPIU_TRANSACTION_RESPONSE ||
 	    hdr->lun != UFS_UPIU_RPMB_WLUN || hdr->task_tag != status->tag ||
 	    hdr->command_set_type || hdr->ehs_length ||
@@ -130,15 +137,16 @@ static bool valid_response(const struct shiba_rpmb_status *status, int result)
 static bool initial_reset(const struct shiba_rpmb_status *status)
 {
 	const struct utp_cmd_rsp *sr = &status->rsp.sr;
-	u8 code = status->rsp.header.response;
 	struct scsi_sense_hdr hdr;
 	unsigned int len;
+	u8 code;
 
 	/* Reject truncated fixed or descriptor sense before normalization
 	 * can supply a zero for an absent qualifier.
 	 */
 	if (!valid_response(status, SAM_STAT_CHECK_CONDITION))
 		return false;
+	code = status->rsp.header.response;
 	len = be16_to_cpu(sr->sense_data_len);
 	if (len < 8 || sr->sense_data[7] + 8U > len ||
 	    !scsi_normalize_sense(sr->sense_data, len, &hdr))

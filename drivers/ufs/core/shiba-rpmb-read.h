@@ -21,12 +21,14 @@ struct shiba_rpmb_reply {
 };
 
 struct shiba_rpmb_status {
-	/* Request tag, raw controller status and valid UPIU bytes, independent
-	 * of the response header and the normalized SCSI completion.
-	 */
 	unsigned int tag;
 	unsigned int ocs;
-	size_t response_bytes;
+	/* Response space programmed at issue and an independent receipt
+	 * count. Leave the latter zero if the transport has no count.
+	 * Neither field describes the separate RPMB frame transfer.
+	 */
+	size_t upiu_capacity;
+	size_t received_upiu_bytes;
 	struct utp_upiu_rsp rsp;
 	int result;
 	int resid;
