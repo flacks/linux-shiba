@@ -6217,6 +6217,12 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
 			ufshcd_update_monitor(hba, cmd);
 		ufshcd_add_command_trace(hba, cmd, UFS_CMD_COMP);
 		cmd->result = ufshcd_transfer_rsp_status(hba, cmd, cqe);
+#if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
+		if (cmd->device->lun == ufshcd_upiu_wlun_to_scsi_wlun(UFS_UPIU_RPMB_WLUN) &&
+		    cmd->cmd_len == 6 && cmd->cmnd[0] == TEST_UNIT_READY &&
+		    cmd->sc_data_direction == DMA_NONE && shiba_ufs_data_guard_active())
+			pr_info("shiba-ufs-ready: completion result=%x\n", cmd->result);
+#endif
 		ufshcd_release_scsi_cmd(hba, cmd);
 	} else {
 		if (cqe) {
@@ -8752,6 +8758,43 @@ static inline void ufshcd_blk_pm_runtime_init(struct scsi_device *sdev)
 	scsi_autopm_put_device(sdev);
 }
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
+/*
+ * Run while discovery still holds the SCSI device reference. This test
+ * never submits a frame or changes whether the logical unit is added.
+ */
+static noinline void shiba_ufs_ready_test(struct scsi_device *sdev)
+{
+	static atomic_t started = ATOMIC_INIT(0);
+	const unsigned char cdb[6] = { TEST_UNIT_READY };
+	unsigned int i;
+
+	if (sdev->lun != ufshcd_upiu_wlun_to_scsi_wlun(UFS_UPIU_RPMB_WLUN) ||
+	    !shiba_ufs_data_guard_active() || atomic_xchg(&started, 1))
+		return;
+
+	for (i = 1; i <= 2; i++) {
+		struct scsi_sense_hdr hdr = {};
+		int resid = 0;
+		const struct scsi_exec_args args = { .sshdr = &hdr, .resid = &resid };
+		int ret;
+
+		pr_info("shiba-ufs-ready: begin=%u\n", i);
+		ret = scsi_execute_cmd(sdev, cdb, REQ_OP_DRV_IN, NULL, 0, 2 * HZ, 0, &args);
+		pr_info("shiba-ufs-ready: end=%u result=%d resid=%d sense=%02x/%02x/%02x/%02x\n",
+			i, ret, resid, hdr.response_code, hdr.sense_key, hdr.asc, hdr.ascq);
+		if (resid)
+			break;
+		if (!ret && !hdr.response_code)
+			continue;
+		if (ret != SAM_STAT_CHECK_CONDITION ||
+		    (hdr.response_code != 0x70 && hdr.response_code != 0x72) ||
+		    hdr.sense_key != UNIT_ATTENTION || hdr.asc != 0x29 || hdr.ascq)
+			break;
+	}
+}
+#endif
+
 /**
  * ufshcd_scsi_add_wlus - Adds required W-LUs
  * @hba: per-adapter instance
@@ -8801,6 +8844,9 @@ static int ufshcd_scsi_add_wlus(struct ufs_hba *hba)
 		goto remove_ufs_device_wlun;
 	}
 	hba->ufs_rpmb_wlun = sdev_rpmb;
+#if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
+	shiba_ufs_ready_test(sdev_rpmb);
+#endif
 	ufshcd_blk_pm_runtime_init(sdev_rpmb);
 	scsi_device_put(sdev_rpmb);
 

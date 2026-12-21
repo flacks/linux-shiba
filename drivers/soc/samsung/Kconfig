@@ -620,6 +620,17 @@ config SHIBA_UFS_GPT_ROLLBACK_TEST
 	  or filesystem writes and does not release bootloader quarantine.
 	  Leave disabled in normal kernels.
 
+config SHIBA_UFS_READY_TEST
+	bool "Shiba temporary UFS readiness observation"
+	depends on SHIBA_UFS_ROOT_WRITE && SHIBA_USB_RECONNECT
+	depends on !RPMB && !CHR_DEV_SG && !BLK_DEV_BSG && !SCSI_UFS_BSG
+	depends on !SHIBA_SLOT_CONFIRM && !SHIBA_TRUSTY_TRANSPORT
+	help
+	  Issue at most two no-data TEST UNIT READY requests on the RPMB
+	  well-known logical unit during discovery. Report the SCSI outcomes
+	  to the kernel log. This does not send any SECURITY PROTOCOL commands
+	  or change the UFS queue guard. Leave off for normal boots.
+
 config SHIBA_UFS_ROOT_WRITE
 	bool "Shiba provisioned encrypted-root write policy"
 	depends on SHIBA_UFS_TEST_SUPPORTED && SCSI_UFSHCD=y
