@@ -768,6 +768,57 @@ static void shiba_ready_revoke(struct ufs_hba *hba)
 	}
 	spin_unlock_irqrestore(&hba->shiba_ready.lock, flags);
 }
+
+/*
+ * Count changes across the full response area. A byte equal to its
+ * marker is indistinguishable from a byte the controller never wrote.
+ */
+static u8 shiba_ready_marker(size_t offset)
+{
+	return 0x80 | ((offset * 37 + 1) % 0x7f);
+}
+
+static void shiba_ready_init_response(struct ufs_hba *hba, struct scsi_cmnd *cmd,
+				      struct utp_upiu_rsp *rsp)
+{
+	unsigned long flags;
+	u8 *bytes = (u8 *)rsp;
+	bool owned;
+	size_t i;
+
+	spin_lock_irqsave(&hba->shiba_ready.lock, flags);
+	owned = hba->shiba_ready.phase == SHIBA_DISPATCHED &&
+		hba->shiba_ready.cmd == cmd;
+	spin_unlock_irqrestore(&hba->shiba_ready.lock, flags);
+	if (!owned) {
+		memset(rsp, 0, sizeof(*rsp));
+		return;
+	}
+	for (i = 0; i < ALIGNED_UPIU_SIZE; i++)
+		bytes[i] = shiba_ready_marker(i);
+}
+
+static void shiba_ready_log_marker(const struct utp_upiu_rsp *rsp, size_t declared)
+{
+	const u8 *bytes = (const u8 *)rsp;
+	size_t bounded = min_t(size_t, declared, ALIGNED_UPIU_SIZE);
+	size_t changed = 0, holes = 0, prefix = 0, tail = 0, i;
+
+	while (prefix < ALIGNED_UPIU_SIZE &&
+	       bytes[prefix] != shiba_ready_marker(prefix))
+		prefix++;
+	for (i = 0; i < ALIGNED_UPIU_SIZE; i++) {
+		bool overwritten = bytes[i] != shiba_ready_marker(i);
+
+		changed += overwritten;
+		if (i < bounded)
+			holes += !overwritten;
+		else
+			tail += overwritten;
+	}
+	pr_info("shiba-ufs-marker: declared=%zu prefix=%zu holes=%zu tail=%zu changed=%zu\n",
+		declared, prefix, holes, tail, changed);
+}
 #else
 static inline void shiba_ready_revoke(struct ufs_hba *hba) {}
 #endif
@@ -2854,10 +2905,12 @@ ufshcd_prepare_req_desc_hdr(struct ufs_hba *hba, struct ufshcd_lrb *lrbp,
 /**
  * ufshcd_prepare_utp_scsi_cmd_upiu() - fills the utp_transfer_req_desc,
  * for scsi commands
+ * @hba: host controller
  * @cmd: SCSI command
  * @upiu_flags: flags
  */
-static void ufshcd_prepare_utp_scsi_cmd_upiu(struct scsi_cmnd *cmd,
+static void ufshcd_prepare_utp_scsi_cmd_upiu(struct ufs_hba *hba,
+					     struct scsi_cmnd *cmd,
 					     u8 upiu_flags)
 {
 	struct ufshcd_lrb *lrbp = scsi_cmd_priv(cmd);
@@ -2880,7 +2933,11 @@ static void ufshcd_prepare_utp_scsi_cmd_upiu(struct scsi_cmnd *cmd,
 	cdb_len = min_t(unsigned short, cmd->cmd_len, UFS_CDB_SIZE);
 	memcpy(ucd_req_ptr->sc.cdb, cmd->cmnd, cdb_len);
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
+	shiba_ready_init_response(hba, cmd, lrbp->ucd_rsp_ptr);
+#else
 	memset(lrbp->ucd_rsp_ptr, 0, sizeof(struct utp_upiu_rsp));
+#endif
 }
 
 /**
@@ -2982,7 +3039,7 @@ static void ufshcd_comp_scsi_upiu(struct ufs_hba *hba, struct scsi_cmnd *cmd)
 				    cmd->sc_data_direction, 0);
 	if (ioprio_class == IOPRIO_CLASS_RT)
 		upiu_flags |= UPIU_CMD_FLAGS_CP;
-	ufshcd_prepare_utp_scsi_cmd_upiu(cmd, upiu_flags);
+	ufshcd_prepare_utp_scsi_cmd_upiu(hba, cmd, upiu_flags);
 }
 
 static void ufshcd_init_lrb(struct ufs_hba *hba, struct scsi_cmnd *cmd)
@@ -6324,6 +6381,8 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
 			/* Compare raw status with the SCSI result before the
 			 * descriptor is reused. Never log response contents.
 			 */
+			shiba_ready_log_marker(rsp,
+				offsetof(struct utp_upiu_rsp, sr.sense_data_len) + segment);
 			pr_info("shiba-ufs-length: done utrd=%u cqe=%d cds=%u ldbc=%u\n",
 				le16_to_cpu(trd->response_upiu_length),
 				cqe ? (int)le16_to_cpu(cqe->response_upiu_length) : -1,
