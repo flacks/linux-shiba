@@ -28,9 +28,11 @@ struct shiba_rpmb_status {
 /*
  * Synchronous memory fixture only. Report the SCSI result and actual sense
  * length separately from the byte count or negative transport error. No
- * retries inside callbacks. Neither callback may retain a pointer.
+ * retries inside callbacks. No callback may retain a pointer. test_ready
+ * has no transfer buffer and must fail on any nonzero residual.
  */
 struct shiba_rpmb_transport {
+	int (*test_ready)(void *ctx, struct shiba_rpmb_status *status);
 	ssize_t (*send)(void *ctx, const struct rpmb_frame *request,
 			struct shiba_rpmb_status *status);
 	ssize_t (*receive)(void *ctx, struct rpmb_frame *frames, size_t bytes,

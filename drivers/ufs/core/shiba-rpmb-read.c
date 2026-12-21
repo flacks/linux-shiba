@@ -18,7 +18,7 @@ struct shiba_rpmb_transfer {
 static_assert(sizeof(struct rpmb_frame) == 512);
 
 enum shiba_rpmb_phase {
-	UNCLAIMED, FIRST, READY, SENDING, RETRYING, RECEIVING, REVOKED,
+	UNCLAIMED, FIRST, TESTING_READY, RETESTING_READY, READY, SENDING, RECEIVING, REVOKED,
 };
 
 void shiba_rpmb_port_init(struct shiba_rpmb_port *port,
@@ -98,28 +98,45 @@ static bool advance(struct shiba_rpmb_port *port, int from, int to)
 	return atomic_cmpxchg(&port->phase, from, to) == from;
 }
 
+/*
+ * A startup attention may be consumed by a no-data readiness check.
+ * No frame can be in flight yet. Once admitted, never replay an OUT,
+ * even when the transport reports that it sent zero bytes.
+ */
+static bool admit_send(struct shiba_rpmb_port *port)
+{
+	struct shiba_rpmb_status status = {};
+	int phase = TESTING_READY;
+
+	if (atomic_read(&port->phase) == READY)
+		return advance(port, READY, SENDING);
+	if (!advance(port, FIRST, phase) ||
+	    port->transport->test_ready(port->ctx, &status))
+		return false;
+
+	if (initial_reset(&status)) {
+		if (!advance(port, phase, RETESTING_READY))
+			return false;
+		phase = RETESTING_READY;
+		memset(&status, 0, sizeof(status));
+		if (port->transport->test_ready(port->ctx, &status))
+			return false;
+	}
+	return !status.result && !status.sense_len && advance(port, phase, SENDING);
+}
+
 static bool exchange_frames(struct shiba_rpmb_port *port, struct shiba_rpmb_transfer *transfer,
 			    size_t bytes)
 {
 	const struct shiba_rpmb_transport *ops = port->transport;
 	struct shiba_rpmb_status status = {};
-	int start = atomic_read(&port->phase);
-	int phase = SENDING;
 	ssize_t n;
 
-	if ((start != FIRST && start != READY) || !advance(port, start, SENDING))
+	if (!admit_send(port))
 		return false;
-
 	n = ops->send(port->ctx, &transfer->request, &status);
-	if (start == FIRST && !n && initial_reset(&status)) {
-		if (!advance(port, SENDING, RETRYING))
-			return false;
-		phase = RETRYING;
-		memset(&status, 0, sizeof(status));
-		n = ops->send(port->ctx, &transfer->request, &status);
-	}
 	if (n != (ssize_t)sizeof(transfer->request) || status.result || status.sense_len ||
-	    !advance(port, phase, RECEIVING))
+	    !advance(port, SENDING, RECEIVING))
 		return false;
 
 	memset(&status, 0, sizeof(status));
@@ -193,7 +210,8 @@ ssize_t shiba_rpmb_read(struct shiba_rpmb_reader *reader,
 		return -EBUSY;
 	ret = -ENODEV;
 	if (atomic_read(&port->phase) == REVOKED || port->owner != reader ||
-	    !port->transport || !port->transport->send || !port->transport->receive)
+	    !port->transport || !port->transport->test_ready ||
+	    !port->transport->send || !port->transport->receive)
 		goto unlock;
 
 	transfer = kzalloc_obj(*transfer);
