@@ -6300,8 +6300,23 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
 		cmd->result = ufshcd_transfer_rsp_status(hba, cmd, cqe);
 #if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
 		if (cmd->device->lun == ufshcd_upiu_wlun_to_scsi_wlun(UFS_UPIU_RPMB_WLUN) &&
-		    shiba_ready_change(hba, SHIBA_DISPATCHED, SHIBA_COMPLETED, cmd))
+		    shiba_ready_change(hba, SHIBA_DISPATCHED, SHIBA_COMPLETED, cmd)) {
+			const struct utp_upiu_rsp *rsp = lrbp->ucd_rsp_ptr;
+			const struct utp_upiu_header *hdr = &rsp->header;
+			u16 segment = be16_to_cpu(hdr->data_segment_length);
+
+			/* Compare raw status with the SCSI result before the
+			 * descriptor is reused. Never log response contents.
+			 */
+			pr_info("shiba-ufs-upiu: ocs=%x type=%x lun=%u tag=%u set=%x ehs=%u code=%x status=%x flags=%x resid=%u segment=%u sense=%u\n",
+				ufshcd_get_tr_ocs(lrbp, cqe), hdr->transaction_code,
+				hdr->lun == UFS_UPIU_RPMB_WLUN, hdr->task_tag == task_tag,
+				hdr->command_set_type, hdr->ehs_length, hdr->response,
+				hdr->status, hdr->flags,
+				be32_to_cpu(rsp->sr.residual_transfer_count), segment,
+				segment >= 2 ? be16_to_cpu(rsp->sr.sense_data_len) : 0);
 			pr_info("shiba-ufs-ready: completion result=%x\n", cmd->result);
+		}
 #endif
 		ufshcd_release_scsi_cmd(hba, cmd);
 	} else {
