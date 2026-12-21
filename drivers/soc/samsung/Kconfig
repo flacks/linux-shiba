@@ -628,8 +628,8 @@ config SHIBA_UFS_READY_TEST
 	help
 	  Issue at most two no-data TEST UNIT READY requests on the RPMB
 	  well-known logical unit during discovery. Report the SCSI outcomes
-	  to the kernel log. This does not send any SECURITY PROTOCOL commands
-	  or change the UFS queue guard. Leave off for normal boots.
+	  to the kernel log. Restrict this LUN to the probe after discovery.
+	  SECURITY PROTOCOL commands remain blocked. Leave off for normal boots.
 
 config SHIBA_UFS_ROOT_WRITE
 	bool "Shiba provisioned encrypted-root write policy"
