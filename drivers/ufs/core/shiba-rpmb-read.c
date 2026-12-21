@@ -116,12 +116,13 @@ static bool valid_response(const struct shiba_rpmb_status *status, int result)
 	    status->response_bytes != base + segment ||
 	    hdr->transaction_code != UPIU_TRANSACTION_RESPONSE ||
 	    hdr->lun != UFS_UPIU_RPMB_WLUN || hdr->task_tag != status->tag ||
-	    hdr->command_set_type || hdr->ehs_length || hdr->response ||
+	    hdr->command_set_type || hdr->ehs_length ||
 	    hdr->status != result || hdr->flags || rsp->sr.residual_transfer_count)
 		return false;
 	if (!result)
-		return !segment;
-	return segment >= sizeof(rsp->sr.sense_data_len) &&
+		return !hdr->response && !segment;
+	return result == SAM_STAT_CHECK_CONDITION &&
+	       segment >= sizeof(rsp->sr.sense_data_len) &&
 	       segment <= sizeof(rsp->sr.sense_data_len) + sizeof(rsp->sr.sense_data) &&
 	       segment == sizeof(rsp->sr.sense_data_len) + be16_to_cpu(rsp->sr.sense_data_len);
 }
@@ -129,6 +130,7 @@ static bool valid_response(const struct shiba_rpmb_status *status, int result)
 static bool initial_reset(const struct shiba_rpmb_status *status)
 {
 	const struct utp_cmd_rsp *sr = &status->rsp.sr;
+	u8 code = status->rsp.header.response;
 	struct scsi_sense_hdr hdr;
 	unsigned int len;
 
@@ -140,6 +142,12 @@ static bool initial_reset(const struct shiba_rpmb_status *status)
 	len = be16_to_cpu(sr->sense_data_len);
 	if (len < 8 || sr->sense_data[7] + 8U > len ||
 	    !scsi_normalize_sense(sr->sense_data, len, &hdr))
+		return false;
+	/* Shiba reported UFS failure with the first no-data command.
+	 * Only the observed 18-byte fixed reset notice permits another
+	 * readiness check. A data transfer always requires code zero.
+	 */
+	if (code && (code != 1 || hdr.response_code != 0x70 || len != 18))
 		return false;
 	if (hdr.response_code == 0x70) {
 		if (sr->sense_data[7] < 6)
