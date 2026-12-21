@@ -101,54 +101,25 @@ void shiba_rpmb_shutdown(struct shiba_rpmb_port *port)
 	mutex_unlock(&port->lock);
 }
 
-/* A successful SCSI result alone loses the UFS overflow flag. Require
- * independent agreement on the command, length and transfer status.
- * No extra header or sense segment is expected on a good completion.
- */
-static bool valid_response(const struct shiba_rpmb_status *status, int result)
-{
-	const struct utp_upiu_rsp *rsp = &status->rsp;
-	const struct utp_upiu_header *hdr = &rsp->header;
-	size_t base = offsetof(struct utp_upiu_rsp, sr.sense_data_len);
-	size_t bytes = status->received_upiu_bytes;
-	size_t segment;
+enum shiba_completion {
+	SHIBA_INVALID, SHIBA_COVERED_ONLY, SHIBA_GOOD, SHIBA_RESET_NOTICE,
+};
 
-	/* Shiba's UTRD retains the programmed capacity on completion.
-	 * Bound the independent count before consulting any header fields.
-	 */
-	if (bytes < base || bytes > status->upiu_capacity || bytes > sizeof(*rsp))
-		return false;
-	segment = be16_to_cpu(hdr->data_segment_length);
-	if (status->ocs != OCS_SUCCESS || status->result != result || status->resid ||
-	    bytes != base + segment ||
-	    hdr->transaction_code != UPIU_TRANSACTION_RESPONSE ||
-	    hdr->lun != UFS_UPIU_RPMB_WLUN || hdr->task_tag != status->tag ||
-	    hdr->command_set_type || hdr->ehs_length ||
-	    hdr->status != result || hdr->flags || rsp->sr.residual_transfer_count)
-		return false;
-	if (!result)
-		return !hdr->response && !segment;
-	return result == SAM_STAT_CHECK_CONDITION &&
-	       segment >= sizeof(rsp->sr.sense_data_len) &&
-	       segment <= sizeof(rsp->sr.sense_data_len) + sizeof(rsp->sr.sense_data) &&
-	       segment == sizeof(rsp->sr.sense_data_len) + be16_to_cpu(rsp->sr.sense_data_len);
-}
-
-static bool initial_reset(const struct shiba_rpmb_status *status)
+static bool reset_sense(const struct utp_upiu_rsp *rsp, size_t segment)
 {
-	const struct utp_cmd_rsp *sr = &status->rsp.sr;
+	const struct utp_cmd_rsp *sr = &rsp->sr;
 	struct scsi_sense_hdr hdr;
 	unsigned int len;
-	u8 code;
+	u8 code = rsp->header.response;
 
 	/* Reject truncated fixed or descriptor sense before normalization
 	 * can supply a zero for an absent qualifier.
 	 */
-	if (!valid_response(status, SAM_STAT_CHECK_CONDITION))
+	if (segment < sizeof(sr->sense_data_len))
 		return false;
-	code = status->rsp.header.response;
 	len = be16_to_cpu(sr->sense_data_len);
-	if (len < 8 || sr->sense_data[7] + 8U > len ||
+	if (len < 8 || len > sizeof(sr->sense_data) ||
+	    segment != sizeof(sr->sense_data_len) + len || sr->sense_data[7] + 8U > len ||
 	    !scsi_normalize_sense(sr->sense_data, len, &hdr))
 		return false;
 	/* Shiba reported UFS failure with the first no-data command.
@@ -166,6 +137,49 @@ static bool initial_reset(const struct shiba_rpmb_status *status)
 	return hdr.sense_key == UNIT_ATTENTION && hdr.asc == 0x29 && !hdr.ascq;
 }
 
+/*
+ * Shiba's descriptor retains the programmed capacity. A contiguous run of
+ * changed markers bounds the fields we can inspect, but padding can hide
+ * a short reply. Only an independent count can admit a phase transition.
+ */
+static enum shiba_completion assess_response(const struct shiba_rpmb_status *status)
+{
+	const struct utp_upiu_rsp *rsp = &status->rsp;
+	const struct utp_upiu_header *hdr = &rsp->header;
+	size_t base = offsetof(struct utp_upiu_rsp, sr.sense_data_len);
+	size_t prefix = status->changed_prefix;
+	size_t bytes = status->received_upiu_bytes;
+	size_t segment, declared;
+
+	if (status->ocs != OCS_SUCCESS || status->resid ||
+	    status->upiu_capacity > ALIGNED_UPIU_SIZE || prefix > status->upiu_capacity ||
+	    prefix < base || prefix != status->changed_bytes ||
+	    (bytes && (bytes < base || bytes > prefix || bytes > sizeof(*rsp))))
+		return SHIBA_INVALID;
+
+	segment = be16_to_cpu(hdr->data_segment_length);
+	declared = base + segment;
+	if (declared > sizeof(*rsp) || declared > prefix || (bytes && bytes != declared) ||
+	    hdr->transaction_code != UPIU_TRANSACTION_RESPONSE ||
+	    hdr->lun != UFS_UPIU_RPMB_WLUN || hdr->task_tag != status->tag ||
+	    hdr->command_set_type || hdr->ehs_length || hdr->status != status->result ||
+	    hdr->flags || rsp->sr.residual_transfer_count)
+		return SHIBA_INVALID;
+
+	if (!status->result) {
+		if (hdr->response || segment || prefix != declared)
+			return SHIBA_INVALID;
+		return bytes ? SHIBA_GOOD : SHIBA_COVERED_ONLY;
+	}
+	if (status->result != SAM_STAT_CHECK_CONDITION || !reset_sense(rsp, segment))
+		return SHIBA_INVALID;
+
+	/* Allow the observed 52/64 fixed reset only. No general rounding rule. */
+	if (prefix != declared && !(hdr->response == 1 && declared == 52 && prefix == 64))
+		return SHIBA_INVALID;
+	return bytes ? SHIBA_RESET_NOTICE : SHIBA_COVERED_ONLY;
+}
+
 static bool advance(struct shiba_rpmb_port *port, int from, int to)
 {
 	return atomic_cmpxchg(&port->phase, from, to) == from;
@@ -179,6 +193,7 @@ static bool advance(struct shiba_rpmb_port *port, int from, int to)
 static bool admit_send(struct shiba_rpmb_port *port)
 {
 	struct shiba_rpmb_status status = {};
+	enum shiba_completion completion;
 	int phase = TESTING_READY;
 
 	if (atomic_read(&port->phase) == READY)
@@ -187,15 +202,17 @@ static bool admit_send(struct shiba_rpmb_port *port)
 	    port->transport->test_ready(port->ctx, &status))
 		return false;
 
-	if (initial_reset(&status)) {
+	completion = assess_response(&status);
+	if (completion == SHIBA_RESET_NOTICE) {
 		if (!advance(port, phase, RETESTING_READY))
 			return false;
 		phase = RETESTING_READY;
 		memset(&status, 0, sizeof(status));
 		if (port->transport->test_ready(port->ctx, &status))
 			return false;
+		completion = assess_response(&status);
 	}
-	return valid_response(&status, 0) && advance(port, phase, SENDING);
+	return completion == SHIBA_GOOD && advance(port, phase, SENDING);
 }
 
 static bool exchange_frames(struct shiba_rpmb_port *port, struct shiba_rpmb_transfer *transfer,
@@ -208,13 +225,13 @@ static bool exchange_frames(struct shiba_rpmb_port *port, struct shiba_rpmb_tran
 	if (!admit_send(port))
 		return false;
 	n = ops->send(port->ctx, &transfer->request, &status);
-	if (n != (ssize_t)sizeof(transfer->request) || !valid_response(&status, 0) ||
+	if (n != (ssize_t)sizeof(transfer->request) || assess_response(&status) != SHIBA_GOOD ||
 	    !advance(port, SENDING, RECEIVING))
 		return false;
 
 	memset(&status, 0, sizeof(status));
 	n = ops->receive(port->ctx, transfer->response.frames, bytes, &status);
-	return n == (ssize_t)bytes && valid_response(&status, 0);
+	return n == (ssize_t)bytes && assess_response(&status) == SHIBA_GOOD;
 }
 
 static int response_frames(const struct shiba_rpmb_query *q)

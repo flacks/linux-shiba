@@ -23,11 +23,14 @@ struct shiba_rpmb_reply {
 struct shiba_rpmb_status {
 	unsigned int tag;
 	unsigned int ocs;
-	/* Response space programmed at issue and an independent receipt
-	 * count. Leave the latter zero if the transport has no count.
-	 * Neither field describes the separate RPMB frame transfer.
+	/*
+	 * Measure the changed prefix and total against the markers in the
+	 * entire response slot. Leave the independent receipt count zero
+	 * if unavailable. All four sizes exclude the separate frame I/O.
 	 */
 	size_t upiu_capacity;
+	size_t changed_prefix;
+	size_t changed_bytes;
 	size_t received_upiu_bytes;
 	struct utp_upiu_rsp rsp;
 	int result;
