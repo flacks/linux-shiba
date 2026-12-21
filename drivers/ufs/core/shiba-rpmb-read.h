@@ -6,6 +6,7 @@
 #include <linux/mutex.h>
 #include <linux/rpmb.h>
 #include <scsi/scsi_device.h>
+#include <ufs/ufs.h>
 
 /* Internal to the Shiba experiment. No userspace layout or raw frame input. */
 struct shiba_rpmb_query {
@@ -20,18 +21,28 @@ struct shiba_rpmb_reply {
 };
 
 struct shiba_rpmb_status {
+	/* Request tag, raw controller status and valid UPIU bytes, independent
+	 * of the response header and the normalized SCSI completion.
+	 */
+	unsigned int tag;
+	unsigned int ocs;
+	size_t response_bytes;
+	struct utp_upiu_rsp rsp;
 	int result;
-	unsigned int sense_len;
-	u8 sense[SCSI_SENSE_BUFFERSIZE];
+	int resid;
 };
 
 /*
- * Synchronous memory fixture only. Report the SCSI result and actual sense
- * length separately from the byte count or negative transport error. No
- * retries inside callbacks. No callback may retain a pointer. test_ready
- * has no transfer buffer and must fail on any nonzero residual.
+ * Synchronous memory fixture only. Claim the shared adapter once. Keep the
+ * final IN completion pending until commit consumes it or close revokes it.
+ * A reset must prevent further dispatch and commit. Callbacks run under
+ * the port mutex, never retry and retain no caller buffers. test_ready
+ * has no transfer buffer. Frame callbacks return bytes or negative errno.
  */
 struct shiba_rpmb_transport {
+	bool (*claim)(void *ctx);
+	bool (*commit)(void *ctx);
+	void (*close)(void *ctx);
 	int (*test_ready)(void *ctx, struct shiba_rpmb_status *status);
 	ssize_t (*send)(void *ctx, const struct rpmb_frame *request,
 			struct shiba_rpmb_status *status);

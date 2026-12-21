@@ -6,6 +6,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <scsi/scsi_common.h>
+#include <ufs/ufshci.h>
 #include "shiba-rpmb-read.h"
 
 #define SHIBA_RPMB_ADDRESS_FAILURE	0x0004
@@ -18,7 +19,8 @@ struct shiba_rpmb_transfer {
 static_assert(sizeof(struct rpmb_frame) == 512);
 
 enum shiba_rpmb_phase {
-	UNCLAIMED, FIRST, TESTING_READY, RETESTING_READY, READY, SENDING, RECEIVING, REVOKED,
+	UNCLAIMED, CLAIMING, FIRST, TESTING_READY, RETESTING_READY,
+	READY, SENDING, RECEIVING, REVOKED,
 };
 
 void shiba_rpmb_port_init(struct shiba_rpmb_port *port,
@@ -34,27 +36,54 @@ void shiba_rpmb_port_init(struct shiba_rpmb_port *port,
 /* A fresh reader must be zeroed and private until the claim completes. */
 int shiba_rpmb_claim(struct shiba_rpmb_port *port, struct shiba_rpmb_reader *reader)
 {
-	int phase;
+	const struct shiba_rpmb_transport *ops;
+	int phase, ret = -ENODEV;
 
 	if (!port || !reader || reader->port)
 		return -EINVAL;
 	if (!mutex_trylock(&port->lock))
 		return -EBUSY;
-	phase = atomic_cmpxchg(&port->phase, UNCLAIMED, FIRST);
-	if (phase == UNCLAIMED) {
-		port->owner = reader;
-		reader->port = port;
+	ops = port->transport;
+	if (!ops || !ops->claim || !ops->commit || !ops->close ||
+	    !ops->test_ready || !ops->send || !ops->receive)
+		goto out;
+	phase = atomic_cmpxchg(&port->phase, UNCLAIMED, CLAIMING);
+	if (phase != UNCLAIMED) {
+		if (phase != REVOKED)
+			ret = -EBUSY;
+		goto out;
 	}
+	if (!ops->claim(port->ctx)) {
+		shiba_rpmb_revoke(port);
+		ret = -EBUSY;
+		goto out;
+	}
+	if (atomic_cmpxchg(&port->phase, CLAIMING, FIRST) != CLAIMING) {
+		ops->close(port->ctx);
+		goto out;
+	}
+	port->owner = reader;
+	reader->port = port;
+	ret = 0;
+out:
 	mutex_unlock(&port->lock);
-	if (phase == REVOKED)
-		return -ENODEV;
-	return phase == UNCLAIMED ? 0 : -EBUSY;
+	return ret;
 }
 
 /* May race a callback. Never take a sleeping lock in the reset path. */
 void shiba_rpmb_revoke(struct shiba_rpmb_port *port)
 {
 	atomic_xchg(&port->phase, REVOKED);
+}
+
+/* The port mutex serializes close against claim and the entire exchange. */
+static void retire_owner(struct shiba_rpmb_port *port)
+{
+	shiba_rpmb_revoke(port);
+	if (port->owner) {
+		port->transport->close(port->ctx);
+		port->owner = NULL;
+	}
 }
 
 /*
@@ -66,26 +95,54 @@ void shiba_rpmb_shutdown(struct shiba_rpmb_port *port)
 {
 	shiba_rpmb_revoke(port);
 	mutex_lock(&port->lock);
-	port->owner = NULL;
+	retire_owner(port);
 	port->transport = NULL;
 	port->ctx = NULL;
 	mutex_unlock(&port->lock);
 }
 
+/* A successful SCSI result alone loses the UFS overflow flag. Require
+ * independent agreement on the command, length and transfer status.
+ * No extra header or sense segment is expected on a good completion.
+ */
+static bool valid_response(const struct shiba_rpmb_status *status, int result)
+{
+	const struct utp_upiu_rsp *rsp = &status->rsp;
+	const struct utp_upiu_header *hdr = &rsp->header;
+	size_t segment = be16_to_cpu(hdr->data_segment_length);
+	size_t base = offsetof(struct utp_upiu_rsp, sr.sense_data_len);
+
+	if (status->ocs != OCS_SUCCESS || status->result != result || status->resid ||
+	    status->response_bytes != base + segment ||
+	    hdr->transaction_code != UPIU_TRANSACTION_RESPONSE ||
+	    hdr->lun != UFS_UPIU_RPMB_WLUN || hdr->task_tag != status->tag ||
+	    hdr->command_set_type || hdr->ehs_length || hdr->response ||
+	    hdr->status != result || hdr->flags || rsp->sr.residual_transfer_count)
+		return false;
+	if (!result)
+		return !segment;
+	return segment >= sizeof(rsp->sr.sense_data_len) &&
+	       segment <= sizeof(rsp->sr.sense_data_len) + sizeof(rsp->sr.sense_data) &&
+	       segment == sizeof(rsp->sr.sense_data_len) + be16_to_cpu(rsp->sr.sense_data_len);
+}
+
 static bool initial_reset(const struct shiba_rpmb_status *status)
 {
+	const struct utp_cmd_rsp *sr = &status->rsp.sr;
 	struct scsi_sense_hdr hdr;
-	unsigned int len = status->sense_len;
+	unsigned int len;
 
 	/* Reject truncated fixed or descriptor sense before normalization
 	 * can supply a zero for an absent qualifier.
 	 */
-	if (status->result != SAM_STAT_CHECK_CONDITION ||
-	    len < 8 || len > sizeof(status->sense) || status->sense[7] + 8U > len ||
-	    !scsi_normalize_sense(status->sense, len, &hdr))
+	if (!valid_response(status, SAM_STAT_CHECK_CONDITION))
+		return false;
+	len = be16_to_cpu(sr->sense_data_len);
+	if (len < 8 || sr->sense_data[7] + 8U > len ||
+	    !scsi_normalize_sense(sr->sense_data, len, &hdr))
 		return false;
 	if (hdr.response_code == 0x70) {
-		if (status->sense[7] < 6)
+		if (sr->sense_data[7] < 6)
 			return false;
 	} else if (hdr.response_code != 0x72) {
 		return false;
@@ -122,7 +179,7 @@ static bool admit_send(struct shiba_rpmb_port *port)
 		if (port->transport->test_ready(port->ctx, &status))
 			return false;
 	}
-	return !status.result && !status.sense_len && advance(port, phase, SENDING);
+	return valid_response(&status, 0) && advance(port, phase, SENDING);
 }
 
 static bool exchange_frames(struct shiba_rpmb_port *port, struct shiba_rpmb_transfer *transfer,
@@ -135,13 +192,13 @@ static bool exchange_frames(struct shiba_rpmb_port *port, struct shiba_rpmb_tran
 	if (!admit_send(port))
 		return false;
 	n = ops->send(port->ctx, &transfer->request, &status);
-	if (n != (ssize_t)sizeof(transfer->request) || status.result || status.sense_len ||
+	if (n != (ssize_t)sizeof(transfer->request) || !valid_response(&status, 0) ||
 	    !advance(port, SENDING, RECEIVING))
 		return false;
 
 	memset(&status, 0, sizeof(status));
 	n = ops->receive(port->ctx, transfer->response.frames, bytes, &status);
-	return n == (ssize_t)bytes && !status.result && !status.sense_len;
+	return n == (ssize_t)bytes && valid_response(&status, 0);
 }
 
 static int response_frames(const struct shiba_rpmb_query *q)
@@ -209,9 +266,7 @@ ssize_t shiba_rpmb_read(struct shiba_rpmb_reader *reader,
 	if (!mutex_trylock(&port->lock))
 		return -EBUSY;
 	ret = -ENODEV;
-	if (atomic_read(&port->phase) == REVOKED || port->owner != reader ||
-	    !port->transport || !port->transport->test_ready ||
-	    !port->transport->send || !port->transport->receive)
+	if (atomic_read(&port->phase) == REVOKED || port->owner != reader)
 		goto unlock;
 
 	transfer = kzalloc_obj(*transfer);
@@ -234,17 +289,19 @@ ssize_t shiba_rpmb_read(struct shiba_rpmb_reader *reader,
 		if (!matches_query(&q, &transfer->response.frames[i]))
 			goto retire;
 
-	/* A concurrent reset either revokes this exchange or follows its
-	 * commit. No transition out of REVOKED is possible.
+	/* Consume the pending completion only after every frame matches.
+	 * The host can reject a late completion even before a port reset.
+	 * A concurrent port reset still wins until the final transition.
 	 */
 	ret = -EIO;
-	if (!advance(port, RECEIVING, READY))
+	if (atomic_read(&port->phase) != RECEIVING ||
+	    !port->transport->commit(port->ctx) || !advance(port, RECEIVING, READY))
 		goto retire;
 	memcpy(reply->frames, transfer->response.frames, bytes);
 	ret = bytes;
 retire:
 	if (ret < 0)
-		shiba_rpmb_revoke(port);
+		retire_owner(port);
 	kfree_sensitive(transfer);
 unlock:
 	mutex_unlock(&port->lock);
