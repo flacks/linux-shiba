@@ -2,8 +2,10 @@
 #ifndef SHIBA_RPMB_READ_H
 #define SHIBA_RPMB_READ_H
 
+#include <linux/atomic.h>
 #include <linux/mutex.h>
 #include <linux/rpmb.h>
+#include <scsi/scsi_device.h>
 
 /* Internal to the Shiba experiment. No userspace layout or raw frame input. */
 struct shiba_rpmb_query {
@@ -17,25 +19,42 @@ struct shiba_rpmb_reply {
 	struct rpmb_frame frames[2];
 };
 
+struct shiba_rpmb_status {
+	int result;
+	unsigned int sense_len;
+	u8 sense[SCSI_SENSE_BUFFERSIZE];
+};
+
 /*
- * Synchronous memory fixture only. Return the transferred byte count or
- * a negative error. Neither callback may retain a pointer after return.
+ * Synchronous memory fixture only. Report the SCSI result and actual sense
+ * length separately from the byte count or negative transport error. No
+ * retries inside callbacks. Neither callback may retain a pointer.
  */
 struct shiba_rpmb_transport {
-	ssize_t (*send)(void *ctx, const struct rpmb_frame *request);
-	ssize_t (*receive)(void *ctx, struct rpmb_frame *frames, size_t bytes);
+	ssize_t (*send)(void *ctx, const struct rpmb_frame *request,
+			struct shiba_rpmb_status *status);
+	ssize_t (*receive)(void *ctx, struct rpmb_frame *frames, size_t bytes,
+			   struct shiba_rpmb_status *status);
+};
+
+/* One shared port per transport lifetime, including across client opens. */
+struct shiba_rpmb_port {
+	struct mutex lock;
+	atomic_t phase;
+	struct shiba_rpmb_reader *owner;
+	const struct shiba_rpmb_transport *transport;
+	void *ctx;
 };
 
 struct shiba_rpmb_reader {
-	struct mutex lock;
-	const struct shiba_rpmb_transport *transport;
-	void *ctx;
-	bool failed;
+	struct shiba_rpmb_port *port;
 };
 
-/* Initialize once per transport before publishing it to callers. */
-void shiba_rpmb_reader_init(struct shiba_rpmb_reader *reader,
-			    const struct shiba_rpmb_transport *transport, void *ctx);
+void shiba_rpmb_port_init(struct shiba_rpmb_port *port,
+			  const struct shiba_rpmb_transport *transport, void *ctx);
+int shiba_rpmb_claim(struct shiba_rpmb_port *port, struct shiba_rpmb_reader *reader);
+void shiba_rpmb_revoke(struct shiba_rpmb_port *port);
+void shiba_rpmb_shutdown(struct shiba_rpmb_port *port);
 ssize_t shiba_rpmb_read(struct shiba_rpmb_reader *reader,
 			const struct shiba_rpmb_query *query, struct shiba_rpmb_reply *reply);
 
