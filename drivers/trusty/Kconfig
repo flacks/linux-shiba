@@ -34,6 +34,14 @@ config SHIBA_STORAGE_LAST_TEST
 	  replies, answer only a single-block read at the final address.
 	  Classify the fifth request without servicing it. USB trials only.
 
+config SHIBA_STORAGE_PAIR_TEST
+	bool "Shiba answer one two-block read after the final-block reply"
+	depends on SHIBA_STORAGE_LAST_TEST
+	help
+	  Require the distinct read-pair trigger. After the first four
+	  replies, answer only one two-block read from the same peer.
+	  Classify the sixth request without servicing it. USB trials only.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES

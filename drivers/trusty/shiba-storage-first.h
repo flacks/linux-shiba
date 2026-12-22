@@ -77,7 +77,8 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 {
 	struct shiba_storage_reply *reply;
 	struct tipc_msg_buf *tx;
-	size_t len;
+	size_t len, reply_size = SHIBA_STORAGE_HEADER +
+		(expected == SHIBA_PAIR ? 2 : 1) * SHIBA_STORAGE_FRAME;
 	int ret;
 
 	if (shiba_storage_decode(first.request, sizeof(first.request), NULL) != expected)
@@ -86,7 +87,7 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 	if (IS_ERR(tx))
 		return PTR_ERR(tx);
 	ret = -EMSGSIZE;
-	if (mb_avail_space(tx) < SHIBA_STORAGE_HEADER + SHIBA_STORAGE_FRAME)
+	if (mb_avail_space(tx) < reply_size)
 		goto put;
 	ret = -ENOMEM;
 	reply = kzalloc_obj(*reply);
@@ -99,7 +100,7 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 	if (ret)
 		goto free;
 	len = shiba_storage_exchange(ctx, first.request, sizeof(first.request), reply);
-	if (len != SHIBA_STORAGE_HEADER + SHIBA_STORAGE_FRAME || reply->result) {
+	if (len != reply_size || reply->result) {
 		ret = -EIO;
 		goto free;
 	}
@@ -137,6 +138,9 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_LAST_TEST
 		SHIBA_LAST,
+#endif
+#ifdef CONFIG_SHIBA_STORAGE_PAIR_TEST
+		SHIBA_PAIR,
 #endif
 	};
 	struct tipc_chan *chan;
@@ -208,6 +212,20 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	enum shiba_storage_kind next;
 	int ret = shiba_storage_first_read(NULL, ctx, &next);
 
+#ifdef CONFIG_SHIBA_STORAGE_PAIR_TEST
+	if (first.queued == 4) {
+		switch (ret) {
+		case -EACCES:
+			return "pair-refused";
+		case -EIO:
+			return "pair-error";
+		case -ETIMEDOUT:
+			return "pair-timeout";
+		default:
+			return "pair-channel-error";
+		}
+	}
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_LAST_TEST
 	if (first.queued == 3) {
 		switch (ret) {
