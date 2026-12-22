@@ -2054,9 +2054,16 @@ static const unsigned int features[] = {
 	0,
 };
 
+#ifdef CONFIG_SHIBA_STORAGE_PROBE
+#include "shiba-storage-probe.h"
+#endif
+
 static struct virtio_driver virtio_tipc_driver = {
 	.feature_table	= features,
 	.feature_table_size = ARRAY_SIZE(features),
+#ifdef CONFIG_SHIBA_STORAGE_PROBE
+	.driver.dev_groups = shiba_storage_groups,
+#endif
 	.driver.name	= KBUILD_MODNAME,
 	.driver.owner	= THIS_MODULE,
 #ifdef CONFIG_SHIBA_KEYMINT_TEST

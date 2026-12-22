@@ -1,5 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
+config SHIBA_STORAGE_PROBE
+	bool "Observe the first Shiba Trusty storage request"
+	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
+	depends on !SHIBA_KEYMINT_TEST && !SHIBA_SLOT_CONFIRM
+	depends on !SHIBA_UFS_TRUSTY_READ && !SHIBA_UFS_READY_TEST && !SHIBA_UFS_GEOMETRY_TEST
+	depends on !RPMB && !CHR_DEV_SG && !BLK_DEV_BSG && !SCSI_UFS_BSG
+	help
+	  Allow one privileged request to connect to the storage proxy port,
+	  report the first message category and disconnect without replying.
+	  There is no file or UFS backend. The diagnostic never forwards
+	  the message to userspace. Only for a temporary Shiba USB boot.
+
 config SHIBA_TRUSTY_TRANSPORT
 	bool "Shiba KeyMint hardware-info diagnostic"
 	depends on SHIBA_STOCK_SIMPLEFB && SHIBA_UFS_ROOT_WRITE
