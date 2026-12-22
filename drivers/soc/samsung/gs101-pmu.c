@@ -335,6 +335,9 @@ const struct exynos_pmu_data gs101_pmu_data = {
  * (as the regmap's debugfs would do) is not known to be safe. Any other offset
  * fails with -EIO, so a new user of this regmap must add its registers here.
  */
+static int tensor_sec_reg_rmw(void *context, unsigned int reg,
+			      unsigned int mask, unsigned int val);
+
 #define ZUMA_CLUSTER0_NONCPU_OUT	0x1220
 #define ZUMA_CLUSTER0_NONCPU_INT_EN	0x1244
 #define ZUMA_CLUSTER1_NONCPU_OUT	0x1520
@@ -389,6 +392,11 @@ static const struct regmap_access_table zuma_pmu_wr_table = {
 static int zuma_pmu_update_bits(void *context, unsigned int reg,
 				unsigned int mask, unsigned int val)
 {
+#ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+	/* Only the isolation bit can be updated. Full writes stay forbidden. */
+	if (reg == ZUMA_PHY_CTRL_PCIE_GEN3A_1 && mask == 1 && val <= 1)
+		return tensor_sec_reg_rmw(context, reg, mask, val);
+#endif
 	if ((reg & 3) ||
 	    !regmap_reg_in_ranges(reg, zuma_pmu_registers,
 				 ARRAY_SIZE(zuma_pmu_registers)) ||

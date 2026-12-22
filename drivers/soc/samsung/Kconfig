@@ -44,6 +44,15 @@ config SHIBA_WLAN_PCIE_SNAPSHOT
 	  input mode with the endpoint disabled and the PHY isolated.
 	  Leave disabled outside USB development boots on the Pixel 8.
 
+config SHIBA_WLAN_PHY_TEST
+	bool "One-shot Shiba WLAN PHY isolation test"
+	depends on SHIBA_WLAN_PCIE_SNAPSHOT
+	help
+	  Allow a temporary USB kernel to open the channel 1 PHY isolation
+	  switch with PERST asserted, sample the external PLL controls and
+	  restore isolation. Requires an explicit debugfs trigger. Keep this
+	  disabled on ordinary development and installed kernels.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y
