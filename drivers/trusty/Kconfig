@@ -96,11 +96,12 @@ config SHIBA_STORAGE_GENERATE_TEST
 	  No Begin/Finish, file I/O, RPMB data writes or enrollment are enabled.
 
 config SHIBA_STORAGE_FOLLOW_TEST
-	bool "Shiba bounded reads after generation admission"
+	bool "Shiba bounded storage for disposable KeyMint round trips"
 	depends on SHIBA_STORAGE_GENERATE_TEST
 	help
-	  Require generate-read-sequence. After admitting the fixed GenerateKey
-	  request, answer up to eight canonical two-block reads from the same peer.
+	  Require disposable-crypt. Admit one disposable generation and round
+	  trip, or one reopen check, while the storage proxy is ready. Answer
+	  at most sixteen canonical two-block reads from the same peer.
 	  Stop at any other request or the five-second follow-up timeout.
 	  Count distinct and repeated addresses among the admitted reads.
 	  No other storage replies, file I/O or RPMB data writes are enabled.

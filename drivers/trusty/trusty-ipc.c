@@ -1011,7 +1011,7 @@ EXPORT_SYMBOL(tipc_chan_destroy);
 
 /***************************************************************************/
 
-#ifdef CONFIG_SHIBA_KEYMINT_TEST
+#if defined(CONFIG_SHIBA_KEYMINT_TEST) || defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
 #include "shiba-keymint-test.h"
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
@@ -1019,8 +1019,12 @@ EXPORT_SYMBOL(tipc_chan_destroy);
 #include "shiba-keymint-generate.h"
 #endif
 
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+static bool shiba_storage_crypt_allow(struct shiba_km_test *test, const u8 *data, size_t len);
+#endif
+
 struct tipc_dn_chan {
-#ifdef CONFIG_SHIBA_KEYMINT_TEST
+#if defined(CONFIG_SHIBA_KEYMINT_TEST) || defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
 	struct shiba_km_test test;
 #endif
 	int state;
@@ -1356,7 +1360,7 @@ static ssize_t tipc_read_iter(struct kiocb *iocb, struct iov_iter *iter)
 		goto out;
 	}
 
-#ifdef CONFIG_SHIBA_KEYMINT_TEST
+#if defined(CONFIG_SHIBA_KEYMINT_TEST) || defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
 	km_test_reply(&dn->test, (u8 *)mb->buf_va + mb->rpos, len);
 #endif
 	if (copy_to_iter(mb_get_data(mb, len), len, iter) != len) {
@@ -1382,7 +1386,7 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 	struct tipc_dn_chan *dn = filp->private_data;
 	struct tipc_msg_buf *txbuf;
 	size_t len = iov_iter_count(iter);
-#ifdef CONFIG_SHIBA_KEYMINT_TEST
+#if defined(CONFIG_SHIBA_KEYMINT_TEST) || defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
 	u8 payload[KM_TEST_MAX];
 	bool allowed;
 #elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
@@ -1397,7 +1401,13 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 	if (copy_from_iter(payload, len, iter) != len)
 		return -EFAULT;
 	if (len != sizeof(request) || memcmp(payload, request, sizeof(request))) {
-#if defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
+#if defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
+		mutex_lock(&dn->lock);
+		allowed = shiba_storage_crypt_allow(&dn->test, payload, len);
+		mutex_unlock(&dn->lock);
+		if (!allowed)
+			return -EPERM;
+#elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
 		if (!shiba_storage_generate_claim(payload, len))
 			return -EPERM;
 #elif defined(CONFIG_SHIBA_KEYMINT_TEST)
@@ -2075,6 +2085,9 @@ static const unsigned int features[] = {
 #endif
 #ifdef CONFIG_SHIBA_UFS_TRUSTY_READ
 #include "shiba-storage-first.h"
+#endif
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+#include "shiba-storage-crypt.h"
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_PROBE
 #include "shiba-storage-probe.h"

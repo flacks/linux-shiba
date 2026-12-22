@@ -15,6 +15,9 @@ struct shiba_km_test {
 	u8 handle[9];
 	u8 len;
 	bool encrypt;
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+	u8 step;
+#endif
 };
 
 /* Match a complete fixed segment and advance only on success. */

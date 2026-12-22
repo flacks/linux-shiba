@@ -23,7 +23,7 @@ enum { FIRST_READY_TIMEOUT = 20000 };
 enum { FIRST_WALK_PAIRS = 8 };
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
-enum { FIRST_FOLLOW_LIMIT = 8 };
+enum { FIRST_FOLLOW_LIMIT = 16 };
 #endif
 static struct {
 	enum { FIRST_IDLE, FIRST_CONNECT, FIRST_WAIT, FIRST_PENDING,
@@ -45,7 +45,7 @@ static struct {
 	bool ready_seen, ready_sent;
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
-	bool generate_claimed;
+	bool keymint_claimed;
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
 	unsigned int follow_seen, follow_sent;
@@ -95,8 +95,8 @@ bool shiba_storage_generate_claim(const u8 *data, size_t len)
 		return false;
 	mutex_lock(&first_lock);
 	if (first.phase == FIRST_FOLLOWUP && first.ready_sent &&
-	    !first.generate_claimed) {
-		first.generate_claimed = true;
+	    !first.keymint_claimed) {
+		first.keymint_claimed = true;
 		allowed = true;
 	}
 	mutex_unlock(&first_lock);
@@ -141,7 +141,7 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 		first_finish(-EPROTO);
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
 	} else if (first.phase == FIRST_FOLLOWUP && first.ready_sent &&
-		   first.generate_claimed && first.follow_seen < FIRST_FOLLOW_LIMIT &&
+		   first.keymint_claimed && first.follow_seen < FIRST_FOLLOW_LIMIT &&
 		   shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL) == SHIBA_PAIR) {
 		u16 address = get_unaligned_be16(hdr->data + SHIBA_STORAGE_HEADER +
 					       SHIBA_STORAGE_TRANSFER + 504);
@@ -644,7 +644,7 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 		 first.open.mode ?: "none", first.open.message_flags,
 		 first.missing_sent + first.fallback_sent,
 		 first.command.name ?: "none", first.command.bytes, first.command.flags,
-		 first.ready_sent, first.generate_claimed, first.follow_sent,
+		 first.ready_sent, first.keymint_claimed, first.follow_sent,
 		 first.follow_seen, first.follow_distinct, first.follow_repeats);
 #elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
 	snprintf(result, sizeof(result),
@@ -654,7 +654,7 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 		 first.open.mode ?: "none", first.open.message_flags,
 		 first.missing_sent + first.fallback_sent,
 		 first.command.name ?: "none", first.command.bytes, first.command.flags,
-		 first.ready_sent, first.generate_claimed);
+		 first.ready_sent, first.keymint_claimed);
 #elif defined(CONFIG_SHIBA_STORAGE_READY_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u",
