@@ -99,8 +99,9 @@ config SHIBA_STORAGE_FOLLOW_TEST
 	bool "Shiba bounded storage for disposable KeyMint round trips"
 	depends on SHIBA_STORAGE_GENERATE_TEST
 	help
-	  Require disposable-crypt. Admit one disposable generation and round
-	  trip, or one reopen check, while the storage proxy is ready. Answer
+	  Require disposable-luks. Admit one disposable generation and round
+	  trip, or one reopen check, while the storage proxy is ready. The
+	  single encrypt Finish accepts a 32-byte random test input. Answer
 	  at most sixteen canonical two-block reads from the same peer.
 	  Stop at any other request or the five-second follow-up timeout.
 	  Count distinct and repeated addresses among the admitted reads.

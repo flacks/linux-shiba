@@ -1398,15 +1398,19 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 
 	if (len < sizeof(request) || len > sizeof(payload))
 		return -EPERM;
-	if (copy_from_iter(payload, len, iter) != len)
+	if (copy_from_iter(payload, len, iter) != len) {
+		memzero_explicit(payload, len);
 		return -EFAULT;
+	}
 	if (len != sizeof(request) || memcmp(payload, request, sizeof(request))) {
 #if defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
 		mutex_lock(&dn->lock);
 		allowed = shiba_storage_crypt_allow(&dn->test, payload, len);
 		mutex_unlock(&dn->lock);
-		if (!allowed)
+		if (!allowed) {
+			memzero_explicit(payload, len);
 			return -EPERM;
+		}
 #elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
 		if (!shiba_storage_generate_claim(payload, len))
 			return -EPERM;
@@ -1423,13 +1427,17 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 
 	txbuf = tipc_chan_get_txbuf_timeout(dn->chan,
 			(filp->f_flags & O_NONBLOCK) ? 0 : TXBUF_TIMEOUT);
-	if (IS_ERR(txbuf))
+	if (IS_ERR(txbuf)) {
+		memzero_explicit(payload, len);
 		return PTR_ERR(txbuf);
+	}
 	if (mb_avail_space(txbuf) < len) {
+		memzero_explicit(payload, len);
 		ret = -EMSGSIZE;
 		goto release;
 	}
 	memcpy(mb_put_data(txbuf, len), payload, len);
+	memzero_explicit(payload, len);
 	ret = tipc_chan_queue_msg(dn->chan, txbuf);
 	if (!ret)
 		return len;

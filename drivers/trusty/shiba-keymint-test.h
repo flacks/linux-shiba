@@ -109,7 +109,8 @@ static bool km_test_begin(const u8 *p, const u8 *end)
 	return p[12] == 0x80; /* nonce and absent auth token */
 }
 
-static bool km_test_allow(struct shiba_km_test *test, const u8 *p, size_t size)
+static bool km_test_packet(struct shiba_km_test *test, const u8 *p, size_t size,
+			   bool disposable_input)
 {
 	const u8 *end = p + size;
 
@@ -133,8 +134,11 @@ static bool km_test_allow(struct shiba_km_test *test, const u8 *p, size_t size)
 		return false;
 	p += test->len;
 	if (test->encrypt) {
-		if (!KM_MATCH("\x81\x58\x20" KM_TEXT))
+		if (!KM_MATCH("\x81\x58\x20") || end - p < 32)
 			return false;
+		if (!disposable_input && memcmp(p, KM_TEXT, 32))
+			return false;
+		p += 32;
 	} else {
 		if (!KM_MATCH("\x81\x58\x30") || end - p < 48)
 			return false;
@@ -144,6 +148,11 @@ static bool km_test_allow(struct shiba_km_test *test, const u8 *p, size_t size)
 		return false;
 	test->len = 0;
 	return true;
+}
+
+static inline bool km_test_allow(struct shiba_km_test *test, const u8 *p, size_t size)
+{
+	return km_test_packet(test, p, size, false);
 }
 
 #undef KM_MATCH

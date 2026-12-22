@@ -38,7 +38,7 @@ static bool shiba_storage_crypt_allow(struct shiba_km_test *test, const u8 *data
 	case TAG_FINISH:
 		if (len < 4 || memcmp(data, "\x82\x18\x33\x86", 4) ||
 		    test->encrypt != (step == ENC_FINISH) ||
-		    !km_test_allow(test, data, len))
+		    !km_test_packet(test, data, len, step == ENC_FINISH))
 			goto out;
 		break;
 	default:
