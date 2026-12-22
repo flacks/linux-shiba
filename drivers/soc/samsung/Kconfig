@@ -39,6 +39,17 @@ config SHIBA_USB_RECONNECT
 	  Only a confirmed first detach transfers the port to TCPM.
 	  No host mode, power delivery negotiation or charger control.
 
+config SHIBA_UFS_GEOMETRY_TEST
+	bool "Shiba cached UFS geometry observation"
+	depends on SHIBA_USB_RECONNECT && SHIBA_UFS_ROOT_WRITE && !MODULES
+	depends on !SHIBA_UFS_READY_TEST && !SHIBA_UFS_TRUSTY_READ && !SHIBA_SLOT_CONFIRM
+	depends on !RPMB && !CHR_DEV_SG && !BLK_DEV_BSG && !SCSI_UFS_BSG
+	help
+	  Report the region zero size, RPMB mode and queue properties
+	  already available during ordinary discovery. Check whether the
+	  queue accepts 512-byte alignment without issuing any commands
+	  or registering a client. Leave disabled on normal boots.
+
 config SHIBA_PMIC_LDO19_REWRITE
 	bool "Fixed bounded Shiba S2MPG14 LDO19 same-value write"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL

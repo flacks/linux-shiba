@@ -8942,6 +8942,21 @@ out:
 	kfree(desc_buf);
 }
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GEOMETRY_TEST)
+/* Sample only cached discovery state while the SCSI reference is held. */
+static noinline void shiba_ufs_geometry_test(struct ufs_hba *hba, struct scsi_device *sdev)
+{
+	if (!shiba_ufs_data_guard_active() || !shiba_ufs_controller_matches(hba->dev) ||
+	    sdev->lun != ufshcd_upiu_wlun_to_scsi_wlun(UFS_UPIU_RPMB_WLUN))
+		return;
+
+	pr_info("shiba-ufs-geometry: region0=%u advanced=%u mcq=%u byte_units=%u aligned512=%u\n",
+		hba->dev_info.rpmb_region_size[0], !!hba->dev_info.b_advanced_rpmb_en,
+		!!hba->mcq_enabled, !!(hba->quirks & UFSHCD_QUIRK_PRDT_BYTE_GRAN),
+		blk_rq_aligned(sdev->request_queue, 512, 512));
+}
+#endif
+
 static inline void ufshcd_blk_pm_runtime_init(struct scsi_device *sdev)
 {
 	struct Scsi_Host *shost = sdev->host;
@@ -9089,6 +9104,9 @@ static int ufshcd_scsi_add_wlus(struct ufs_hba *hba)
 	shiba_ufs_ready_test(hba, sdev_rpmb);
 #endif
 	ufshcd_blk_pm_runtime_init(sdev_rpmb);
+#if IS_ENABLED(CONFIG_SHIBA_UFS_GEOMETRY_TEST)
+	shiba_ufs_geometry_test(hba, sdev_rpmb);
+#endif
 	scsi_device_put(sdev_rpmb);
 
 	sdev_boot = __scsi_add_device(hba->host, 0, 0,
