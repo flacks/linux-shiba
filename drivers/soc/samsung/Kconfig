@@ -28,6 +28,15 @@ config SHIBA_USB_HANDOFF
 	  adapter performs no PMIC, Type-C policy or persistent operation.
 	  Leave disabled outside this temporary USB enumeration experiment.
 
+config SHIBA_WLAN_PCIE_SNAPSHOT
+	bool "Shiba WLAN PCIe resource and isolation snapshot"
+	depends on SHIBA_USB_HANDOFF && PCI && PCI_MSI
+	help
+	  Check the inherited channel 1 platform resources and translated PCI
+	  memory window, then sample the PHY isolation bit via the Zuma PMU.
+	  This diagnostic does not bind the controller or touch its registers.
+	  Leave disabled outside USB development boots on the Pixel 8.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y

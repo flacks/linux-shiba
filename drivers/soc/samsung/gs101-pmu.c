@@ -356,9 +356,15 @@ static const struct regmap_range zuma_pmu_registers[] = {
 	/* PHY isolation */
 	regmap_reg_range(GS101_PHY_CTRL_USB20, GS101_PHY_CTRL_USB20),
 	regmap_reg_range(ZUMA_PHY_CTRL_UFS, ZUMA_PHY_CTRL_UFS),
+#ifdef CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT
+	regmap_reg_range(ZUMA_PHY_CTRL_PCIE_GEN3A_1, ZUMA_PHY_CTRL_PCIE_GEN3A_1),
+#endif
 };
 
 static const struct regmap_range zuma_pmu_ro_registers[] = {
+#ifdef CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT
+	regmap_reg_range(ZUMA_PHY_CTRL_PCIE_GEN3A_1, ZUMA_PHY_CTRL_PCIE_GEN3A_1),
+#endif
 	regmap_reg_range(ZUMA_HSI0_STATUS, ZUMA_HSI0_STATUS),
 	regmap_reg_range(GS101_RST_STAT, GS101_RST_STAT),
 };
