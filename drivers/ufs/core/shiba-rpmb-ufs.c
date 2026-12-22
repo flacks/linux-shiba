@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Private region-zero transport. No registration or userspace entry point. */
 #include <linux/blk-mq.h>
+#include <linux/highmem.h>
 #include <linux/slab.h>
 #include <linux/soc/samsung/shiba-ufs.h>
 #include <linux/unaligned.h>
@@ -200,9 +201,23 @@ out:
 	spin_unlock_irqrestore(&hba->shiba_rpmb.lock, flags);
 }
 
-/* The port mutex covers allocation through retirement. Map only the
- * reader's aligned heap storage so an input bounce buffer cannot replace
- * the untouched frame tails. Always drain a mapped request through blk-mq.
+/*
+ * Exynos requires 4 KiB alignment. For smaller reads blk_rq_map_kern()
+ * allocates zeroed bounce pages and copies the entire mapping back on
+ * completion. A missing final zero could then look like a complete frame.
+ * Mark the actual receive segments before DMA, including every frame tail.
+ */
+static void mark_receive_buffer(struct request *rq)
+{
+	struct req_iterator iter;
+	struct bio_vec bv;
+
+	rq_for_each_segment(bv, rq, iter)
+		memset_page(bv.bv_page, bv.bv_offset, 0xff, bv.bv_len);
+}
+
+/* The port mutex covers allocation through retirement.
+ * Always drain a mapped request through blk-mq.
  */
 static int execute(struct shiba_ufs_rpmb *ctx, enum dma_data_direction dir,
 		   void *buffer, unsigned int bytes, struct shiba_rpmb_status *status)
@@ -222,7 +237,8 @@ static int execute(struct shiba_ufs_rpmb *ctx, enum dma_data_direction dir,
 	cmd->allowed = 0;
 	rq->timeout = 30 * HZ;
 	rq->rq_flags |= RQF_QUIET;
-	if (bytes && !blk_rq_aligned(rq->q, (unsigned long)buffer, bytes))
+	/* Bounce pages satisfy address alignment without extending the wire data. */
+	if (bytes & rq->q->limits.dma_pad_mask)
 		goto free;
 
 	spin_lock_irqsave(&hba->shiba_rpmb.lock, flags);
@@ -251,6 +267,8 @@ static int execute(struct shiba_ufs_rpmb *ctx, enum dma_data_direction dir,
 		shiba_ufs_rpmb_revoke(hba);
 		goto free;
 	}
+	if (dir == DMA_FROM_DEVICE)
+		mark_receive_buffer(rq);
 	block = blk_execute_rq(rq, true);
 	spin_lock_irqsave(&hba->shiba_rpmb.lock, flags);
 	if (hba->shiba_rpmb.owner == ctx && ctx->cmd == cmd && ctx->phase == IO_DONE &&
