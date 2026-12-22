@@ -42,6 +42,15 @@ config SHIBA_STORAGE_PAIR_TEST
 	  replies, answer only one two-block read from the same peer.
 	  Classify the sixth request without servicing it. USB trials only.
 
+config SHIBA_STORAGE_WALK_TEST
+	bool "Shiba follow up to eight two-block reads"
+	depends on SHIBA_STORAGE_PAIR_TEST
+	help
+	  Require the distinct read-walk trigger. After the fixed four
+	  startup replies, answer at most eight two-block reads. Stop at
+	  any other request and report only its category and aggregate
+	  address-reuse counts. USB trials only.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES

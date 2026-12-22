@@ -7,6 +7,9 @@
  */
 static DEFINE_MUTEX(first_lock);
 static DECLARE_COMPLETION(first_event);
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+enum { FIRST_WALK_PAIRS = 8 };
+#endif
 static struct {
 	enum { FIRST_IDLE, FIRST_CONNECT, FIRST_WAIT, FIRST_PENDING,
 	       FIRST_FOLLOWUP, FIRST_DONE } phase;
@@ -16,6 +19,11 @@ static struct {
 	u8 request[SHIBA_STORAGE_HEADER + SHIBA_STORAGE_TRANSFER + SHIBA_STORAGE_FRAME];
 	enum shiba_storage_kind next;
 	unsigned int queued;
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+	bool walking;
+	u16 addresses[FIRST_WALK_PAIRS];
+	unsigned int pairs, distinct, repeats;
+#endif
 	int error;
 } first;
 
@@ -50,6 +58,12 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 	mutex_lock(&first_lock);
 	if (!shiba_storage_from_peer(hdr, mb, first.local, first.remote)) {
 		first_finish(-EPROTO);
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+	} else if (first.phase == FIRST_WAIT && first.walking &&
+		   shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL) != SHIBA_PAIR) {
+		first.next = shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL);
+		first_finish(first.next == SHIBA_INVALID_MSG ? -EPROTO : 0);
+#endif
 	} else if (first.phase == FIRST_WAIT && mb_avail_data(mb) == sizeof(first.request)) {
 		memcpy(first.request, hdr->data, sizeof(first.request));
 		first.phase = FIRST_PENDING;
@@ -109,6 +123,10 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 	if (!ret) {
 		memcpy(mb_put_data(tx, len), reply, len);
 		memzero_explicit(first.request, sizeof(first.request));
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+		/* Publish before queueing: the next request may arrive immediately. */
+		first.walking = first.queued >= 3;
+#endif
 		first.phase = more ? FIRST_WAIT : FIRST_FOLLOWUP;
 	}
 	mutex_unlock(&first_lock);
@@ -123,6 +141,21 @@ put:
 	tipc_chan_put_txbuf(chan, tx);
 	return ret;
 }
+
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+static void first_walk_record(u16 address)
+{
+	bool seen = false;
+
+	for (unsigned int i = 0; i < first.pairs; i++)
+		seen |= first.addresses[i] == address;
+	if (seen)
+		first.repeats++;
+	else
+		first.distinct++;
+	first.addresses[first.pairs++] = address;
+}
+#endif
 
 int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 			     enum shiba_storage_kind *next)
@@ -141,6 +174,10 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_PAIR_TEST
 		SHIBA_PAIR,
+#endif
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+		SHIBA_PAIR, SHIBA_PAIR, SHIBA_PAIR, SHIBA_PAIR,
+		SHIBA_PAIR, SHIBA_PAIR, SHIBA_PAIR,
 #endif
 	};
 	struct tipc_chan *chan;
@@ -170,21 +207,36 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 		goto finish;
 	connected = true;
 	for (unsigned int i = 0; i < ARRAY_SIZE(sequence); i++) {
+		bool done;
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+		u16 address = 0;
+#endif
+
 		if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT))) {
 			ret = -ETIMEDOUT;
 			goto finish;
 		}
 		mutex_lock(&first_lock);
-		if (first.phase != FIRST_PENDING)
+		done = first.phase == FIRST_DONE;
+		if (!done && first.phase != FIRST_PENDING)
 			first_finish(-EPROTO);
 		ret = first.error;
 		mutex_unlock(&first_lock);
-		if (ret)
+		if (ret || done)
 			goto finish;
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+		if (i >= 4)
+			address = get_unaligned_be16(first.request + SHIBA_STORAGE_HEADER +
+						    SHIBA_STORAGE_TRANSFER + 504);
+#endif
 		ret = first_send(chan, ctx, sequence[i], i + 1 < ARRAY_SIZE(sequence));
 		if (ret)
 			goto finish;
 		first.queued++;
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+		if (i >= 4)
+			first_walk_record(address);
+#endif
 	}
 	/* The last message is only classified. It cannot reach first_send(). */
 	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
@@ -197,6 +249,9 @@ finish:
 		*next = first.next;
 	memzero_explicit(first.request, sizeof(first.request));
 	first.chan = NULL;
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+	memzero_explicit(first.addresses, sizeof(first.addresses));
+#endif
 	mutex_unlock(&first_lock);
 	if (connected)
 		tipc_chan_shutdown(chan);
@@ -206,14 +261,15 @@ finish:
 }
 
 #ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
-/* Use the default channel device pinned by tipc_create_channel(). */
-const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
+static const char *first_status(int ret, enum shiba_storage_kind next)
 {
-	enum shiba_storage_kind next;
-	int ret = shiba_storage_first_read(NULL, ctx, &next);
 
 #ifdef CONFIG_SHIBA_STORAGE_PAIR_TEST
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+	if (ret && first.queued >= 4 && first.queued < 4 + FIRST_WALK_PAIRS) {
+#else
 	if (first.queued == 4) {
+#endif
 		switch (ret) {
 		case -EACCES:
 			return "pair-refused";
@@ -282,5 +338,23 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	default:
 		return first.queued ? "followup-error" : "channel-error";
 	}
+}
+/* Use the default channel device pinned by tipc_create_channel(). */
+const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
+{
+	enum shiba_storage_kind next = SHIBA_INVALID_MSG;
+	int ret = shiba_storage_first_read(NULL, ctx, &next);
+	const char *status = first_status(ret, next);
+
+#ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
+	/* The one-shot sysfs callback serializes this buffer and its readers. */
+	static char result[128];
+
+	snprintf(result, sizeof(result), "%s replies=%u pairs=%u distinct=%u repeats=%u",
+		 status, first.queued, first.pairs, first.distinct, first.repeats);
+	return result;
+#else
+	return status;
+#endif
 }
 #endif
