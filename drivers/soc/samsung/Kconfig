@@ -45,13 +45,14 @@ config SHIBA_WLAN_PCIE_SNAPSHOT
 	  Leave disabled outside USB development boots on the Pixel 8.
 
 config SHIBA_WLAN_PHY_TEST
-	bool "One-shot Shiba WLAN PHY isolation test"
+	bool "One-shot Shiba WLAN PHY isolation and PLL tests"
 	depends on SHIBA_WLAN_PCIE_SNAPSHOT
 	help
 	  Allow a temporary USB kernel to open the channel 1 PHY isolation
 	  switch with PERST asserted, sample the external PLL controls and
-	  restore isolation. Requires an explicit debugfs trigger. Keep this
-	  disabled on ordinary development and installed kernels.
+	  restore isolation. A separate trigger also exercises the external
+	  PLL gate without switching clock sources. The triggers share one
+	  attempt. Keep disabled on ordinary development and installed kernels.
 
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
