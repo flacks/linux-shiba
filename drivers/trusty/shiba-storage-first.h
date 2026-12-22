@@ -44,6 +44,9 @@ static struct {
 #ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
 	bool generate_claimed;
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+	bool follow_seen, follow_sent;
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	struct shiba_open_info open;
 #endif
@@ -131,6 +134,15 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 	mutex_lock(&first_lock);
 	if (!shiba_storage_from_peer(hdr, mb, first.local, first.remote)) {
 		first_finish(-EPROTO);
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+	} else if (first.phase == FIRST_FOLLOWUP && first.ready_sent &&
+		   first.generate_claimed && !first.follow_seen &&
+		   shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL) == SHIBA_PAIR) {
+		memcpy(first.request, hdr->data, sizeof(first.request));
+		first.follow_seen = true;
+		first.phase = FIRST_PENDING;
+		complete(&first_event);
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_READY_TEST
 	} else if (first.phase == FIRST_FOLLOWUP && first.fallback_seen &&
 		   !first.ready_seen && shiba_command_ready(hdr->data, mb_avail_data(mb))) {
@@ -443,6 +455,20 @@ missing_request:
 	mutex_unlock(&first_lock);
 	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(FIRST_READY_TIMEOUT)))
 		ret = -ETIMEDOUT;
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+	mutex_lock(&first_lock);
+	missing = !ret && first.phase == FIRST_PENDING && first.follow_seen && !first.error;
+	mutex_unlock(&first_lock);
+	if (!missing)
+		goto finish;
+	/* Only this read follows admission; no path returns to the startup loop. */
+	ret = first_send(chan, ctx, SHIBA_PAIR, false);
+	if (ret)
+		goto finish;
+	first.follow_sent = true;
+	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
+		ret = -ETIMEDOUT;
+#endif
 #endif
 #endif
 #endif
@@ -469,6 +495,16 @@ finish:
 static const char *first_status(int ret, enum shiba_storage_kind next)
 {
 
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+	if (ret && first.follow_seen) {
+		switch (ret) {
+		case -EACCES: return "follow-refused";
+		case -EIO: return "follow-error";
+		case -ETIMEDOUT: return "follow-timeout";
+		default: return "follow-channel-error";
+		}
+	}
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_READY_TEST
 	if (ret && first.ready_seen) {
 		switch (ret) {
@@ -580,7 +616,16 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	/* The one-shot sysfs callback serializes this buffer and its readers. */
 	static char result[256];
 
-#if defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
+#if defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
+	snprintf(result, sizeof(result),
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u follow=%u",
+		 status, first.queued + first.missing_sent + first.fallback_sent + first.ready_sent + first.follow_sent,
+		 first.pairs, first.distinct, first.repeats, first.open.file ?: "none",
+		 first.open.mode ?: "none", first.open.message_flags,
+		 first.missing_sent + first.fallback_sent,
+		 first.command.name ?: "none", first.command.bytes, first.command.flags,
+		 first.ready_sent, first.generate_claimed, first.follow_sent);
+#elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u",
 		 status, first.queued + first.missing_sent + first.fallback_sent + first.ready_sent,
