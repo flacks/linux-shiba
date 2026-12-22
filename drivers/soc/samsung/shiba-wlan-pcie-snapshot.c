@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Observe the inherited WLAN port without claiming its pins or clocks. */
+/* Shiba WLAN handoff observations and an opt-in PERST assertion test. */
 #define pr_fmt(fmt) "shiba-wlan-pcie: " fmt
 
 #include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/gpio/driver.h>
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
@@ -118,6 +121,7 @@ static int __init shiba_wlan_snapshot(struct platform_device *pdev)
 
 static const struct file_operations shiba_wlan_clocks_fops;
 static const struct file_operations shiba_wlan_elbi_fops;
+static const struct file_operations shiba_wlan_perst_fops;
 
 static int __init shiba_wlan_init(void)
 {
@@ -139,6 +143,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_clocks_fops);
 		debugfs_create_file("shiba-wlan-elbi", 0400, NULL, NULL,
 				    &shiba_wlan_elbi_fops);
+		debugfs_create_file("shiba-wlan-perst", 0200, NULL, NULL,
+				    &shiba_wlan_perst_fops);
 	}
 	return ret;
 }
@@ -175,6 +181,9 @@ static const struct {
 	{ "qch_axi", 0x3060, 2 },
 	{ "qch_pcs", 0x306c, 2 },
 	{ "qch_pma", 0x3070, 2 },
+	{ "udbg_apb", 0x2098, BIT(21) },
+	{ "qch_dbg", 0x3068, 2 },
+	{ "qch_udbg", 0x3074, 2 },
 };
 
 struct shiba_wlan_clocks {
@@ -312,8 +321,95 @@ static int shiba_wlan_clock_pair(struct device *port, struct shiba_wlan_clocks *
 	return ret;
 }
 
+static bool shiba_wlan_gpio(struct device_node *np, const char *property,
+			    struct device_node *bank, u32 line)
+{
+	u32 cells[3];
+
+	return of_property_count_u32_elems(np, property) == ARRAY_SIZE(cells) &&
+	       !of_property_read_u32_array(np, property, cells, ARRAY_SIZE(cells)) &&
+	       cells[0] == bank->phandle && cells[1] == line && cells[2] == 1;
+}
+
+static bool shiba_wlan_gpio_layout(struct device_node *np)
+{
+	struct device_node *bank __free(device_node) =
+		of_find_node_by_path("/pinctrl@13040000/gph3");
+	struct device_node *wlan __free(device_node) = of_get_child_by_name(np, "wlan");
+
+	return bank && bank->phandle && wlan && shiba_cell(bank, "#gpio-cells", 2) &&
+	       of_property_present(bank, "gpio-controller") &&
+	       !of_property_present(np, "pcie,wlan-gpios") &&
+	       shiba_wlan_gpio(np, "gpios", bank, 0) &&
+	       shiba_wlan_gpio(np, "pcie,wlan-gpio", bank, 4) &&
+	       shiba_wlan_gpio(wlan, "wl_reg_on", bank, 4);
+}
+
+static int shiba_wlan_low(struct gpio_desc *pin, int direction)
+{
+	int ret = gpiod_get_direction(pin);
+
+	if (ret < 0)
+		return ret;
+	if (ret != direction)
+		return -EBUSY;
+	ret = gpiod_get_raw_value_cansleep(pin);
+	if (ret < 0)
+		return ret;
+	return ret ? -EBUSY : 0;
+}
+
+static int shiba_wlan_perst_test(struct device *port, const struct shiba_wlan_elbi *elbi)
+{
+	struct gpio_desc *perst, *enable;
+	int ret, restore;
+
+	if (!elbi || elbi->ltssm_enable || elbi->linkdown_reset || elbi->soft_reset != 0xf ||
+	    !shiba_wlan_gpio_layout(port->of_node))
+		return -ENODEV;
+
+	/* Both stock specifiers use flag 1. Check and drive physical levels. */
+	enable = gpiod_get(port, "pcie,wlan", GPIOD_ASIS);
+	if (IS_ERR(enable))
+		return PTR_ERR(enable);
+	perst = gpiod_get(port, NULL, GPIOD_ASIS);
+	if (IS_ERR(perst)) {
+		ret = PTR_ERR(perst);
+		goto put_enable;
+	}
+	ret = shiba_wlan_low(enable, GPIO_LINE_DIRECTION_IN);
+	if (!ret)
+		ret = shiba_wlan_low(perst, GPIO_LINE_DIRECTION_IN);
+	if (ret)
+		goto put_perst;
+
+	ret = gpiod_direction_output_raw(perst, 0);
+	if (!ret)
+		ret = shiba_wlan_low(perst, GPIO_LINE_DIRECTION_OUT);
+	if (!ret) {
+		msleep(100);
+		ret = shiba_wlan_low(perst, GPIO_LINE_DIRECTION_OUT);
+		if (!ret)
+			ret = shiba_wlan_low(enable, GPIO_LINE_DIRECTION_IN);
+	}
+	/* Also restore if the output request failed partway through. */
+	restore = gpiod_direction_input(perst);
+	if (!restore)
+		restore = shiba_wlan_low(perst, GPIO_LINE_DIRECTION_IN);
+	if (restore) {
+		pr_err("PERST input restore failed: %d\n", restore);
+		ret = restore;
+	}
+put_perst:
+	gpiod_put(perst);
+put_enable:
+	gpiod_put(enable);
+	return ret;
+}
+
 static int shiba_wlan_capture(struct device *port, struct device *ufs,
-			      struct shiba_wlan_clocks *sample, struct shiba_wlan_elbi *elbi)
+			      struct shiba_wlan_clocks *sample, struct shiba_wlan_elbi *elbi,
+			      bool test_perst)
 {
 	int ret = -EBUSY;
 
@@ -327,6 +423,8 @@ static int shiba_wlan_capture(struct device *port, struct device *ufs,
 	ret = pm_runtime_get_if_active(ufs);
 	if (ret > 0) {
 		ret = shiba_wlan_clock_pair(port, sample, elbi);
+		if (!ret && test_perst)
+			ret = shiba_wlan_perst_test(port, elbi);
 		pm_runtime_put_noidle(ufs);
 	} else if (!ret) {
 		ret = -EAGAIN;
@@ -347,7 +445,8 @@ static struct device *shiba_wlan_device(const char *path, const char *compatible
 	return bus_find_device_by_of_node(&platform_bus_type, np);
 }
 
-static int shiba_wlan_sample(struct shiba_wlan_clocks *sample, struct shiba_wlan_elbi *elbi)
+static int shiba_wlan_sample(struct shiba_wlan_clocks *sample, struct shiba_wlan_elbi *elbi,
+			     bool test_perst)
 {
 	struct device *port __free(put_device) =
 		shiba_wlan_device("/pcie@13120000", "samsung,exynos-pcie-rc");
@@ -356,7 +455,7 @@ static int shiba_wlan_sample(struct shiba_wlan_clocks *sample, struct shiba_wlan
 
 	if (!port || !ufs)
 		return -ENODEV;
-	return shiba_wlan_capture(port, ufs, sample, elbi);
+	return shiba_wlan_capture(port, ufs, sample, elbi, test_perst);
 }
 
 static int shiba_wlan_clocks_show(struct seq_file *s, void *unused)
@@ -365,7 +464,7 @@ static int shiba_wlan_clocks_show(struct seq_file *s, void *unused)
 	unsigned int i;
 	int ret;
 
-	ret = shiba_wlan_sample(&sample, NULL);
+	ret = shiba_wlan_sample(&sample, NULL, false);
 	if (ret)
 		return ret;
 	seq_printf(s, "top_noc %08x %08x %08x\n", sample.top.noc_mux,
@@ -384,7 +483,7 @@ static int shiba_wlan_elbi_show(struct seq_file *s, void *unused)
 	struct shiba_wlan_elbi elbi;
 	int ret;
 
-	ret = shiba_wlan_sample(&clocks, &elbi);
+	ret = shiba_wlan_sample(&clocks, &elbi, false);
 	if (ret)
 		return ret;
 	seq_printf(s, "ltssm_enable %08x\nlinkdown_reset %08x\nsoft_reset %08x\n",
@@ -392,3 +491,21 @@ static int shiba_wlan_elbi_show(struct seq_file *s, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(shiba_wlan_elbi);
+
+static int shiba_wlan_perst_set(void *unused, u64 value)
+{
+	static atomic_t attempted = ATOMIC_INIT(0);
+	struct shiba_wlan_clocks clocks;
+	struct shiba_wlan_elbi elbi;
+	int ret;
+
+	if (value != 1)
+		return -EINVAL;
+	if (atomic_xchg(&attempted, 1))
+		return -EALREADY;
+	ret = shiba_wlan_sample(&clocks, &elbi, true);
+	if (!ret)
+		pr_info("PERST input-low, output-low, input-low verified\n");
+	return ret;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_perst_fops, NULL, shiba_wlan_perst_set, "%llu\n");

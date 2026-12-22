@@ -32,6 +32,7 @@ config SHIBA_WLAN_PCIE_SNAPSHOT
 	bool "Shiba WLAN PCIe resource and isolation snapshot"
 	depends on SHIBA_USB_HANDOFF && PCI && PCI_MSI
 	depends on SHIBA_INHERITED_CLOCKS && SHIBA_UFS_HANDOFF && PM && DEBUG_FS
+	depends on PINCTRL_SAMSUNG && GPIOLIB
 	help
 	  Check the inherited channel 1 platform resources and translated PCI
 	  memory window, then sample the PHY isolation bit via the Zuma PMU.
@@ -39,6 +40,8 @@ config SHIBA_WLAN_PCIE_SNAPSHOT
 	  A separate read can sample three channel 1 ELBI controls if the
 	  isolation and clock settings still match the observed handoff.
 	  Neither read binds the controller or changes its configuration.
+	  A separate one-shot test checks PERST output-low and restores
+	  input mode with the endpoint disabled and the PHY isolated.
 	  Leave disabled outside USB development boots on the Pixel 8.
 
 config SHIBA_BOOTLOADER_REBOOT

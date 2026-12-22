@@ -1064,6 +1064,26 @@ static int samsung_gpio_set_config(struct gpio_chip *gc, unsigned int offset,
 	return ret;
 }
 
+static int samsung_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)
+{
+	struct samsung_pin_bank *bank = gpiochip_get_data(gc);
+	unsigned long config = PINCFG_PACK(PINCFG_TYPE_FUNC, 0);
+	int ret;
+
+	ret = samsung_pinconf_get(bank->drvdata->pctl_dev, bank->pin_base + offset, &config);
+	if (ret)
+		return ret;
+
+	switch (PINCFG_UNPACK_VALUE(config)) {
+	case PIN_CON_FUNC_INPUT:
+		return GPIO_LINE_DIRECTION_IN;
+	case PIN_CON_FUNC_OUTPUT:
+		return GPIO_LINE_DIRECTION_OUT;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 static const struct gpio_chip samsung_gpiolib_chip = {
 	.request = gpiochip_generic_request,
 	.free = gpiochip_generic_free,
@@ -1095,6 +1115,13 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 		gc->parent = &pdev->dev;
 		gc->fwnode = bank->fwnode;
 		gc->label = bank->name;
+
+		/* Registration samples every line. Limit this trial to Shiba GPH3. */
+		if (IS_ENABLED(CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT) &&
+		    of_machine_is_compatible("google,ZUMA SHIBA") &&
+		    of_device_is_compatible(pdev->dev.of_node, "google,zuma-pinctrl") &&
+		    !strcmp(bank->name, "gph3") && bank->nr_pins == 6)
+			gc->get_direction = samsung_gpio_get_direction;
 
 		ret = devm_gpiochip_add_data(&pdev->dev, gc, bank);
 		if (ret) {
