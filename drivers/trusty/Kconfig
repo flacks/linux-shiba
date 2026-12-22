@@ -18,6 +18,14 @@ config SHIBA_STORAGE_COUNTER_TEST
 	  block, answer only a canonical counter request from the same peer.
 	  Classify the third request without servicing it. USB trials only.
 
+config SHIBA_STORAGE_THIRD_TEST
+	bool "Shiba answer one data read after the counter"
+	depends on SHIBA_STORAGE_COUNTER_TEST
+	help
+	  Require the distinct read-third trigger. After the initial single
+	  block and counter, answer one more single-block read. Classify
+	  the fourth request without servicing it. USB trials only.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES

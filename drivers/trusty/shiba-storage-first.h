@@ -132,6 +132,9 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 #ifdef CONFIG_SHIBA_STORAGE_COUNTER_TEST
 		SHIBA_COUNTER,
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_THIRD_TEST
+		SHIBA_SINGLE,
+#endif
 	};
 	struct tipc_chan *chan;
 	bool connected = false;
@@ -202,6 +205,20 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	enum shiba_storage_kind next;
 	int ret = shiba_storage_first_read(NULL, ctx, &next);
 
+#ifdef CONFIG_SHIBA_STORAGE_THIRD_TEST
+	if (first.queued == 2) {
+		switch (ret) {
+		case -EACCES:
+			return "third-refused";
+		case -EIO:
+			return "third-error";
+		case -ETIMEDOUT:
+			return "third-timeout";
+		default:
+			return "third-channel-error";
+		}
+	}
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_COUNTER_TEST
 	if (first.queued == 1) {
 		switch (ret) {
