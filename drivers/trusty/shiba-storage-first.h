@@ -23,7 +23,7 @@ enum { FIRST_READY_TIMEOUT = 20000 };
 enum { FIRST_WALK_PAIRS = 8 };
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
-enum { FIRST_FOLLOW_LIMIT = 2 };
+enum { FIRST_FOLLOW_LIMIT = 8 };
 #endif
 static struct {
 	enum { FIRST_IDLE, FIRST_CONNECT, FIRST_WAIT, FIRST_PENDING,
@@ -49,8 +49,8 @@ static struct {
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
 	unsigned int follow_seen, follow_sent;
-	u16 follow_address;
-	bool follow_same;
+	u16 follow_addresses[FIRST_FOLLOW_LIMIT];
+	unsigned int follow_distinct, follow_repeats;
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	struct shiba_open_info open;
@@ -145,13 +145,16 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 		   shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL) == SHIBA_PAIR) {
 		u16 address = get_unaligned_be16(hdr->data + SHIBA_STORAGE_HEADER +
 					       SHIBA_STORAGE_TRANSFER + 504);
+		bool seen = false;
 
 		memcpy(first.request, hdr->data, sizeof(first.request));
-		if (first.follow_seen)
-			first.follow_same = first.follow_address == address;
+		for (unsigned int i = 0; i < first.follow_seen; i++)
+			seen |= first.follow_addresses[i] == address;
+		if (seen)
+			first.follow_repeats++;
 		else
-			first.follow_address = address;
-		first.follow_seen++;
+			first.follow_distinct++;
+		first.follow_addresses[first.follow_seen++] = address;
 		first.phase = FIRST_PENDING;
 		complete(&first_event);
 #endif
@@ -495,7 +498,7 @@ finish:
 	memzero_explicit(first.request, sizeof(first.request));
 	first.chan = NULL;
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
-	first.follow_address = 0;
+	memzero_explicit(first.follow_addresses, sizeof(first.follow_addresses));
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 	memzero_explicit(first.addresses, sizeof(first.addresses));
@@ -635,13 +638,14 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 
 #if defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
 	snprintf(result, sizeof(result),
-		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u follow=%u follow_same=%u",
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u follow=%u follow_seen=%u follow_distinct=%u follow_repeats=%u",
 		 status, first.queued + first.missing_sent + first.fallback_sent + first.ready_sent + first.follow_sent,
 		 first.pairs, first.distinct, first.repeats, first.open.file ?: "none",
 		 first.open.mode ?: "none", first.open.message_flags,
 		 first.missing_sent + first.fallback_sent,
 		 first.command.name ?: "none", first.command.bytes, first.command.flags,
-		 first.ready_sent, first.generate_claimed, first.follow_sent, first.follow_same);
+		 first.ready_sent, first.generate_claimed, first.follow_sent,
+		 first.follow_seen, first.follow_distinct, first.follow_repeats);
 #elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u",
