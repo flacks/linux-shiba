@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Shiba UFS read transaction prototype. No hardware transport, registration
- * or linkage to the UFS queue. Trusty must authenticate the returned frames.
+ * Shiba UFS read transactions. Trusty verifies successful responses.
  */
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -143,7 +142,7 @@ static bool reset_sense(const struct utp_upiu_rsp *rsp, size_t segment)
 /*
  * Shiba's descriptor retains the programmed capacity. A contiguous run of
  * changed markers bounds the fields we can inspect, but padding can hide
- * a short reply. Only an independent count can admit a phase transition.
+ * a short reply. Keep counted and coverage-only outcomes distinct.
  */
 static enum shiba_completion assess_response(const struct shiba_rpmb_status *status)
 {

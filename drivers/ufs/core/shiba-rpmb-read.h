@@ -38,7 +38,7 @@ struct shiba_rpmb_status {
 };
 
 /*
- * Synchronous memory fixture only. Claim the shared adapter once. Keep the
+ * Synchronous transport. Claim the shared adapter once. Keep the
  * final IN completion pending until commit consumes it or close revokes it.
  * A reset must prevent further dispatch and commit. Callbacks run under
  * the port mutex, never retry and retain no caller buffers. test_ready
@@ -59,8 +59,9 @@ struct shiba_rpmb_transport {
 enum shiba_rpmb_reply_policy {
 	SHIBA_RPMB_COUNTED_ONLY,
 	/*
-	 * Read-only Trusty requests. The caller must authenticate every
-	 * returned frame and must never use this policy for an RPMB write.
+	 * Read-only Trusty requests. Trusty must verify successful data
+	 * and counters. The transport must independently constrain capacity
+	 * misses. Never use this policy for an RPMB write.
 	 */
 	SHIBA_RPMB_TRUSTY_AUTHENTICATES,
 };

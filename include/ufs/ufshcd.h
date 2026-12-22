@@ -968,6 +968,7 @@ enum ufshcd_mcq_opr {
  * @ufs_device_wlun: WLUN that controls the entire UFS device.
  * @ufs_rpmb_wlun: RPMB WLUN SCSI device
  * @shiba_ready: Temporary Shiba RPMB LUN readiness probe ownership
+ * @shiba_rpmb: Single-use Shiba read transport ownership and reset barrier
  * @hwmon_device: device instance registered with the hwmon core.
  * @curr_dev_pwr_mode: active UFS device power mode.
  * @uic_link_state: active state of the link to the UFS device.
@@ -1123,6 +1124,13 @@ struct ufs_hba {
 		unsigned int phase;
 		struct scsi_cmnd *cmd;
 	} shiba_ready;
+#endif
+#if IS_ENABLED(CONFIG_SHIBA_UFS_TRUSTY_READ)
+	struct {
+		spinlock_t lock;
+		struct shiba_ufs_rpmb *owner;
+		bool closed;
+	} shiba_rpmb;
 #endif
 
 #ifdef CONFIG_SCSI_UFS_HWMON

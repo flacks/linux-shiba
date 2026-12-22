@@ -620,6 +620,17 @@ config SHIBA_UFS_GPT_ROLLBACK_TEST
 	  or filesystem writes and does not release bootloader quarantine.
 	  Leave disabled in normal kernels.
 
+config SHIBA_UFS_TRUSTY_READ
+	bool "Shiba experimental read-only Trusty UFS adapter"
+	depends on SHIBA_UFS_ROOT_WRITE && !MODULES
+	depends on !RPMB && !CHR_DEV_SG && !BLK_DEV_BSG && !SCSI_UFS_BSG
+	depends on !SHIBA_SLOT_CONFIRM && !SHIBA_UFS_READY_TEST
+	help
+	  Build the private, single-owner region zero reader for counter and
+	  data queries. No client is registered and no queries run on boot.
+	  This requires a Trusty consumer that verifies successful responses.
+	  Leave disabled on handheld and diagnostic boots.
+
 config SHIBA_UFS_READY_TEST
 	bool "Shiba temporary UFS readiness observation"
 	depends on SHIBA_UFS_ROOT_WRITE && SHIBA_USB_RECONNECT

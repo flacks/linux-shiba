@@ -40,6 +40,7 @@
 #include "ufs-fault-injection.h"
 #include "ufs_bsg.h"
 #include "ufshcd-crypto.h"
+#include "shiba-rpmb-ufs.h"
 #include <linux/unaligned.h>
 
 #define CREATE_TRACE_POINTS
@@ -769,15 +770,6 @@ static void shiba_ready_revoke(struct ufs_hba *hba)
 	spin_unlock_irqrestore(&hba->shiba_ready.lock, flags);
 }
 
-/*
- * Count changes across the full response area. A byte equal to its
- * marker is indistinguishable from a byte the controller never wrote.
- */
-static u8 shiba_ready_marker(size_t offset)
-{
-	return 0x80 | ((offset * 37 + 1) % 0x7f);
-}
-
 static void shiba_ready_init_response(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 				      struct utp_upiu_rsp *rsp)
 {
@@ -818,6 +810,11 @@ static void shiba_ready_log_marker(const struct utp_upiu_rsp *rsp, size_t declar
 	}
 	pr_info("shiba-ufs-marker: declared=%zu prefix=%zu holes=%zu tail=%zu changed=%zu\n",
 		declared, prefix, holes, tail, changed);
+}
+#elif IS_ENABLED(CONFIG_SHIBA_UFS_TRUSTY_READ)
+static inline void shiba_ready_revoke(struct ufs_hba *hba)
+{
+	shiba_ufs_rpmb_revoke(hba);
 }
 #else
 static inline void shiba_ready_revoke(struct ufs_hba *hba) {}
@@ -3480,6 +3477,7 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	int tag = scsi_cmd_to_rq(cmd)->tag;
 	int err = 0;
 	struct ufs_hw_queue *hwq = NULL;
+	bool shiba_owned = false;
 
 #if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
 	if (!shiba_ready_admit(hba, cmd)) {
@@ -3487,8 +3485,16 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 		scsi_done(cmd);
 		return 0;
 	}
+#elif IS_ENABLED(CONFIG_SHIBA_UFS_TRUSTY_READ)
+	if (ufshcd_scsi_to_upiu_lun(cmd->device->lun) == UFS_UPIU_RPMB_WLUN &&
+	    shiba_ufs_data_guard_active() && shiba_ufs_controller_matches(hba->dev) &&
+	    !shiba_ufs_rpmb_admit(hba, cmd, &shiba_owned)) {
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
+		scsi_done(cmd);
+		return 0;
+	}
 #endif
-	if (shiba_ufs_data_guard_active() &&
+	if (shiba_ufs_data_guard_active() && !shiba_owned &&
 	    !shiba_ufs_scsi_read_allowed(cmd->cmnd, cmd->cmd_len,
 					 cmd->sc_data_direction) &&
 	    !ufshcd_shiba_prefix_write_allowed(hba, cmd) &&
@@ -3553,6 +3559,14 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	ufshcd_setup_scsi_cmd(hba, cmd,
 			      ufshcd_scsi_to_upiu_lun(cmd->device->lun), tag);
 
+#if IS_ENABLED(CONFIG_SHIBA_UFS_TRUSTY_READ)
+	if (shiba_owned && !shiba_ufs_rpmb_prepare(hba, cmd)) {
+		ufshcd_release(hba);
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
+		scsi_done(cmd);
+		goto out;
+	}
+#endif
 	err = ufshcd_map_sg(hba, cmd);
 	if (err) {
 		ufshcd_release(hba);
@@ -6396,6 +6410,9 @@ void ufshcd_compl_one_cqe(struct ufs_hba *hba, int task_tag,
 				segment >= 2 ? be16_to_cpu(rsp->sr.sense_data_len) : 0);
 			pr_info("shiba-ufs-ready: completion result=%x\n", cmd->result);
 		}
+#elif IS_ENABLED(CONFIG_SHIBA_UFS_TRUSTY_READ)
+		if (cmd->device->lun == ufshcd_upiu_wlun_to_scsi_wlun(UFS_UPIU_RPMB_WLUN))
+			shiba_ufs_rpmb_complete(hba, cmd, ufshcd_get_tr_ocs(lrbp, cqe));
 #endif
 		ufshcd_release_scsi_cmd(hba, cmd);
 	} else {
@@ -11588,6 +11605,8 @@ int ufshcd_alloc_host(struct device *dev, struct ufs_hba **hba_handle)
 	spin_lock_init(&hba->outstanding_lock);
 #if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
 	spin_lock_init(&hba->shiba_ready.lock);
+#elif IS_ENABLED(CONFIG_SHIBA_UFS_TRUSTY_READ)
+	spin_lock_init(&hba->shiba_rpmb.lock);
 #endif
 
 	*hba_handle = hba;
