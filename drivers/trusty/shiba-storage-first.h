@@ -13,6 +13,9 @@
  */
 static DEFINE_MUTEX(first_lock);
 static DECLARE_COMPLETION(first_event);
+#ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
+#include "shiba-keymint-generate.h"
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_READY_TEST
 enum { FIRST_READY_TIMEOUT = 20000 };
 #endif
@@ -37,6 +40,9 @@ static struct {
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_READY_TEST
 	bool ready_seen, ready_sent;
+#endif
+#ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
+	bool generate_claimed;
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	struct shiba_open_info open;
@@ -71,6 +77,24 @@ static void first_finish(int error)
 		complete(&first_event);
 	}
 }
+
+#ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
+bool shiba_storage_generate_claim(const u8 *data, size_t len)
+{
+	bool allowed = false;
+
+	if (!shiba_generate_matches(data, len))
+		return false;
+	mutex_lock(&first_lock);
+	if (first.phase == FIRST_FOLLOWUP && first.ready_sent &&
+	    !first.generate_claimed) {
+		first.generate_claimed = true;
+		allowed = true;
+	}
+	mutex_unlock(&first_lock);
+	return allowed;
+}
+#endif
 
 static void first_notify(void *arg, int event)
 {
@@ -556,7 +580,16 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	/* The one-shot sysfs callback serializes this buffer and its readers. */
 	static char result[256];
 
-#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+#if defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
+	snprintf(result, sizeof(result),
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u",
+		 status, first.queued + first.missing_sent + first.fallback_sent + first.ready_sent,
+		 first.pairs, first.distinct, first.repeats, first.open.file ?: "none",
+		 first.open.mode ?: "none", first.open.message_flags,
+		 first.missing_sent + first.fallback_sent,
+		 first.command.name ?: "none", first.command.bytes, first.command.flags,
+		 first.ready_sent, first.generate_claimed);
+#elif defined(CONFIG_SHIBA_STORAGE_READY_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u",
 		 status, first.queued + first.missing_sent + first.fallback_sent + first.ready_sent,

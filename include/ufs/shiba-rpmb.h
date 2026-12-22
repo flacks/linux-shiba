@@ -32,5 +32,8 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx);
 #ifdef CONFIG_SHIBA_STORAGE_READY_TEST
 const char *shiba_storage_ready_phase(void);
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
+bool shiba_storage_generate_claim(const u8 *data, size_t len);
+#endif
 
 #endif

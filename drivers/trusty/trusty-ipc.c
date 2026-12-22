@@ -1014,6 +1014,10 @@ EXPORT_SYMBOL(tipc_chan_destroy);
 #ifdef CONFIG_SHIBA_KEYMINT_TEST
 #include "shiba-keymint-test.h"
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_GENERATE_TEST
+#include <ufs/shiba-rpmb.h>
+#include "shiba-keymint-generate.h"
+#endif
 
 struct tipc_dn_chan {
 #ifdef CONFIG_SHIBA_KEYMINT_TEST
@@ -1381,6 +1385,8 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 #ifdef CONFIG_SHIBA_KEYMINT_TEST
 	u8 payload[KM_TEST_MAX];
 	bool allowed;
+#elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
+	u8 payload[sizeof(shiba_generate_request) - 1];
 #else
 	u8 payload[sizeof(request)];
 #endif
@@ -1391,7 +1397,10 @@ static ssize_t tipc_write_iter(struct kiocb *iocb, struct iov_iter *iter)
 	if (copy_from_iter(payload, len, iter) != len)
 		return -EFAULT;
 	if (len != sizeof(request) || memcmp(payload, request, sizeof(request))) {
-#ifdef CONFIG_SHIBA_KEYMINT_TEST
+#if defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
+		if (!shiba_storage_generate_claim(payload, len))
+			return -EPERM;
+#elif defined(CONFIG_SHIBA_KEYMINT_TEST)
 		mutex_lock(&dn->lock);
 		allowed = km_test_allow(&dn->test, payload, len);
 		mutex_unlock(&dn->lock);

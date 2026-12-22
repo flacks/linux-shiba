@@ -86,6 +86,15 @@ config SHIBA_STORAGE_READY_TEST
 	  connection for at most twenty seconds and classify its next request.
 	  No file I/O, RPMB data writes or later replies are enabled.
 
+config SHIBA_STORAGE_GENERATE_TEST
+	bool "Shiba one KeyMint generation during the storage-ready window"
+	depends on SHIBA_STORAGE_READY_TEST
+	help
+	  Require ready-generate. Admit the fixed disposable GenerateKey request
+	  once while the acknowledged storage connection remains open. Stop at
+	  the next storage request without replying, or after twenty seconds.
+	  No Begin/Finish, file I/O, RPMB data writes or enrollment are enabled.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
