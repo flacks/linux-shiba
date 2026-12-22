@@ -1,56 +1,23 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Included only by the temporary Trusty IPC diagnostic. */
-#include <linux/unaligned.h>
+#include "shiba-storage-message.h"
 
-/*
- * Classify a single storage_msg. No message bytes reach userspace.
- * The envelope and transfer lengths are little endian. The fields at
- * the end of the 512-byte UFS frame are big endian.
- */
 static const char *shiba_storage_kind(const u8 *msg, size_t len)
 {
-	const u8 *frame;
-	u32 cmd, reply;
-	u16 address, count, op;
+	static const char *const kinds[] = {
+		[SHIBA_INVALID_MSG] = "invalid",
+		[SHIBA_FILE_OPEN] = "file-open",
+		[SHIBA_OTHER_CMD] = "other",
+		[SHIBA_RELIABLE] = "reliable",
+		[SHIBA_FLAGGED] = "flagged",
+		[SHIBA_OTHER_FRAME] = "other-frame",
+		[SHIBA_COUNTER] = "counter",
+		[SHIBA_SINGLE] = "read-single",
+		[SHIBA_LAST] = "read-last",
+		[SHIBA_PAIR] = "read-pair",
+	};
 
-	if (len < 24 || get_unaligned_le32(msg + 12) != len ||
-	    get_unaligned_le32(msg + 16) || get_unaligned_le32(msg + 20))
-		return "invalid";
-	cmd = get_unaligned_le32(msg);
-	if (cmd & 1)
-		return "invalid";
-	if (cmd == 4)
-		return "file-open";
-	if (cmd != 16)
-		return "other";
-	if (len < 40)
-		return "invalid";
-	if (get_unaligned_le32(msg + 24))
-		return "reliable";
-	if (get_unaligned_le32(msg + 8))
-		return "flagged";
-	if (len != 40 + 512 || get_unaligned_le32(msg + 28) != 512 ||
-	    get_unaligned_le32(msg + 36))
-		return "invalid";
-
-	reply = get_unaligned_le32(msg + 32);
-	frame = msg + 40;
-	address = get_unaligned_be16(frame + 504);
-	count = get_unaligned_be16(frame + 506);
-	op = get_unaligned_be16(frame + 510);
-	if (op != 2 && op != 4)
-		return "other-frame";
-	/* Leave the nonce at bytes 484..499 opaque. */
-	if (memchr_inv(frame, 0, 484) || get_unaligned_be32(frame + 500) ||
-	    get_unaligned_be16(frame + 508))
-		return "invalid";
-	if (op == 2)
-		return !address && !count && reply == 512 ? "counter" : "invalid";
-	if (count == 1 && reply == 512)
-		return address == U16_MAX ? "read-last" : "read-single";
-	if (count == 2 && address < U16_MAX && reply == 1024)
-		return "read-pair";
-	return "invalid";
+	return kinds[shiba_storage_decode(msg, len, NULL)];
 }
 
 /* Static lifetime covers an RX callback already running at timeout. */

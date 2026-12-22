@@ -383,6 +383,11 @@ struct shiba_ufs_rpmb *shiba_ufs_rpmb_open(struct ufs_hba *hba)
 	return ctx;
 }
 
+unsigned int shiba_ufs_rpmb_capacity(const struct shiba_ufs_rpmb *ctx)
+{
+	return ctx->capacity;
+}
+
 ssize_t shiba_ufs_rpmb_read(struct shiba_ufs_rpmb *ctx,
 			    const struct shiba_rpmb_query *query, struct shiba_rpmb_reply *reply)
 {

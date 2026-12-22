@@ -4,21 +4,9 @@
 
 #include <linux/atomic.h>
 #include <linux/mutex.h>
-#include <linux/rpmb.h>
+#include <ufs/shiba-rpmb.h>
 #include <scsi/scsi_device.h>
 #include <ufs/ufs.h>
-
-/* Internal to the Shiba experiment. No userspace layout or raw frame input. */
-struct shiba_rpmb_query {
-	u16 operation;
-	u16 address;
-	u16 blocks;
-	u8 nonce[16];
-};
-
-struct shiba_rpmb_reply {
-	struct rpmb_frame frames[2];
-};
 
 struct shiba_rpmb_status {
 	unsigned int tag;
