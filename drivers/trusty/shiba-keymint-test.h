@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Restricted to the disposable AES-GCM test. All offsets are CBOR wire bytes. */
+/* Restricted AES-GCM interface. All offsets are CBOR wire bytes. */
 #ifndef SHIBA_KEYMINT_TEST_H
 #define SHIBA_KEYMINT_TEST_H
 
 #define KM_TEST_MAX 1152
+#ifdef CONFIG_SHIBA_DEVELOPMENT_UNLOCK
+#define KM_APP "\x82\x3a\x6f\xff\xfd\xa6\x53" "shiba-devel-root-v1"
+#else
 #define KM_APP "\x82\x3a\x6f\xff\xfd\xa6\x53" "shiba-disposable-v1"
+#endif
 #define KM_GCM "\x82\x1a\x20\x00\x00\x04\x18\x20"
 #define KM_NO_PAD "\x82\x1a\x20\x00\x00\x06\x01"
 #define KM_MAC "\x82\x1a\x30\x00\x03\xeb\x18\x80"

@@ -107,6 +107,15 @@ config SHIBA_STORAGE_FOLLOW_TEST
 	  Count distinct and repeated addresses among the admitted reads.
 	  No other storage replies, file I/O or RPMB data writes are enabled.
 
+config SHIBA_DEVELOPMENT_UNLOCK
+	bool "Shiba development root KeyMint namespace"
+	depends on SHIBA_STORAGE_FOLLOW_TEST && SHIBA_UFS_ROOT_WRITE
+	help
+	  Select a different application ID and trigger for development root
+	  unlock. The bounded one-channel transport and read-only RPMB rules
+	  still apply. This is not an approved-boot check. Leave off for
+	  disposable trials, passphrase recovery and production builds.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
