@@ -1,5 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
+config SHIBA_STORAGE_FIRST_TEST
+	bool "Shiba single Trusty storage reply trial"
+	depends on SHIBA_UFS_TRUSTY_READ && SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
+	depends on !SHIBA_STORAGE_PROBE && !SHIBA_SLOT_CONFIRM && !SHIBA_KEYMINT_TEST
+	depends on !SHIBA_UFS_READY_TEST && !SHIBA_UFS_GEOMETRY_TEST
+	help
+	  Temporary USB boots only. Allow one administrator trigger per boot
+	  for a single Trusty-requested read. Report only a status or the
+	  next request category. No automatic access or enrollment.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES

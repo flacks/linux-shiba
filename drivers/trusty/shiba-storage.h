@@ -20,8 +20,9 @@ struct shiba_storage_reply {
 size_t shiba_storage_exchange(struct shiba_ufs_rpmb *ctx, const u8 *msg,
 			      size_t len, struct shiba_storage_reply *reply);
 
-/* One attempt per boot. The caller holds both devices and the exclusive
- * reader for the entire call. Only success populates the next category.
+/* One attempt per boot. Hold the host and exclusive reader for the call.
+ * Pass a live Trusty device or NULL to select the default channel device.
+ * Only success populates the next category.
  */
 int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 			     enum shiba_storage_kind *next);

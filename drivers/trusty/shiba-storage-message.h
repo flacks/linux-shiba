@@ -20,6 +20,24 @@ enum shiba_storage_kind {
 	SHIBA_PAIR,
 };
 
+static inline const char *shiba_storage_label(enum shiba_storage_kind kind)
+{
+	static const char *const kinds[] = {
+		[SHIBA_INVALID_MSG] = "invalid",
+		[SHIBA_FILE_OPEN] = "file-open",
+		[SHIBA_OTHER_CMD] = "other",
+		[SHIBA_RELIABLE] = "reliable",
+		[SHIBA_FLAGGED] = "flagged",
+		[SHIBA_OTHER_FRAME] = "other-frame",
+		[SHIBA_COUNTER] = "counter",
+		[SHIBA_SINGLE] = "read-single",
+		[SHIBA_LAST] = "read-last",
+		[SHIBA_PAIR] = "read-pair",
+	};
+
+	return kinds[kind];
+}
+
 enum {
 	SHIBA_STORAGE_HEADER = 24,
 	SHIBA_STORAGE_TRANSFER = 16,

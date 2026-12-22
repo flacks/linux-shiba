@@ -4,20 +4,7 @@
 
 static const char *shiba_storage_kind(const u8 *msg, size_t len)
 {
-	static const char *const kinds[] = {
-		[SHIBA_INVALID_MSG] = "invalid",
-		[SHIBA_FILE_OPEN] = "file-open",
-		[SHIBA_OTHER_CMD] = "other",
-		[SHIBA_RELIABLE] = "reliable",
-		[SHIBA_FLAGGED] = "flagged",
-		[SHIBA_OTHER_FRAME] = "other-frame",
-		[SHIBA_COUNTER] = "counter",
-		[SHIBA_SINGLE] = "read-single",
-		[SHIBA_LAST] = "read-last",
-		[SHIBA_PAIR] = "read-pair",
-	};
-
-	return kinds[shiba_storage_decode(msg, len, NULL)];
+	return shiba_storage_label(shiba_storage_decode(msg, len, NULL));
 }
 
 /* Static lifetime covers an RX callback already running at timeout. */

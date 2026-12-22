@@ -26,4 +26,8 @@ ssize_t shiba_ufs_rpmb_read(struct shiba_ufs_rpmb *ctx,
 			    const struct shiba_rpmb_query *query, struct shiba_rpmb_reply *reply);
 void shiba_ufs_rpmb_close(struct shiba_ufs_rpmb *ctx);
 
+#ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
+const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx);
+#endif
+
 #endif

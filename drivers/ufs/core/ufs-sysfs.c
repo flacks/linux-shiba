@@ -657,7 +657,14 @@ static DEVICE_ATTR_RW(device_lvl_exception_count);
 static DEVICE_ATTR_RO(device_lvl_exception_id);
 static DEVICE_ATTR_RW(dme_qos_notification);
 
+#ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
+#include "shiba-storage-trial.h"
+#endif
+
 static struct attribute *ufs_sysfs_ufshcd_attrs[] = {
+#ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
+	&dev_attr_shiba_storage_first.attr,
+#endif
 	&dev_attr_rpm_lvl.attr,
 	&dev_attr_rpm_target_dev_state.attr,
 	&dev_attr_rpm_target_link_state.attr,

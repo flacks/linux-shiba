@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Private one-shot client. No sysfs trigger or automatic connection. */
+/* Private one-shot client. Never connects automatically. */
 #include "shiba-storage.h"
 
 /* Static lifetime covers callbacks already holding a channel reference
@@ -15,6 +15,7 @@ static struct {
 	u32 remote;
 	u8 request[SHIBA_STORAGE_HEADER + SHIBA_STORAGE_TRANSFER + SHIBA_STORAGE_FRAME];
 	enum shiba_storage_kind next;
+	bool queued;
 	int error;
 } first;
 
@@ -124,7 +125,7 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 	bool connected = false;
 	int ret;
 
-	if (!dev || !ctx || !next || shiba_ufs_rpmb_capacity(ctx) != U16_MAX + 1u)
+	if (!ctx || !next || shiba_ufs_rpmb_capacity(ctx) != U16_MAX + 1u)
 		return -EINVAL;
 	mutex_lock(&first_lock);
 	if (first.phase != FIRST_IDLE) {
@@ -157,8 +158,11 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 	mutex_unlock(&first_lock);
 	if (!ret)
 		ret = first_send(chan, ctx);
-	if (!ret && !wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
-		ret = -ETIMEDOUT;
+	if (!ret) {
+		first.queued = true;
+		if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
+			ret = -ETIMEDOUT;
+	}
 finish:
 	mutex_lock(&first_lock);
 	first_finish(ret ?: -ETIMEDOUT);
@@ -174,3 +178,27 @@ finish:
 		tipc_chan_destroy(chan);
 	return ret;
 }
+
+#ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
+/* Use the default channel device pinned by tipc_create_channel(). */
+const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
+{
+	enum shiba_storage_kind next;
+	int ret = shiba_storage_first_read(NULL, ctx, &next);
+
+	switch (ret) {
+	case 0:
+		return shiba_storage_label(next);
+	case -EINVAL:
+		return "invalid-setup";
+	case -EACCES:
+		return "refused";
+	case -EIO:
+		return "read-error";
+	case -ETIMEDOUT:
+		return first.queued ? "reply-timeout" : "request-timeout";
+	default:
+		return first.queued ? "followup-error" : "channel-error";
+	}
+}
+#endif
