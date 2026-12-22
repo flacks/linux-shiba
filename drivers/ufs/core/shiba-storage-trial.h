@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Included only on temporary one-reply builds. Removing the host sysfs
+/* Included only on temporary diagnostic builds. Removing the host sysfs
  * group drains active callbacks before the SCSI host is torn down.
  */
 #include <linux/capability.h>
@@ -20,12 +20,17 @@ static ssize_t shiba_storage_first_show(struct device *dev, struct device_attrib
 static ssize_t shiba_storage_first_store(struct device *dev, struct device_attribute *attr,
 					 const char *buf, size_t count)
 {
+#ifdef CONFIG_SHIBA_STORAGE_COUNTER_TEST
+	static const char trigger[] = "read-counter\n";
+#else
+	static const char trigger[] = "read\n";
+#endif
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	struct shiba_ufs_rpmb *ctx;
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EACCES;
-	if (count != 5 || memcmp(buf, "read\n", 5))
+	if (count != sizeof(trigger) - 1 || memcmp(buf, trigger, sizeof(trigger) - 1))
 		return -EINVAL;
 	if (!hba || hba->dev != dev || !hba->ufs_device_wlun)
 		return -ENODEV;

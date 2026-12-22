@@ -15,7 +15,7 @@ static struct {
 	u32 remote;
 	u8 request[SHIBA_STORAGE_HEADER + SHIBA_STORAGE_TRANSFER + SHIBA_STORAGE_FRAME];
 	enum shiba_storage_kind next;
-	bool queued;
+	unsigned int queued;
 	int error;
 } first;
 
@@ -69,14 +69,18 @@ static const struct tipc_chan_ops first_ops = {
 	.handle_msg = first_message,
 };
 
-static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx)
+/* The request buffer belongs to this thread while FIRST_PENDING.
+ * Reopen it for the next request only after the UFS exchange has ended.
+ */
+static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
+		      enum shiba_storage_kind expected, bool more)
 {
 	struct shiba_storage_reply *reply;
 	struct tipc_msg_buf *tx;
 	size_t len;
 	int ret;
 
-	if (shiba_storage_decode(first.request, sizeof(first.request), NULL) != SHIBA_SINGLE)
+	if (shiba_storage_decode(first.request, sizeof(first.request), NULL) != expected)
 		return -EACCES;
 	tx = tipc_chan_get_txbuf_timeout(chan, REPLY_TIMEOUT);
 	if (IS_ERR(tx))
@@ -103,7 +107,8 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx)
 	ret = first.error;
 	if (!ret) {
 		memcpy(mb_put_data(tx, len), reply, len);
-		first.phase = FIRST_FOLLOWUP;
+		memzero_explicit(first.request, sizeof(first.request));
+		first.phase = more ? FIRST_WAIT : FIRST_FOLLOWUP;
 	}
 	mutex_unlock(&first_lock);
 	/* Queueing takes the channel mutex, which is held on notification. */
@@ -121,6 +126,13 @@ put:
 int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 			     enum shiba_storage_kind *next)
 {
+	/* Fixed at build time. Neither endpoint can extend or reorder this list. */
+	static const enum shiba_storage_kind sequence[] = {
+		SHIBA_SINGLE,
+#ifdef CONFIG_SHIBA_STORAGE_COUNTER_TEST
+		SHIBA_COUNTER,
+#endif
+	};
 	struct tipc_chan *chan;
 	bool connected = false;
 	int ret;
@@ -147,22 +159,26 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 	if (ret)
 		goto finish;
 	connected = true;
-	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT))) {
-		ret = -ETIMEDOUT;
-		goto finish;
-	}
-	mutex_lock(&first_lock);
-	if (first.phase != FIRST_PENDING)
-		first_finish(-EPROTO);
-	ret = first.error;
-	mutex_unlock(&first_lock);
-	if (!ret)
-		ret = first_send(chan, ctx);
-	if (!ret) {
-		first.queued = true;
-		if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
+	for (unsigned int i = 0; i < ARRAY_SIZE(sequence); i++) {
+		if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT))) {
 			ret = -ETIMEDOUT;
+			goto finish;
+		}
+		mutex_lock(&first_lock);
+		if (first.phase != FIRST_PENDING)
+			first_finish(-EPROTO);
+		ret = first.error;
+		mutex_unlock(&first_lock);
+		if (ret)
+			goto finish;
+		ret = first_send(chan, ctx, sequence[i], i + 1 < ARRAY_SIZE(sequence));
+		if (ret)
+			goto finish;
+		first.queued++;
 	}
+	/* The last message is only classified. It cannot reach first_send(). */
+	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
+		ret = -ETIMEDOUT;
 finish:
 	mutex_lock(&first_lock);
 	first_finish(ret ?: -ETIMEDOUT);
@@ -186,6 +202,20 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	enum shiba_storage_kind next;
 	int ret = shiba_storage_first_read(NULL, ctx, &next);
 
+#ifdef CONFIG_SHIBA_STORAGE_COUNTER_TEST
+	if (first.queued == 1) {
+		switch (ret) {
+		case -EACCES:
+			return "counter-refused";
+		case -EIO:
+			return "counter-error";
+		case -ETIMEDOUT:
+			return "counter-timeout";
+		default:
+			return "counter-channel-error";
+		}
+	}
+#endif
 	switch (ret) {
 	case 0:
 		return shiba_storage_label(next);
