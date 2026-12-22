@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Private one-shot client. Never connects automatically. */
 #include "shiba-storage.h"
+#ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
+#include "shiba-storage-open.h"
+#endif
 
 /* Static lifetime covers callbacks already holding a channel reference
  * at timeout. No callback retains an RX buffer or touches the adapter.
@@ -19,6 +22,9 @@ static struct {
 	u8 request[SHIBA_STORAGE_HEADER + SHIBA_STORAGE_TRANSFER + SHIBA_STORAGE_FRAME];
 	enum shiba_storage_kind next;
 	unsigned int queued;
+#ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
+	struct shiba_open_info open;
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 	bool walking;
 	u16 addresses[FIRST_WALK_PAIRS];
@@ -51,6 +57,16 @@ static void first_notify(void *arg, int event)
 	mutex_unlock(&first_lock);
 }
 
+static void first_followup(const u8 *msg, size_t len)
+{
+	first.next = shiba_storage_decode(msg, len, NULL);
+#ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
+	if (first.next == SHIBA_FILE_OPEN)
+		shiba_open_decode(msg, len, &first.open);
+#endif
+	first_finish(first.next == SHIBA_INVALID_MSG ? -EPROTO : 0);
+}
+
 static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 {
 	const struct tipc_msg_hdr *hdr = mb->buf_va;
@@ -61,16 +77,14 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 	} else if (first.phase == FIRST_WAIT && first.walking &&
 		   shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL) != SHIBA_PAIR) {
-		first.next = shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL);
-		first_finish(first.next == SHIBA_INVALID_MSG ? -EPROTO : 0);
+		first_followup(hdr->data, mb_avail_data(mb));
 #endif
 	} else if (first.phase == FIRST_WAIT && mb_avail_data(mb) == sizeof(first.request)) {
 		memcpy(first.request, hdr->data, sizeof(first.request));
 		first.phase = FIRST_PENDING;
 		complete(&first_event);
 	} else if (first.phase == FIRST_FOLLOWUP) {
-		first.next = shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL);
-		first_finish(first.next == SHIBA_INVALID_MSG ? -EPROTO : 0);
+		first_followup(hdr->data, mb_avail_data(mb));
 	} else {
 		first_finish(-EPROTO);
 	}
@@ -348,10 +362,17 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 	/* The one-shot sysfs callback serializes this buffer and its readers. */
-	static char result[128];
+	static char result[256];
 
+#ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
+	snprintf(result, sizeof(result),
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u",
+		 status, first.queued, first.pairs, first.distinct, first.repeats,
+		 first.open.file ?: "none", first.open.mode ?: "none", first.open.message_flags);
+#else
 	snprintf(result, sizeof(result), "%s replies=%u pairs=%u distinct=%u repeats=%u",
 		 status, first.queued, first.pairs, first.distinct, first.repeats);
+#endif
 	return result;
 #else
 	return status;

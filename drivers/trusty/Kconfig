@@ -51,6 +51,14 @@ config SHIBA_STORAGE_WALK_TEST
 	  any other request and report only its category and aggregate
 	  address-reuse counts. USB trials only.
 
+config SHIBA_STORAGE_OPEN_TEST
+	bool "Shiba classify the backing-file request after bounded reads"
+	depends on SHIBA_STORAGE_WALK_TEST
+	help
+	  Require the distinct inspect-open trigger. Keep the read limits
+	  and stop before the file operation. Report only a fixed name
+	  category, open mode and known message flags. USB trials only.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
