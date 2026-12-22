@@ -4,6 +4,9 @@
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 #include "shiba-storage-open.h"
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_FALLBACK_TEST
+#include "shiba-storage-command.h"
+#endif
 
 /* Static lifetime covers callbacks already holding a channel reference
  * at timeout. No callback retains an RX buffer or touches the adapter.
@@ -27,6 +30,7 @@ static struct {
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_FALLBACK_TEST
 	bool fallback_seen, fallback_sent;
+	struct shiba_command_info command;
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	struct shiba_open_info open;
@@ -66,6 +70,10 @@ static void first_notify(void *arg, int event)
 static void first_followup(const u8 *msg, size_t len)
 {
 	first.next = shiba_storage_decode(msg, len, NULL);
+#ifdef CONFIG_SHIBA_STORAGE_FALLBACK_TEST
+	if (first.next == SHIBA_OTHER_CMD)
+		shiba_command_decode(msg, len, &first.command);
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	if (first.next == SHIBA_FILE_OPEN)
 		shiba_open_decode(msg, len, &first.open);
@@ -474,11 +482,12 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 
 #ifdef CONFIG_SHIBA_STORAGE_FALLBACK_TEST
 	snprintf(result, sizeof(result),
-		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u",
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u",
 		 status, first.queued + first.missing_sent + first.fallback_sent,
 		 first.pairs, first.distinct, first.repeats, first.open.file ?: "none",
 		 first.open.mode ?: "none", first.open.message_flags,
-		 first.missing_sent + first.fallback_sent);
+		 first.missing_sent + first.fallback_sent,
+		 first.command.name ?: "none", first.command.bytes, first.command.flags);
 #elif defined(CONFIG_SHIBA_STORAGE_MISSING_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u",
