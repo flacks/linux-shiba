@@ -36,7 +36,9 @@ config SHIBA_WLAN_PCIE_SNAPSHOT
 	  Check the inherited channel 1 platform resources and translated PCI
 	  memory window, then sample the PHY isolation bit via the Zuma PMU.
 	  Expose a read-only clock snapshot in debugfs while UFS is active.
-	  This diagnostic does not bind the controller or touch its registers.
+	  A separate read can sample three channel 1 ELBI controls if the
+	  isolation and clock settings still match the observed handoff.
+	  Neither read binds the controller or changes its configuration.
 	  Leave disabled outside USB development boots on the Pixel 8.
 
 config SHIBA_BOOTLOADER_REBOOT

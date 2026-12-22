@@ -19,7 +19,7 @@
 
 #define ZUMA_PCIE_PHY_BYPASS	BIT(0)
 
-static bool __init shiba_cell(struct device_node *np, const char *key, u32 want)
+static bool shiba_cell(struct device_node *np, const char *key, u32 want)
 {
 	u32 value;
 
@@ -27,7 +27,7 @@ static bool __init shiba_cell(struct device_node *np, const char *key, u32 want)
 	       !of_property_read_u32(np, key, &value) && value == want;
 }
 
-static bool __init shiba_wlan_port(struct device_node *np)
+static bool shiba_wlan_port(struct device_node *np)
 {
 	struct device_node *wlan __free(device_node) = of_get_child_by_name(np, "wlan");
 
@@ -47,9 +47,9 @@ struct shiba_wlan_block {
 	resource_size_t size;
 };
 
-static bool __init shiba_wlan_resources(struct platform_device *pdev)
+static bool shiba_wlan_resources(struct platform_device *pdev)
 {
-	static const struct shiba_wlan_block blocks[] __initconst = {
+	static const struct shiba_wlan_block blocks[] = {
 		{ "elbi",   0x13120000, 0x2000 },
 		{ "pcs",    0x13140000, 0x5000 },
 		{ "phy",    0x13160000, 0x3000 },
@@ -76,17 +76,15 @@ static bool __init shiba_wlan_resources(struct platform_device *pdev)
 	       mem.size == 0xff0000;
 }
 
-static int __init shiba_wlan_snapshot(struct platform_device *pdev)
+/* Caller holds the port device lock. */
+static int shiba_wlan_check(struct platform_device *pdev, unsigned int *val)
 {
 	struct device_node *np = pdev->dev.of_node;
 	struct device_node *pmu __free(device_node) =
 		of_parse_phandle(np, "samsung,syscon-phandle", 0);
 	struct resource res;
 	struct regmap *map;
-	unsigned int val;
-	int ret;
 
-	guard(device)(&pdev->dev);
 	if (pdev->dev.driver)
 		return -EBUSY;
 	if (!shiba_wlan_port(np) || !shiba_wlan_resources(pdev))
@@ -100,7 +98,16 @@ static int __init shiba_wlan_snapshot(struct platform_device *pdev)
 	map = exynos_get_pmu_regmap_by_phandle(pmu, NULL);
 	if (IS_ERR(map))
 		return PTR_ERR(map);
-	ret = regmap_read(map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &val);
+	return regmap_read(map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, val);
+}
+
+static int __init shiba_wlan_snapshot(struct platform_device *pdev)
+{
+	unsigned int val;
+	int ret;
+
+	guard(device)(&pdev->dev);
+	ret = shiba_wlan_check(pdev, &val);
 	if (ret)
 		return ret;
 
@@ -110,6 +117,7 @@ static int __init shiba_wlan_snapshot(struct platform_device *pdev)
 }
 
 static const struct file_operations shiba_wlan_clocks_fops;
+static const struct file_operations shiba_wlan_elbi_fops;
 
 static int __init shiba_wlan_init(void)
 {
@@ -124,18 +132,21 @@ static int __init shiba_wlan_init(void)
 		return -ENODEV;
 	ret = shiba_wlan_snapshot(pdev);
 	put_device(&pdev->dev);
-	if (ret)
+	if (ret) {
 		pr_warn("snapshot unavailable: %pe\n", ERR_PTR(ret));
-	else
+	} else {
 		debugfs_create_file("shiba-wlan-clocks", 0400, NULL, NULL,
 				    &shiba_wlan_clocks_fops);
+		debugfs_create_file("shiba-wlan-elbi", 0400, NULL, NULL,
+				    &shiba_wlan_elbi_fops);
+	}
 	return ret;
 }
 late_initcall(shiba_wlan_init);
 
 /*
  * Zuma cmucal-sfr.c (soc/gs 057ab18a9cc0). HSI2 also serves UFS.
- * Observe only clock configuration, never SYSREG or controller registers.
+ * No SYSREG access. Keep controller reads separate from clock snapshots.
  * RSTNSYNC gates describe clocks to synchronizers, not reset line levels.
  */
 #define SHIBA_CMU_HSI2		0x13000000
@@ -144,25 +155,26 @@ late_initcall(shiba_wlan_init);
 static const struct {
 	const char *name;
 	u16 offset;
+	u32 expected;
 } shiba_hsi2_regs[] = {
-	{ "noc_user", 0x610 },
-	{ "pcie_user", 0x620 },
-	{ "nocp_div", 0x1800 },
-	{ "ref", 0x201c },
-	{ "pma_apb", 0x2020 },
-	{ "dbi", 0x2088 },
-	{ "master", 0x208c },
-	{ "slave", 0x2090 },
-	{ "apb", 0x2094 },
-	{ "pcs_apb", 0x209c },
-	{ "rstsync_nocp", 0x20d4 },
-	{ "rstsync_noc", 0x20d8 },
-	{ "rstsync_osc", 0x20dc },
-	{ "qch_ref", 0x3000 },
-	{ "qch_apb", 0x3058 },
-	{ "qch_axi", 0x3060 },
-	{ "qch_pcs", 0x306c },
-	{ "qch_pma", 0x3070 },
+	{ "noc_user", 0x610, 0x10 },
+	{ "pcie_user", 0x620, 0x10 },
+	{ "nocp_div", 0x1800, 1 },
+	{ "ref", 0x201c, BIT(21) },
+	{ "pma_apb", 0x2020, BIT(21) },
+	{ "dbi", 0x2088, BIT(21) },
+	{ "master", 0x208c, BIT(21) },
+	{ "slave", 0x2090, BIT(21) },
+	{ "apb", 0x2094, BIT(21) },
+	{ "pcs_apb", 0x209c, BIT(21) },
+	{ "rstsync_nocp", 0x20d4, BIT(21) },
+	{ "rstsync_noc", 0x20d8, BIT(21) },
+	{ "rstsync_osc", 0x20dc, BIT(21) },
+	{ "qch_ref", 0x3000, 2 },
+	{ "qch_apb", 0x3058, 2 },
+	{ "qch_axi", 0x3060, 2 },
+	{ "qch_pcs", 0x306c, 2 },
+	{ "qch_pma", 0x3070, 2 },
 };
 
 struct shiba_wlan_clocks {
@@ -187,7 +199,89 @@ static int shiba_wlan_clock_read(void __iomem *base, struct shiba_wlan_clocks *s
 	return 0;
 }
 
-static int shiba_wlan_clock_pair(struct shiba_wlan_clocks *sample)
+/* Zuma pcie-exynos-rc.h. All three controls are in the ELBI APB page. */
+#define SHIBA_APP_LTSSM_ENABLE		0x054
+#define SHIBA_LINKDOWN_RST_CTRL_SEL	0x3a0
+#define SHIBA_SOFT_RESET		0x3a4
+
+struct shiba_wlan_elbi {
+	u32 ltssm_enable;
+	u32 linkdown_reset;
+	u32 soft_reset;
+};
+
+static bool shiba_wlan_clocks_match(const struct shiba_wlan_clocks *s)
+{
+	const struct shiba_wlan_top *top = &s->top;
+	unsigned int i;
+
+	/* Exact handoff measured on Shiba, including the Q-channel controls. */
+	if (top->noc_mux || top->noc_div != 1 || top->noc_gate != BIT(21) ||
+	    top->pcie_mux || top->pcie_div || top->pcie_gate != BIT(21))
+		return false;
+	for (i = 0; i < ARRAY_SIZE(shiba_hsi2_regs); i++)
+		if (s->local[i] != shiba_hsi2_regs[i].expected)
+			return false;
+	return true;
+}
+
+static int shiba_wlan_elbi_read(void __iomem *base, struct shiba_wlan_elbi *s)
+{
+	s->ltssm_enable = readl(base + SHIBA_APP_LTSSM_ENABLE);
+	if (s->ltssm_enable)
+		return -EBUSY;
+	s->linkdown_reset = readl(base + SHIBA_LINKDOWN_RST_CTRL_SEL);
+	if (s->linkdown_reset == ~0U)
+		return -EIO;
+	s->soft_reset = readl(base + SHIBA_SOFT_RESET);
+	return s->soft_reset == ~0U ? -EIO : 0;
+}
+
+static int shiba_wlan_elbi_pair(struct platform_device *pdev, struct shiba_wlan_elbi *s)
+{
+	struct device_node *np = pdev->dev.of_node;
+	struct shiba_wlan_elbi first;
+	unsigned int before, after;
+	struct resource *res;
+	void __iomem *base;
+	int ret;
+
+	if (!shiba_cell(np, "pcie-clk-num", 0) || !shiba_cell(np, "phy-clk-num", 0) ||
+	    of_property_present(np, "clocks") || of_property_present(np, "power-domains"))
+		return -ENODEV;
+	ret = shiba_wlan_check(pdev, &before);
+	if (ret)
+		return ret;
+	if (before & ZUMA_PCIE_PHY_BYPASS)
+		return -EBUSY;
+
+	/* shiba_wlan_check verified the named channel 1 resource and size. */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "elbi");
+	if (!res)
+		return -ENODEV;
+	if (!request_mem_region(res->start, resource_size(res), "shiba-wlan-elbi"))
+		return -EBUSY;
+	base = ioremap(res->start, resource_size(res));
+	ret = -ENOMEM;
+	if (base) {
+		ret = shiba_wlan_elbi_read(base, &first);
+		if (!ret)
+			ret = shiba_wlan_elbi_read(base, s);
+		if (!ret && memcmp(&first, s, sizeof(first)))
+			ret = -EAGAIN;
+		iounmap(base);
+	}
+	release_mem_region(res->start, resource_size(res));
+	if (ret)
+		return ret;
+	ret = shiba_wlan_check(pdev, &after);
+	if (ret)
+		return ret;
+	return before == after ? 0 : -EAGAIN;
+}
+
+static int shiba_wlan_clock_pair(struct device *port, struct shiba_wlan_clocks *sample,
+				 struct shiba_wlan_elbi *elbi)
 {
 	struct shiba_wlan_clocks first;
 	void __iomem *base;
@@ -202,14 +296,24 @@ static int shiba_wlan_clock_pair(struct shiba_wlan_clocks *sample)
 			ret = shiba_wlan_clock_read(base, sample);
 		if (!ret && memcmp(&first, sample, sizeof(first)))
 			ret = -EAGAIN;
+		if (!ret && elbi) {
+			if (!shiba_wlan_clocks_match(sample))
+				ret = -EAGAIN;
+			else
+				ret = shiba_wlan_elbi_pair(to_platform_device(port), elbi);
+			if (!ret)
+				ret = shiba_wlan_clock_read(base, sample);
+			if (!ret && !shiba_wlan_clocks_match(sample))
+				ret = -EAGAIN;
+		}
 		iounmap(base);
 	}
 	release_mem_region(SHIBA_CMU_HSI2, SHIBA_HSI2_WINDOW);
 	return ret;
 }
 
-static int shiba_wlan_clock_capture(struct device *port, struct device *ufs,
-				    struct shiba_wlan_clocks *sample)
+static int shiba_wlan_capture(struct device *port, struct device *ufs,
+			      struct shiba_wlan_clocks *sample, struct shiba_wlan_elbi *elbi)
 {
 	int ret = -EBUSY;
 
@@ -222,7 +326,7 @@ static int shiba_wlan_clock_capture(struct device *port, struct device *ufs,
 	/* Never wake UFS for a measurement or ask it to suspend afterwards. */
 	ret = pm_runtime_get_if_active(ufs);
 	if (ret > 0) {
-		ret = shiba_wlan_clock_pair(sample);
+		ret = shiba_wlan_clock_pair(port, sample, elbi);
 		pm_runtime_put_noidle(ufs);
 	} else if (!ret) {
 		ret = -EAGAIN;
@@ -243,19 +347,25 @@ static struct device *shiba_wlan_device(const char *path, const char *compatible
 	return bus_find_device_by_of_node(&platform_bus_type, np);
 }
 
-static int shiba_wlan_clocks_show(struct seq_file *s, void *unused)
+static int shiba_wlan_sample(struct shiba_wlan_clocks *sample, struct shiba_wlan_elbi *elbi)
 {
 	struct device *port __free(put_device) =
 		shiba_wlan_device("/pcie@13120000", "samsung,exynos-pcie-rc");
 	struct device *ufs __free(put_device) =
 		shiba_wlan_device("/shiba-ufs-handoff/ufs@13200000", "google,zumapro-ufs");
+
+	if (!port || !ufs)
+		return -ENODEV;
+	return shiba_wlan_capture(port, ufs, sample, elbi);
+}
+
+static int shiba_wlan_clocks_show(struct seq_file *s, void *unused)
+{
 	struct shiba_wlan_clocks sample;
 	unsigned int i;
 	int ret;
 
-	if (!port || !ufs)
-		return -ENODEV;
-	ret = shiba_wlan_clock_capture(port, ufs, &sample);
+	ret = shiba_wlan_sample(&sample, NULL);
 	if (ret)
 		return ret;
 	seq_printf(s, "top_noc %08x %08x %08x\n", sample.top.noc_mux,
@@ -267,3 +377,18 @@ static int shiba_wlan_clocks_show(struct seq_file *s, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(shiba_wlan_clocks);
+
+static int shiba_wlan_elbi_show(struct seq_file *s, void *unused)
+{
+	struct shiba_wlan_clocks clocks;
+	struct shiba_wlan_elbi elbi;
+	int ret;
+
+	ret = shiba_wlan_sample(&clocks, &elbi);
+	if (ret)
+		return ret;
+	seq_printf(s, "ltssm_enable %08x\nlinkdown_reset %08x\nsoft_reset %08x\n",
+		   elbi.ltssm_enable, elbi.linkdown_reset, elbi.soft_reset);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(shiba_wlan_elbi);
