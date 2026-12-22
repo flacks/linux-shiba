@@ -2,13 +2,20 @@
 /* Observe the inherited WLAN port without claiming its pins or clocks. */
 #define pr_fmt(fmt) "shiba-wlan-pcie: " fmt
 
+#include <linux/debugfs.h>
 #include <linux/init.h>
+#include <linux/io.h>
+#include <linux/ioport.h>
+#include <linux/module.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
+#include <linux/seq_file.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/soc/samsung/exynos-regs-pmu.h>
+#include <linux/soc/samsung/shiba.h>
 
 #define ZUMA_PCIE_PHY_BYPASS	BIT(0)
 
@@ -102,6 +109,8 @@ static int __init shiba_wlan_snapshot(struct platform_device *pdev)
 	return 0;
 }
 
+static const struct file_operations shiba_wlan_clocks_fops;
+
 static int __init shiba_wlan_init(void)
 {
 	struct device_node *np __free(device_node) = of_find_node_by_path("/pcie@13120000");
@@ -117,6 +126,144 @@ static int __init shiba_wlan_init(void)
 	put_device(&pdev->dev);
 	if (ret)
 		pr_warn("snapshot unavailable: %pe\n", ERR_PTR(ret));
+	else
+		debugfs_create_file("shiba-wlan-clocks", 0400, NULL, NULL,
+				    &shiba_wlan_clocks_fops);
 	return ret;
 }
 late_initcall(shiba_wlan_init);
+
+/*
+ * Zuma cmucal-sfr.c (soc/gs 057ab18a9cc0). HSI2 also serves UFS.
+ * Observe only clock configuration, never SYSREG or controller registers.
+ * RSTNSYNC gates describe clocks to synchronizers, not reset line levels.
+ */
+#define SHIBA_CMU_HSI2		0x13000000
+#define SHIBA_HSI2_WINDOW	0x4000
+
+static const struct {
+	const char *name;
+	u16 offset;
+} shiba_hsi2_regs[] = {
+	{ "noc_user", 0x610 },
+	{ "pcie_user", 0x620 },
+	{ "nocp_div", 0x1800 },
+	{ "ref", 0x201c },
+	{ "pma_apb", 0x2020 },
+	{ "dbi", 0x2088 },
+	{ "master", 0x208c },
+	{ "slave", 0x2090 },
+	{ "apb", 0x2094 },
+	{ "pcs_apb", 0x209c },
+	{ "rstsync_nocp", 0x20d4 },
+	{ "rstsync_noc", 0x20d8 },
+	{ "rstsync_osc", 0x20dc },
+	{ "qch_ref", 0x3000 },
+	{ "qch_apb", 0x3058 },
+	{ "qch_axi", 0x3060 },
+	{ "qch_pcs", 0x306c },
+	{ "qch_pma", 0x3070 },
+};
+
+struct shiba_wlan_clocks {
+	struct shiba_wlan_top top;
+	u32 local[ARRAY_SIZE(shiba_hsi2_regs)];
+};
+
+static int shiba_wlan_clock_read(void __iomem *base, struct shiba_wlan_clocks *s)
+{
+	unsigned int i;
+	int ret;
+
+	ret = shiba_wlan_top_sample(&s->top);
+	if (ret)
+		return ret;
+	if ((s->top.noc_mux | s->top.noc_div | s->top.pcie_mux | s->top.pcie_div) & BIT(16))
+		return -EAGAIN;
+	for (i = 0; i < ARRAY_SIZE(shiba_hsi2_regs); i++)
+		s->local[i] = readl(base + shiba_hsi2_regs[i].offset);
+	if ((s->local[0] | s->local[1] | s->local[2]) & BIT(16))
+		return -EAGAIN;
+	return 0;
+}
+
+static int shiba_wlan_clock_pair(struct shiba_wlan_clocks *sample)
+{
+	struct shiba_wlan_clocks first;
+	void __iomem *base;
+	int ret = -ENOMEM;
+
+	if (!request_mem_region(SHIBA_CMU_HSI2, SHIBA_HSI2_WINDOW, "shiba-wlan-clocks"))
+		return -EBUSY;
+	base = ioremap(SHIBA_CMU_HSI2, SHIBA_HSI2_WINDOW);
+	if (base) {
+		ret = shiba_wlan_clock_read(base, &first);
+		if (!ret)
+			ret = shiba_wlan_clock_read(base, sample);
+		if (!ret && memcmp(&first, sample, sizeof(first)))
+			ret = -EAGAIN;
+		iounmap(base);
+	}
+	release_mem_region(SHIBA_CMU_HSI2, SHIBA_HSI2_WINDOW);
+	return ret;
+}
+
+static int shiba_wlan_clock_capture(struct device *port, struct device *ufs,
+				    struct shiba_wlan_clocks *sample)
+{
+	int ret = -EBUSY;
+
+	if (!device_trylock(port))
+		return -EBUSY;
+	if (port->driver || !device_trylock(ufs))
+		goto unlock_port;
+	if (!ufs->driver || strcmp(ufs->driver->name, "exynos-ufshc"))
+		goto unlock_ufs;
+	/* Never wake UFS for a measurement or ask it to suspend afterwards. */
+	ret = pm_runtime_get_if_active(ufs);
+	if (ret > 0) {
+		ret = shiba_wlan_clock_pair(sample);
+		pm_runtime_put_noidle(ufs);
+	} else if (!ret) {
+		ret = -EAGAIN;
+	}
+unlock_ufs:
+	device_unlock(ufs);
+unlock_port:
+	device_unlock(port);
+	return ret;
+}
+
+static struct device *shiba_wlan_device(const char *path, const char *compatible)
+{
+	struct device_node *np __free(device_node) = of_find_node_by_path(path);
+
+	if (!np || !of_device_is_available(np) || !of_device_is_compatible(np, compatible))
+		return NULL;
+	return bus_find_device_by_of_node(&platform_bus_type, np);
+}
+
+static int shiba_wlan_clocks_show(struct seq_file *s, void *unused)
+{
+	struct device *port __free(put_device) =
+		shiba_wlan_device("/pcie@13120000", "samsung,exynos-pcie-rc");
+	struct device *ufs __free(put_device) =
+		shiba_wlan_device("/shiba-ufs-handoff/ufs@13200000", "google,zumapro-ufs");
+	struct shiba_wlan_clocks sample;
+	unsigned int i;
+	int ret;
+
+	if (!port || !ufs)
+		return -ENODEV;
+	ret = shiba_wlan_clock_capture(port, ufs, &sample);
+	if (ret)
+		return ret;
+	seq_printf(s, "top_noc %08x %08x %08x\n", sample.top.noc_mux,
+		   sample.top.noc_div, sample.top.noc_gate);
+	seq_printf(s, "top_pcie %08x %08x %08x\n", sample.top.pcie_mux,
+		   sample.top.pcie_div, sample.top.pcie_gate);
+	for (i = 0; i < ARRAY_SIZE(shiba_hsi2_regs); i++)
+		seq_printf(s, "%s %08x\n", shiba_hsi2_regs[i].name, sample.local[i]);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(shiba_wlan_clocks);

@@ -42,6 +42,15 @@ static inline bool shiba_spi20_adapter_ready(void)
 struct device;
 struct shiba_spi20_clock_trace;
 
+#ifdef CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT
+struct shiba_wlan_top {
+	u32 noc_mux, noc_div, noc_gate;
+	u32 pcie_mux, pcie_div, pcie_gate;
+};
+
+int shiba_wlan_top_sample(struct shiba_wlan_top *sample);
+#endif
+
 struct shiba_spi20_top_snapshot {
 	u32 mux, div, gate;
 	u32 pll_con3, pll_con8;

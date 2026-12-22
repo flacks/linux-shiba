@@ -31,9 +31,11 @@ config SHIBA_USB_HANDOFF
 config SHIBA_WLAN_PCIE_SNAPSHOT
 	bool "Shiba WLAN PCIe resource and isolation snapshot"
 	depends on SHIBA_USB_HANDOFF && PCI && PCI_MSI
+	depends on SHIBA_INHERITED_CLOCKS && SHIBA_UFS_HANDOFF && PM && DEBUG_FS
 	help
 	  Check the inherited channel 1 platform resources and translated PCI
 	  memory window, then sample the PHY isolation bit via the Zuma PMU.
+	  Expose a read-only clock snapshot in debugfs while UFS is active.
 	  This diagnostic does not bind the controller or touch its registers.
 	  Leave disabled outside USB development boots on the Pixel 8.
 

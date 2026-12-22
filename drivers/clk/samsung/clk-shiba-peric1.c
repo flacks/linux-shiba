@@ -524,7 +524,7 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 	if (wdt_consumer)
 		dev_info(dev, "inherited CL0 clocks: source=%lu pclk=%lu; lookup/enable passed; no clock writes\n",
 			 wdt_rates[SHIBA_WDT_SOURCE], wdt_rates[SHIBA_WDT_BUS]);
-	if (IS_ENABLED(CONFIG_SHIBA_SPI_ADAPTER))
+	if (IS_ENABLED(CONFIG_SHIBA_SPI_ADAPTER) || IS_ENABLED(CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT))
 		platform_set_drvdata(pdev, cmu);
 put_consumer:
 	of_node_put(wdt_consumer);
@@ -544,6 +544,38 @@ static struct platform_driver shiba_peric1_driver = {
 		.of_match_table = shiba_peric1_match,
 	},
 };
+
+#ifdef CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT
+/* Sample both HSI2 parents through the existing CMU_TOP mapping. */
+int shiba_wlan_top_sample(struct shiba_wlan_top *sample)
+{
+	struct device_node *np __free(device_node) =
+		of_find_node_by_path("/clock-controller@26040000");
+	struct device *dev __free(put_device) = NULL;
+	struct shiba_peric1 *cmu;
+	int ret = -ENODEV;
+
+	if (!np)
+		return -ENODEV;
+	dev = bus_find_device_by_of_node(&platform_bus_type, np);
+	if (!dev)
+		return -ENODEV;
+	if (!device_trylock(dev))
+		return -EAGAIN;
+	cmu = dev_get_drvdata(dev);
+	if (dev->driver == &shiba_peric1_driver.driver && cmu) {
+		sample->noc_mux = readl(cmu->top + 0x10b0);
+		sample->noc_div = readl(cmu->top + 0x18a8);
+		sample->noc_gate = readl(cmu->top + 0x20d8);
+		sample->pcie_mux = readl(cmu->top + 0x10b4);
+		sample->pcie_div = readl(cmu->top + 0x18ac);
+		sample->pcie_gate = readl(cmu->top + 0x20dc);
+		ret = 0;
+	}
+	device_unlock(dev);
+	return ret;
+}
+#endif
 
 #ifdef CONFIG_SHIBA_SPI_ADAPTER
 static void shiba_read_spi20_top(struct shiba_peric1 *cmu,
