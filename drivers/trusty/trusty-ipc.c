@@ -313,8 +313,8 @@ static struct tipc_msg_buf *vds_alloc_msg_buf(struct tipc_virtio_dev *vds,
 	if (!mb)
 		return NULL;
 
-	/* allocate buffer that can be shared with secure world */
-	mb->buf_va = _alloc_shareable_mem(sz, GFP_KERNEL);
+	/* Trusty may leave the RX header's shm_cnt field untouched. */
+	mb->buf_va = _alloc_shareable_mem(sz, GFP_KERNEL | __GFP_ZERO);
 	if (!mb->buf_va)
 		goto err_alloc;
 

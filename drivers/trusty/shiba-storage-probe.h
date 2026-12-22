@@ -57,7 +57,9 @@ static const char *shiba_storage_kind(const u8 *msg, size_t len)
 static DEFINE_MUTEX(storage_lock);
 static DECLARE_COMPLETION(storage_done);
 static struct tipc_chan *storage_chan;
+static u32 storage_local;
 static u32 storage_peer;
+static bool storage_zero_source;
 static const char *storage_result;
 static bool storage_started;
 
@@ -75,10 +77,12 @@ static void storage_event(void *arg, int event)
 	mutex_lock(&storage_lock);
 	if (!storage_result) {
 		/* The IPC driver holds the channel lock during this event. */
-		if (event == TIPC_CHANNEL_CONNECTED && storage_chan && !storage_peer)
+		if (event == TIPC_CHANNEL_CONNECTED && storage_chan && !storage_peer) {
+			storage_local = storage_chan->local;
 			storage_peer = storage_chan->remote;
-		else
+		} else {
 			storage_finish(storage_peer ? "disconnected" : "unavailable");
+		}
 	}
 	mutex_unlock(&storage_lock);
 }
@@ -89,12 +93,21 @@ static struct tipc_msg_buf *storage_message(void *arg, struct tipc_msg_buf *mb)
 
 	mutex_lock(&storage_lock);
 	if (!storage_result) {
-		if (!storage_peer || mb->rpos != sizeof(*hdr) || mb->wpos < mb->rpos ||
-		    mb->wpos > mb->buf_sz || hdr->src != storage_peer || hdr->shm_cnt ||
-		    hdr->flags || hdr->reserved || hdr->len != mb_avail_data(mb))
+		/*
+		 * Trusty's handle_tx_msg() can send data with src == 0.
+		 * Linux dispatches by dst. Require the connected endpoint
+		 * and reject any other nonzero source.
+		 */
+		if (!storage_local || !storage_peer || mb->rpos != sizeof(*hdr) ||
+		    mb->wpos < mb->rpos || mb->wpos > mb->buf_sz ||
+		    hdr->dst != storage_local || (hdr->src && hdr->src != storage_peer) ||
+		    hdr->shm_cnt || hdr->flags || hdr->reserved ||
+		    hdr->len != mb_avail_data(mb)) {
 			storage_finish("invalid-envelope");
-		else
+		} else {
+			storage_zero_source = !hdr->src;
 			storage_finish(shiba_storage_kind(hdr->data, mb_avail_data(mb)));
+		}
 	}
 	mutex_unlock(&storage_lock);
 	return mb;
@@ -154,13 +167,15 @@ static ssize_t storage_probe_store(struct device *dev, struct device_attribute *
 static ssize_t storage_probe_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	const char *result;
+	bool zero_source;
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EACCES;
 	mutex_lock(&storage_lock);
 	result = storage_result ?: (storage_started ? "pending" : "idle");
+	zero_source = storage_zero_source;
 	mutex_unlock(&storage_lock);
-	return sysfs_emit(buf, "%s\n", result);
+	return sysfs_emit(buf, "%s%s\n", result, zero_source ? " zero-source" : "");
 }
 static DEVICE_ATTR_ADMIN_RW(storage_probe);
 
