@@ -332,6 +332,51 @@ out:
 	return ret;
 }
 
+/*
+ * The v4 bootloader supplies /pixel-reboot, not a syscon-reboot-mode
+ * child. Reuse the PMU regmap registered by exynos-pmu before it populates
+ * its children. Only translate the known command word on this board.
+ */
+static int __init shiba_bootloader_mode(struct device_node *pmu)
+{
+	struct of_changeset *cs = &shiba_usb_changes;
+	struct device_node *stock __free(device_node) = of_find_node_by_path("/pixel-reboot");
+	struct device_node *other __free(device_node) = NULL;
+	struct device_node *mode __free(device_node) = NULL;
+	u32 handle, offset;
+	int ret;
+
+	if (!stock || !of_device_is_available(stock) ||
+	    !of_device_is_compatible(stock, "google,pixel-reboot") ||
+	    of_node_check_flag(stock, OF_POPULATED) ||
+	    of_property_count_u32_elems(stock, "syscon") != 1 ||
+	    of_property_read_u32(stock, "syscon", &handle) ||
+	    handle != pmu->phandle ||
+	    of_property_count_u32_elems(stock, "reboot-cmd-offset") != 1 ||
+	    of_property_read_u32(stock, "reboot-cmd-offset", &offset) ||
+	    offset != 0x810)
+		return -EINVAL;
+
+	other = of_find_compatible_node(NULL, NULL, "syscon-reboot-mode");
+	if (other || of_get_child_count(pmu))
+		return -EEXIST;
+
+	ret = shiba_usb_disable(stock);
+	if (ret)
+		return ret;
+	mode = of_changeset_create_node(cs, pmu, "/system-controller@15460000/reboot-mode");
+	if (!mode)
+		return -ENOMEM;
+	ret = of_changeset_add_prop_string(cs, mode, "compatible", "syscon-reboot-mode");
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, mode, "offset", offset);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, mode, "mask", U32_MAX);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, mode, "mode-bootloader", 0xfc);
+	return ret;
+}
+
 static int __init shiba_usb_handoff_init(void)
 {
 	struct device_node *old, *child, *phy, *pmu, *gic, *np;
@@ -388,6 +433,8 @@ static int __init shiba_usb_handoff_init(void)
 						      "compatible", "google,zuma-pmu");
 	if (!ret)
 		ret = shiba_usb_add(pmu, gic, max_handle + 1);
+	if (!ret && IS_ENABLED(CONFIG_SHIBA_BOOTLOADER_REBOOT))
+		ret = shiba_bootloader_mode(pmu);
 	if (ret) {
 		shiba_usb_cleanup_pending = true;
 		goto out;

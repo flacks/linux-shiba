@@ -28,6 +28,16 @@ config SHIBA_USB_HANDOFF
 	  adapter performs no PMIC, Type-C policy or persistent operation.
 	  Leave disabled outside this temporary USB enumeration experiment.
 
+config SHIBA_BOOTLOADER_REBOOT
+	bool "Shiba bootloader reboot on the inherited device tree"
+	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y
+	depends on !NVMEM_REBOOT_MODE
+	help
+	  Translate the stock Shiba reboot command register into a single
+	  bootloader mode on the secure Zuma PMU. Only the explicit bootloader
+	  reboot command selects this destination. Leave disabled for other
+	  device trees and selector tests.
+
 config SHIBA_USB_RECONNECT
 	bool "Shiba fixed-sink USB-C reconnect pilot"
 	depends on SHIBA_USB_HANDOFF && SHIBA_HSI2C11_TRANSFERS
