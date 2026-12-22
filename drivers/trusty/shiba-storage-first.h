@@ -22,6 +22,9 @@ static struct {
 	u8 request[SHIBA_STORAGE_HEADER + SHIBA_STORAGE_TRANSFER + SHIBA_STORAGE_FRAME];
 	enum shiba_storage_kind next;
 	unsigned int queued;
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+	bool missing_seen, missing_sent;
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	struct shiba_open_info open;
 #endif
@@ -74,6 +77,17 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 	mutex_lock(&first_lock);
 	if (!shiba_storage_from_peer(hdr, mb, first.local, first.remote)) {
 		first_finish(-EPROTO);
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+	} else if (((first.phase == FIRST_WAIT && first.walking) ||
+		    first.phase == FIRST_FOLLOWUP) && !first.missing_seen &&
+		   shiba_open_data_create(hdr->data, mb_avail_data(mb))) {
+		memzero_explicit(first.request, sizeof(first.request));
+		memcpy(first.request, hdr->data, SHIBA_OPEN_DATA_SIZE);
+		shiba_open_decode(hdr->data, mb_avail_data(mb), &first.open);
+		first.missing_seen = true;
+		first.phase = FIRST_PENDING;
+		complete(&first_event);
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 	} else if (first.phase == FIRST_WAIT && first.walking &&
 		   shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL) != SHIBA_PAIR) {
@@ -107,9 +121,20 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 	struct tipc_msg_buf *tx;
 	size_t len, reply_size = SHIBA_STORAGE_HEADER +
 		(expected == SHIBA_PAIR ? 2 : 1) * SHIBA_STORAGE_FRAME;
+	size_t request_size = sizeof(first.request);
+	u32 expected_result = 0;
 	int ret;
 
-	if (shiba_storage_decode(first.request, sizeof(first.request), NULL) != expected)
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+	if (expected == SHIBA_FILE_OPEN) {
+		if (!shiba_open_data_create(first.request, SHIBA_OPEN_DATA_SIZE))
+			return -EACCES;
+		request_size = SHIBA_OPEN_DATA_SIZE;
+		reply_size = SHIBA_STORAGE_HEADER;
+		expected_result = SHIBA_OPEN_NOT_FOUND;
+	}
+#endif
+	if (shiba_storage_decode(first.request, request_size, NULL) != expected)
 		return -EACCES;
 	tx = tipc_chan_get_txbuf_timeout(chan, REPLY_TIMEOUT);
 	if (IS_ERR(tx))
@@ -127,8 +152,8 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 	mutex_unlock(&first_lock);
 	if (ret)
 		goto free;
-	len = shiba_storage_exchange(ctx, first.request, sizeof(first.request), reply);
-	if (len != reply_size || reply->result) {
+	len = shiba_storage_exchange(ctx, first.request, request_size, reply);
+	if (len != reply_size || reply->result != cpu_to_le32(expected_result)) {
 		ret = -EIO;
 		goto free;
 	}
@@ -140,6 +165,10 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 		/* Publish before queueing: the next request may arrive immediately. */
 		first.walking = first.queued >= 3;
+#endif
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+		if (expected == SHIBA_FILE_OPEN)
+			memset(&first.open, 0, sizeof(first.open));
 #endif
 		first.phase = more ? FIRST_WAIT : FIRST_FOLLOWUP;
 	}
@@ -196,6 +225,9 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 	};
 	struct tipc_chan *chan;
 	bool connected = false;
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+	bool missing;
+#endif
 	int ret;
 
 	if (!ctx || !next || shiba_ufs_rpmb_capacity(ctx) != U16_MAX + 1u)
@@ -235,9 +267,16 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 		if (!done && first.phase != FIRST_PENDING)
 			first_finish(-EPROTO);
 		ret = first.error;
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+		missing = first.missing_seen;
+#endif
 		mutex_unlock(&first_lock);
 		if (ret || done)
 			goto finish;
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+		if (missing)
+			goto missing_request;
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 		if (i >= 4)
 			address = get_unaligned_be16(first.request + SHIBA_STORAGE_HEADER +
@@ -252,9 +291,26 @@ int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
 			first_walk_record(address);
 #endif
 	}
-	/* The last message is only classified. It cannot reach first_send(). */
+	/* Reads stop here. The missing-file trial may send its single error reply. */
 	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
 		ret = -ETIMEDOUT;
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+	mutex_lock(&first_lock);
+	missing = !ret && first.phase == FIRST_PENDING && first.missing_seen && !first.error;
+	mutex_unlock(&first_lock);
+	if (missing)
+		goto missing_request;
+	goto finish;
+
+missing_request:
+	/* This branch cannot return to the UFS read loop. */
+	ret = first_send(chan, ctx, SHIBA_FILE_OPEN, false);
+	if (ret)
+		goto finish;
+	first.missing_sent = true;
+	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
+		ret = -ETIMEDOUT;
+#endif
 finish:
 	mutex_lock(&first_lock);
 	first_finish(ret ?: -ETIMEDOUT);
@@ -277,6 +333,21 @@ finish:
 #ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
 static const char *first_status(int ret, enum shiba_storage_kind next)
 {
+
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+	if (ret && first.missing_seen) {
+		switch (ret) {
+		case -EACCES:
+			return "missing-refused";
+		case -EIO:
+			return "missing-error";
+		case -ETIMEDOUT:
+			return "missing-timeout";
+		default:
+			return "missing-channel-error";
+		}
+	}
+#endif
 
 #ifdef CONFIG_SHIBA_STORAGE_PAIR_TEST
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
@@ -364,7 +435,13 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	/* The one-shot sysfs callback serializes this buffer and its readers. */
 	static char result[256];
 
-#ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
+#ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
+	snprintf(result, sizeof(result),
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u",
+		 status, first.queued + first.missing_sent, first.pairs, first.distinct, first.repeats,
+		 first.open.file ?: "none", first.open.mode ?: "none", first.open.message_flags,
+		 first.missing_sent);
+#elif defined(CONFIG_SHIBA_STORAGE_OPEN_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u",
 		 status, first.queued, first.pairs, first.distinct, first.repeats,

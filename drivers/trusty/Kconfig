@@ -59,6 +59,15 @@ config SHIBA_STORAGE_OPEN_TEST
 	  and stop before the file operation. Report only a fixed name
 	  category, open mode and known message flags. USB trials only.
 
+config SHIBA_STORAGE_MISSING_TEST
+	bool "Shiba return one missing backing-file response"
+	depends on SHIBA_STORAGE_OPEN_TEST
+	help
+	  Require the distinct missing-once trigger. After bounded reads,
+	  answer only the observed create-if-missing request for file 0
+	  with the standard not-found response. Classify the following
+	  request without servicing it. USB trials only; no file I/O.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
