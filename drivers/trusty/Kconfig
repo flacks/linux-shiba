@@ -96,12 +96,13 @@ config SHIBA_STORAGE_GENERATE_TEST
 	  No Begin/Finish, file I/O, RPMB data writes or enrollment are enabled.
 
 config SHIBA_STORAGE_FOLLOW_TEST
-	bool "Shiba answer one read after generation admission"
+	bool "Shiba answer two reads after generation admission"
 	depends on SHIBA_STORAGE_GENERATE_TEST
 	help
-	  Require generate-read. After admitting the fixed GenerateKey request,
-	  answer one canonical two-block read from the same Trusty peer. Stop
-	  at its following request or the five-second follow-up timeout.
+	  Require generate-read-two. After admitting the fixed GenerateKey request,
+	  answer up to two canonical two-block reads from the same Trusty peer.
+	  Stop at any other request or the five-second follow-up timeout.
+	  Report whether the two admitted reads requested the same address.
 	  No other storage replies, file I/O or RPMB data writes are enabled.
 
 config SHIBA_STORAGE_PROBE

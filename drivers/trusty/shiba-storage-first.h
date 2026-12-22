@@ -22,6 +22,9 @@ enum { FIRST_READY_TIMEOUT = 20000 };
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 enum { FIRST_WALK_PAIRS = 8 };
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+enum { FIRST_FOLLOW_LIMIT = 2 };
+#endif
 static struct {
 	enum { FIRST_IDLE, FIRST_CONNECT, FIRST_WAIT, FIRST_PENDING,
 	       FIRST_FOLLOWUP, FIRST_DONE } phase;
@@ -45,7 +48,9 @@ static struct {
 	bool generate_claimed;
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
-	bool follow_seen, follow_sent;
+	unsigned int follow_seen, follow_sent;
+	u16 follow_address;
+	bool follow_same;
 #endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	struct shiba_open_info open;
@@ -136,10 +141,17 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 		first_finish(-EPROTO);
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
 	} else if (first.phase == FIRST_FOLLOWUP && first.ready_sent &&
-		   first.generate_claimed && !first.follow_seen &&
+		   first.generate_claimed && first.follow_seen < FIRST_FOLLOW_LIMIT &&
 		   shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL) == SHIBA_PAIR) {
+		u16 address = get_unaligned_be16(hdr->data + SHIBA_STORAGE_HEADER +
+					       SHIBA_STORAGE_TRANSFER + 504);
+
 		memcpy(first.request, hdr->data, sizeof(first.request));
-		first.follow_seen = true;
+		if (first.follow_seen)
+			first.follow_same = first.follow_address == address;
+		else
+			first.follow_address = address;
+		first.follow_seen++;
 		first.phase = FIRST_PENDING;
 		complete(&first_event);
 #endif
@@ -456,18 +468,20 @@ missing_request:
 	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(FIRST_READY_TIMEOUT)))
 		ret = -ETIMEDOUT;
 #ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
-	mutex_lock(&first_lock);
-	missing = !ret && first.phase == FIRST_PENDING && first.follow_seen && !first.error;
-	mutex_unlock(&first_lock);
-	if (!missing)
-		goto finish;
-	/* Only this read follows admission; no path returns to the startup loop. */
-	ret = first_send(chan, ctx, SHIBA_PAIR, false);
-	if (ret)
-		goto finish;
-	first.follow_sent = true;
-	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
-		ret = -ETIMEDOUT;
+	for (unsigned int i = 0; i < FIRST_FOLLOW_LIMIT; i++) {
+		mutex_lock(&first_lock);
+		missing = !ret && first.phase == FIRST_PENDING &&
+			  first.follow_seen == i + 1 && !first.error;
+		mutex_unlock(&first_lock);
+		if (!missing)
+			goto finish;
+		ret = first_send(chan, ctx, SHIBA_PAIR, false);
+		if (ret)
+			goto finish;
+		first.follow_sent++;
+		if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
+			ret = -ETIMEDOUT;
+	}
 #endif
 #endif
 #endif
@@ -480,6 +494,9 @@ finish:
 		*next = first.next;
 	memzero_explicit(first.request, sizeof(first.request));
 	first.chan = NULL;
+#ifdef CONFIG_SHIBA_STORAGE_FOLLOW_TEST
+	first.follow_address = 0;
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 	memzero_explicit(first.addresses, sizeof(first.addresses));
 #endif
@@ -618,13 +635,13 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 
 #if defined(CONFIG_SHIBA_STORAGE_FOLLOW_TEST)
 	snprintf(result, sizeof(result),
-		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u follow=%u",
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u follow=%u follow_same=%u",
 		 status, first.queued + first.missing_sent + first.fallback_sent + first.ready_sent + first.follow_sent,
 		 first.pairs, first.distinct, first.repeats, first.open.file ?: "none",
 		 first.open.mode ?: "none", first.open.message_flags,
 		 first.missing_sent + first.fallback_sent,
 		 first.command.name ?: "none", first.command.bytes, first.command.flags,
-		 first.ready_sent, first.generate_claimed, first.follow_sent);
+		 first.ready_sent, first.generate_claimed, first.follow_sent, first.follow_same);
 #elif defined(CONFIG_SHIBA_STORAGE_GENERATE_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u keymint=%u",
