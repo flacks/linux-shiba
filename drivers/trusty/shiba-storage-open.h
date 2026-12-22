@@ -12,6 +12,7 @@ enum {
 	SHIBA_OPEN_MSG_MASK = 0x7f,
 	SHIBA_OPEN_MSG_OTHER = 0x80,
 	SHIBA_OPEN_DATA_SIZE = SHIBA_STORAGE_HEADER + sizeof(u32) + 1,
+	SHIBA_OPEN_ALTERNATE_SIZE = SHIBA_STORAGE_HEADER + sizeof(u32) + sizeof("alternate/0") - 1,
 	SHIBA_OPEN_NOT_FOUND = 5,
 };
 
@@ -23,6 +24,15 @@ static inline bool shiba_open_data_create(const u8 *msg, size_t len)
 		!get_unaligned_le32(msg + 8) &&
 		get_unaligned_le32(msg + SHIBA_STORAGE_HEADER) == SHIBA_OPEN_CREATE &&
 		msg[SHIBA_OPEN_DATA_SIZE - 1] == '0';
+}
+
+static inline bool shiba_open_alternate_create(const u8 *msg, size_t len)
+{
+	return len == SHIBA_OPEN_ALTERNATE_SIZE &&
+		shiba_storage_decode(msg, len, NULL) == SHIBA_FILE_OPEN &&
+		!get_unaligned_le32(msg + 8) &&
+		get_unaligned_le32(msg + SHIBA_STORAGE_HEADER) == SHIBA_OPEN_CREATE &&
+		!memcmp(msg + SHIBA_STORAGE_HEADER + sizeof(u32), "alternate/0", sizeof("alternate/0") - 1);
 }
 
 struct shiba_open_info {

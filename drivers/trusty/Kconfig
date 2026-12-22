@@ -68,6 +68,15 @@ config SHIBA_STORAGE_MISSING_TEST
 	  with the standard not-found response. Classify the following
 	  request without servicing it. USB trials only; no file I/O.
 
+config SHIBA_STORAGE_FALLBACK_TEST
+	bool "Shiba return a missing alternate backing-file response"
+	depends on SHIBA_STORAGE_MISSING_TEST
+	help
+	  Require missing-both. After the primary file's not-found response,
+	  allow one identical response for alternate/0 with create-if-missing
+	  and no message flags. Classify the next request and stop.
+	  USB trials only; no file I/O or RPMB data writes.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
