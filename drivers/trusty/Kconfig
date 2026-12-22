@@ -77,6 +77,15 @@ config SHIBA_STORAGE_FALLBACK_TEST
 	  and no message flags. Classify the next request and stop.
 	  USB trials only; no file I/O or RPMB data writes.
 
+config SHIBA_STORAGE_READY_TEST
+	bool "Shiba acknowledge the storage-ready notification"
+	depends on SHIBA_STORAGE_FALLBACK_TEST
+	help
+	  Require ready-once. After the two missing-file responses, acknowledge
+	  exactly one header-only, unflagged ready notification. Hold the
+	  connection for at most twenty seconds and classify its next request.
+	  No file I/O, RPMB data writes or later replies are enabled.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES

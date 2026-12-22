@@ -38,4 +38,12 @@ static inline void shiba_command_decode(const u8 *msg, size_t len,
 	flags = get_unaligned_le32(msg + 8);
 	info->flags = flags & ~0x7fu ? 128 : flags;
 }
+static inline bool shiba_command_ready(const u8 *msg, size_t len)
+{
+	struct shiba_command_info info;
+
+	shiba_command_decode(msg, len, &info);
+	return info.bytes == SHIBA_STORAGE_HEADER && !info.flags &&
+		!strcmp(info.name, "ready-for-clients");
+}
 #endif

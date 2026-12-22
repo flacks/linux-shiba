@@ -13,6 +13,9 @@
  */
 static DEFINE_MUTEX(first_lock);
 static DECLARE_COMPLETION(first_event);
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+enum { FIRST_READY_TIMEOUT = 20000 };
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_WALK_TEST
 enum { FIRST_WALK_PAIRS = 8 };
 #endif
@@ -32,6 +35,9 @@ static struct {
 	bool fallback_seen, fallback_sent;
 	struct shiba_command_info command;
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	bool ready_seen, ready_sent;
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_OPEN_TEST
 	struct shiba_open_info open;
 #endif
@@ -42,6 +48,19 @@ static struct {
 #endif
 	int error;
 } first;
+
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+const char *shiba_storage_ready_phase(void)
+{
+	const char *phase;
+
+	mutex_lock(&first_lock);
+	phase = first.phase == FIRST_DONE ? "closed" :
+		first.ready_sent ? "ready" : first.phase == FIRST_IDLE ? "idle" : "starting";
+	mutex_unlock(&first_lock);
+	return phase;
+}
+#endif
 
 static void first_finish(int error)
 {
@@ -88,6 +107,16 @@ static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
 	mutex_lock(&first_lock);
 	if (!shiba_storage_from_peer(hdr, mb, first.local, first.remote)) {
 		first_finish(-EPROTO);
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	} else if (first.phase == FIRST_FOLLOWUP && first.fallback_seen &&
+		   !first.ready_seen && shiba_command_ready(hdr->data, mb_avail_data(mb))) {
+		memzero_explicit(first.request, sizeof(first.request));
+		memcpy(first.request, hdr->data, SHIBA_STORAGE_HEADER);
+		shiba_command_decode(hdr->data, mb_avail_data(mb), &first.command);
+		first.ready_seen = true;
+		first.phase = FIRST_PENDING;
+		complete(&first_event);
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_FALLBACK_TEST
 	} else if (first.phase == FIRST_FOLLOWUP && first.missing_seen &&
 		   !first.fallback_seen &&
@@ -146,6 +175,15 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 	size_t request_size = sizeof(first.request);
 	u32 expected_result = 0;
 	int ret;
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	bool ready = expected == SHIBA_OTHER_CMD;
+
+	if (ready) {
+		request_size = reply_size = SHIBA_STORAGE_HEADER;
+		if (!shiba_command_ready(first.request, request_size))
+			return -EACCES;
+	}
+#endif
 
 #ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
 	if (expected == SHIBA_FILE_OPEN) {
@@ -183,7 +221,16 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 	mutex_unlock(&first_lock);
 	if (ret)
 		goto free;
-	len = shiba_storage_exchange(ctx, first.request, request_size, reply);
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	if (ready) {
+		/* Matches AOSP's header-only success response; no UFS operation. */
+		reply->cmd = cpu_to_le32(31);
+		reply->op_id = cpu_to_le32(get_unaligned_le32(first.request + 4));
+		reply->size = cpu_to_le32(SHIBA_STORAGE_HEADER);
+		len = SHIBA_STORAGE_HEADER;
+	} else
+#endif
+		len = shiba_storage_exchange(ctx, first.request, request_size, reply);
 	if (len != reply_size || reply->result != cpu_to_le32(expected_result)) {
 		ret = -EIO;
 		goto free;
@@ -200,6 +247,10 @@ static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx,
 #ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
 		if (expected == SHIBA_FILE_OPEN)
 			memset(&first.open, 0, sizeof(first.open));
+#endif
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+		if (ready)
+			memset(&first.command, 0, sizeof(first.command));
 #endif
 		first.phase = more ? FIRST_WAIT : FIRST_FOLLOWUP;
 	}
@@ -354,6 +405,21 @@ missing_request:
 	first.fallback_sent = true;
 	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
 		ret = -ETIMEDOUT;
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	mutex_lock(&first_lock);
+	missing = !ret && first.phase == FIRST_PENDING && first.ready_seen && !first.error;
+	mutex_unlock(&first_lock);
+	if (!missing)
+		goto finish;
+	ret = first_send(chan, ctx, SHIBA_OTHER_CMD, false);
+	if (ret)
+		goto finish;
+	mutex_lock(&first_lock);
+	first.ready_sent = true;
+	mutex_unlock(&first_lock);
+	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(FIRST_READY_TIMEOUT)))
+		ret = -ETIMEDOUT;
+#endif
 #endif
 #endif
 finish:
@@ -379,6 +445,16 @@ finish:
 static const char *first_status(int ret, enum shiba_storage_kind next)
 {
 
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	if (ret && first.ready_seen) {
+		switch (ret) {
+		case -EACCES: return "ready-refused";
+		case -EIO: return "ready-error";
+		case -ETIMEDOUT: return "ready-timeout";
+		default: return "ready-channel-error";
+		}
+	}
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_MISSING_TEST
 	if (ret && first.missing_seen) {
 		switch (ret) {
@@ -480,7 +556,15 @@ const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx)
 	/* The one-shot sysfs callback serializes this buffer and its readers. */
 	static char result[256];
 
-#ifdef CONFIG_SHIBA_STORAGE_FALLBACK_TEST
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	snprintf(result, sizeof(result),
+		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u ready=%u",
+		 status, first.queued + first.missing_sent + first.fallback_sent + first.ready_sent,
+		 first.pairs, first.distinct, first.repeats, first.open.file ?: "none",
+		 first.open.mode ?: "none", first.open.message_flags,
+		 first.missing_sent + first.fallback_sent,
+		 first.command.name ?: "none", first.command.bytes, first.command.flags, first.ready_sent);
+#elif defined(CONFIG_SHIBA_STORAGE_FALLBACK_TEST)
 	snprintf(result, sizeof(result),
 		 "%s replies=%u pairs=%u distinct=%u repeats=%u file=%s open=%s msgflags=%u missing=%u command=%s bytes=%u flags=%u",
 		 status, first.queued + first.missing_sent + first.fallback_sent,

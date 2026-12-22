@@ -29,5 +29,8 @@ void shiba_ufs_rpmb_close(struct shiba_ufs_rpmb *ctx);
 #ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
 const char *shiba_storage_trial(struct shiba_ufs_rpmb *ctx);
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+const char *shiba_storage_ready_phase(void);
+#endif
 
 #endif

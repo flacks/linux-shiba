@@ -665,6 +665,9 @@ static struct attribute *ufs_sysfs_ufshcd_attrs[] = {
 #ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
 	&dev_attr_shiba_storage_first.attr,
 #endif
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	&dev_attr_shiba_storage_ready.attr,
+#endif
 	&dev_attr_rpm_lvl.attr,
 	&dev_attr_rpm_target_dev_state.attr,
 	&dev_attr_rpm_target_link_state.attr,

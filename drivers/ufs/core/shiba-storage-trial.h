@@ -20,7 +20,9 @@ static ssize_t shiba_storage_first_show(struct device *dev, struct device_attrib
 static ssize_t shiba_storage_first_store(struct device *dev, struct device_attribute *attr,
 					 const char *buf, size_t count)
 {
-#ifdef CONFIG_SHIBA_STORAGE_FALLBACK_TEST
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+	static const char trigger[] = "ready-once\n";
+#elif defined(CONFIG_SHIBA_STORAGE_FALLBACK_TEST)
 	static const char trigger[] = "missing-both\n";
 #elif defined(CONFIG_SHIBA_STORAGE_MISSING_TEST)
 	static const char trigger[] = "missing-once\n";
@@ -65,3 +67,13 @@ static ssize_t shiba_storage_first_store(struct device *dev, struct device_attri
 	return count;
 }
 static DEVICE_ATTR_ADMIN_RW(shiba_storage_first);
+#ifdef CONFIG_SHIBA_STORAGE_READY_TEST
+static ssize_t shiba_storage_ready_show(struct device *dev, struct device_attribute *attr,
+					char *buf)
+{
+	if (!capable(CAP_SYS_ADMIN))
+		return -EACCES;
+	return sysfs_emit(buf, "%s\n", shiba_storage_ready_phase());
+}
+static DEVICE_ATTR_ADMIN_RO(shiba_storage_ready);
+#endif
