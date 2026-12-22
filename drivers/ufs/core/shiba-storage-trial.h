@@ -20,7 +20,9 @@ static ssize_t shiba_storage_first_show(struct device *dev, struct device_attrib
 static ssize_t shiba_storage_first_store(struct device *dev, struct device_attribute *attr,
 					 const char *buf, size_t count)
 {
-#ifdef CONFIG_SHIBA_STORAGE_THIRD_TEST
+#ifdef CONFIG_SHIBA_STORAGE_LAST_TEST
+	static const char trigger[] = "read-last\n";
+#elif defined(CONFIG_SHIBA_STORAGE_THIRD_TEST)
 	static const char trigger[] = "read-third\n";
 #elif defined(CONFIG_SHIBA_STORAGE_COUNTER_TEST)
 	static const char trigger[] = "read-counter\n";

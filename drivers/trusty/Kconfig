@@ -26,6 +26,14 @@ config SHIBA_STORAGE_THIRD_TEST
 	  block and counter, answer one more single-block read. Classify
 	  the fourth request without servicing it. USB trials only.
 
+config SHIBA_STORAGE_LAST_TEST
+	bool "Shiba answer the final-block request after the third reply"
+	depends on SHIBA_STORAGE_THIRD_TEST
+	help
+	  Require the distinct read-last trigger. After the first three
+	  replies, answer only a single-block read at the final address.
+	  Classify the fifth request without servicing it. USB trials only.
+
 config SHIBA_STORAGE_PROBE
 	bool "Observe the first Shiba Trusty storage request"
 	depends on SHIBA_TRUSTY_TRANSPORT && SHIBA_USB_RECONNECT && !MODULES
