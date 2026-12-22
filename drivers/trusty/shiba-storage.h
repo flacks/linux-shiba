@@ -2,7 +2,9 @@
 #ifndef _SHIBA_STORAGE_H
 #define _SHIBA_STORAGE_H
 
-#include <ufs/shiba-rpmb.h>
+#include "shiba-storage-message.h"
+
+struct device;
 
 struct shiba_storage_reply {
 	__le32 cmd, op_id, flags, size, result, reserved;
@@ -17,4 +19,10 @@ struct shiba_storage_reply {
  */
 size_t shiba_storage_exchange(struct shiba_ufs_rpmb *ctx, const u8 *msg,
 			      size_t len, struct shiba_storage_reply *reply);
+
+/* One attempt per boot. The caller holds both devices and the exclusive
+ * reader for the entire call. Only success populates the next category.
+ */
+int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
+			     enum shiba_storage_kind *next);
 #endif

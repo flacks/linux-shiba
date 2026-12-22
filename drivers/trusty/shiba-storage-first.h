@@ -1,0 +1,176 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Private one-shot client. No sysfs trigger or automatic connection. */
+#include "shiba-storage.h"
+
+/* Static lifetime covers callbacks already holding a channel reference
+ * at timeout. No callback retains an RX buffer or touches the adapter.
+ */
+static DEFINE_MUTEX(first_lock);
+static DECLARE_COMPLETION(first_event);
+static struct {
+	enum { FIRST_IDLE, FIRST_CONNECT, FIRST_WAIT, FIRST_PENDING,
+	       FIRST_FOLLOWUP, FIRST_DONE } phase;
+	struct tipc_chan *chan;
+	u32 local;
+	u32 remote;
+	u8 request[SHIBA_STORAGE_HEADER + SHIBA_STORAGE_TRANSFER + SHIBA_STORAGE_FRAME];
+	enum shiba_storage_kind next;
+	int error;
+} first;
+
+static void first_finish(int error)
+{
+	lockdep_assert_held(&first_lock);
+	if (first.phase != FIRST_DONE) {
+		first.phase = FIRST_DONE;
+		first.error = error;
+		complete(&first_event);
+	}
+}
+
+static void first_notify(void *arg, int event)
+{
+	mutex_lock(&first_lock);
+	if (first.phase == FIRST_CONNECT && event == TIPC_CHANNEL_CONNECTED &&
+	    first.chan && first.chan->local && first.chan->remote) {
+		first.local = first.chan->local;
+		first.remote = first.chan->remote;
+		first.phase = FIRST_WAIT;
+	} else {
+		first_finish(-ENOTCONN);
+	}
+	mutex_unlock(&first_lock);
+}
+
+static struct tipc_msg_buf *first_message(void *arg, struct tipc_msg_buf *mb)
+{
+	const struct tipc_msg_hdr *hdr = mb->buf_va;
+
+	mutex_lock(&first_lock);
+	if (!shiba_storage_from_peer(hdr, mb, first.local, first.remote)) {
+		first_finish(-EPROTO);
+	} else if (first.phase == FIRST_WAIT && mb_avail_data(mb) == sizeof(first.request)) {
+		memcpy(first.request, hdr->data, sizeof(first.request));
+		first.phase = FIRST_PENDING;
+		complete(&first_event);
+	} else if (first.phase == FIRST_FOLLOWUP) {
+		first.next = shiba_storage_decode(hdr->data, mb_avail_data(mb), NULL);
+		first_finish(first.next == SHIBA_INVALID_MSG ? -EPROTO : 0);
+	} else {
+		first_finish(-EPROTO);
+	}
+	mutex_unlock(&first_lock);
+	return mb;
+}
+
+static const struct tipc_chan_ops first_ops = {
+	.handle_event = first_notify,
+	.handle_msg = first_message,
+};
+
+static int first_send(struct tipc_chan *chan, struct shiba_ufs_rpmb *ctx)
+{
+	struct shiba_storage_reply *reply;
+	struct tipc_msg_buf *tx;
+	size_t len;
+	int ret;
+
+	if (shiba_storage_decode(first.request, sizeof(first.request), NULL) != SHIBA_SINGLE)
+		return -EACCES;
+	tx = tipc_chan_get_txbuf_timeout(chan, REPLY_TIMEOUT);
+	if (IS_ERR(tx))
+		return PTR_ERR(tx);
+	ret = -EMSGSIZE;
+	if (mb_avail_space(tx) < SHIBA_STORAGE_HEADER + SHIBA_STORAGE_FRAME)
+		goto put;
+	ret = -ENOMEM;
+	reply = kzalloc_obj(*reply);
+	if (!reply)
+		goto put;
+
+	mutex_lock(&first_lock);
+	ret = first.error;
+	mutex_unlock(&first_lock);
+	if (ret)
+		goto free;
+	len = shiba_storage_exchange(ctx, first.request, sizeof(first.request), reply);
+	if (len != SHIBA_STORAGE_HEADER + SHIBA_STORAGE_FRAME || reply->result) {
+		ret = -EIO;
+		goto free;
+	}
+	mutex_lock(&first_lock);
+	ret = first.error;
+	if (!ret) {
+		memcpy(mb_put_data(tx, len), reply, len);
+		first.phase = FIRST_FOLLOWUP;
+	}
+	mutex_unlock(&first_lock);
+	/* Queueing takes the channel mutex, which is held on notification. */
+	if (!ret)
+		ret = tipc_chan_queue_msg(chan, tx);
+free:
+	kfree_sensitive(reply);
+	if (!ret)
+		return 0;
+put:
+	tipc_chan_put_txbuf(chan, tx);
+	return ret;
+}
+
+int shiba_storage_first_read(struct device *dev, struct shiba_ufs_rpmb *ctx,
+			     enum shiba_storage_kind *next)
+{
+	struct tipc_chan *chan;
+	bool connected = false;
+	int ret;
+
+	if (!dev || !ctx || !next || shiba_ufs_rpmb_capacity(ctx) != U16_MAX + 1u)
+		return -EINVAL;
+	mutex_lock(&first_lock);
+	if (first.phase != FIRST_IDLE) {
+		mutex_unlock(&first_lock);
+		return -EALREADY;
+	}
+	first.phase = FIRST_CONNECT;
+	mutex_unlock(&first_lock);
+
+	chan = tipc_create_channel(dev, &first_ops, NULL);
+	if (IS_ERR(chan)) {
+		ret = PTR_ERR(chan);
+		goto finish;
+	}
+	mutex_lock(&first_lock);
+	first.chan = chan;
+	mutex_unlock(&first_lock);
+	ret = tipc_chan_connect(chan, "com.android.trusty.storage.proxy");
+	if (ret)
+		goto finish;
+	connected = true;
+	if (!wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT))) {
+		ret = -ETIMEDOUT;
+		goto finish;
+	}
+	mutex_lock(&first_lock);
+	if (first.phase != FIRST_PENDING)
+		first_finish(-EPROTO);
+	ret = first.error;
+	mutex_unlock(&first_lock);
+	if (!ret)
+		ret = first_send(chan, ctx);
+	if (!ret && !wait_for_completion_timeout(&first_event, msecs_to_jiffies(REPLY_TIMEOUT)))
+		ret = -ETIMEDOUT;
+finish:
+	mutex_lock(&first_lock);
+	first_finish(ret ?: -ETIMEDOUT);
+	ret = ret ?: first.error;
+	if (!ret)
+		*next = first.next;
+	memzero_explicit(first.request, sizeof(first.request));
+	first.chan = NULL;
+	mutex_unlock(&first_lock);
+	if (connected)
+		tipc_chan_shutdown(chan);
+	if (!IS_ERR(chan))
+		tipc_chan_destroy(chan);
+	return ret;
+}

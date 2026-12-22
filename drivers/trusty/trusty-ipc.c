@@ -356,6 +356,9 @@ static void vds_free_msg_buf(struct tipc_virtio_dev *vds,
 		 * fails. Leak it in that case.
 		 */
 	} else {
+#ifdef CONFIG_SHIBA_UFS_TRUSTY_READ
+		memzero_explicit(mb->buf_va, mb->buf_sz);
+#endif
 		_free_shareable_mem(mb->buf_sz, mb->buf_va);
 	}
 	kfree(mb);
@@ -414,6 +417,10 @@ static void _free_chan(struct kref *kref)
 static bool _put_txbuf_locked(struct tipc_virtio_dev *vds,
 			      struct tipc_msg_buf *mb)
 {
+#ifdef CONFIG_SHIBA_UFS_TRUSTY_READ
+	/* Includes failed submissions and the TX virtqueue return path. */
+	memzero_explicit(mb->buf_va, mb->buf_sz);
+#endif
 	list_add_tail(&mb->node, &vds->free_buf_list);
 	return vds->free_msg_buf_cnt++ == 0;
 }
@@ -2054,6 +2061,12 @@ static const unsigned int features[] = {
 	0,
 };
 
+#if defined(CONFIG_SHIBA_STORAGE_PROBE) || defined(CONFIG_SHIBA_UFS_TRUSTY_READ)
+#include "shiba-storage-ipc.h"
+#endif
+#ifdef CONFIG_SHIBA_UFS_TRUSTY_READ
+#include "shiba-storage-first.h"
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_PROBE
 #include "shiba-storage-probe.h"
 #endif

@@ -60,16 +60,7 @@ static struct tipc_msg_buf *storage_message(void *arg, struct tipc_msg_buf *mb)
 
 	mutex_lock(&storage_lock);
 	if (!storage_result) {
-		/*
-		 * Trusty's handle_tx_msg() can send data with src == 0.
-		 * Linux dispatches by dst. Require the connected endpoint
-		 * and reject any other nonzero source.
-		 */
-		if (!storage_local || !storage_peer || mb->rpos != sizeof(*hdr) ||
-		    mb->wpos < mb->rpos || mb->wpos > mb->buf_sz ||
-		    hdr->dst != storage_local || (hdr->src && hdr->src != storage_peer) ||
-		    hdr->shm_cnt || hdr->flags || hdr->reserved ||
-		    hdr->len != mb_avail_data(mb)) {
+		if (!shiba_storage_from_peer(hdr, mb, storage_local, storage_peer)) {
 			storage_finish("invalid-envelope");
 		} else {
 			storage_zero_source = !hdr->src;

@@ -3,7 +3,6 @@
 #include <linux/build_bug.h>
 #include <linux/stddef.h>
 #include "shiba-storage.h"
-#include "shiba-storage-message.h"
 
 enum {
 	STORAGE_OK = 0,
