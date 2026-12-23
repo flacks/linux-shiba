@@ -53,6 +53,8 @@ config SHIBA_WLAN_PHY_TEST
 	  restore isolation. A separate trigger also exercises the external
 	  PLL gate without switching clock sources. A level clock test keeps
 	  the PHY on the oscillator and restores the original level word.
+	  A combined test switches the level clock back before closing the
+	  external PLL gate, leaving the PHY source untouched throughout.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
