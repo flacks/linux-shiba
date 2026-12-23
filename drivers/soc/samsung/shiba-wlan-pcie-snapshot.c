@@ -473,6 +473,7 @@ struct shiba_phy_io {
 };
 
 struct shiba_phy_pll_trace {
+	struct shiba_pll_sample down_clocks;
 	u32 before;
 	u32 locked;
 	u32 osc;
@@ -487,6 +488,7 @@ struct shiba_phy_pll_trace {
 	u32 offset_done;
 	bool oscillator;
 	bool gate_pending;
+	bool down_clocks_restored;
 };
 
 static bool shiba_pma_test(enum shiba_wlan_action action)
@@ -940,6 +942,11 @@ static int shiba_gate_cycle(const struct shiba_phy_io *regs,
 	if (pma) {
 		int shutdown = shiba_pma_shutdown(regs, trace, !ret && action == SHIBA_WLAN_DOWN);
 
+		/* Clock cleanup completed without reopening the powered-down PHY. */
+		if (shutdown == -EHOSTDOWN && trace->down_clocks_restored) {
+			trace->gate_pending = false;
+			return ret;
+		}
 		if (ret || shutdown)
 			pr_err("PMA pll=%x cdr=%x offset=%x calibration=%d shutdown=%d\n",
 			       trace->pll, trace->cdr, trace->offset_done, ret, shutdown);
@@ -1004,7 +1011,7 @@ static int shiba_pll_cycle(const struct shiba_phy_io *regs,
 		ret = -EBUSY;
 	if (!ret && gate) {
 		ret = shiba_gate_cycle(regs, running, trace, action);
-		if (trace->gate_pending)
+		if (trace->gate_pending || trace->down_clocks_restored)
 			return ret;
 		cycled = true;
 	}
@@ -1178,6 +1185,16 @@ static int shiba_phy_observe(const struct shiba_phy_io *regs, enum shiba_wlan_ac
 	ret = shiba_wlan_low(perst, GPIO_LINE_DIRECTION_OUT);
 	if (!ret)
 		ret = shiba_wlan_low(enable, GPIO_LINE_DIRECTION_IN);
+	if (trace.down_clocks_restored) {
+		if (ret)
+			return ret;
+		/* Only the external clocks and isolation have final readbacks. */
+		pr_info("PMA clocks pmu=%08x gate=%08x status=%08x level=%08x/%08x source=%08x samples=2+2\n",
+			SHIBA_PMA_DOWN_BYPASS, trace.down_clocks.control, trace.down_clocks.status,
+			SHIBA_LEVEL_OSC, trace.down_clocks.level, trace.down_clocks.source);
+		pr_info("PMA down isolation=%08x analog=skipped\n", before);
+		return 0;
+	}
 	if (!ret && action == SHIBA_WLAN_LEVEL)
 		pr_info("Level clock %08x/%08x/%08x source=%08x\n",
 			levels[0], levels[1], levels[2], first.source);
