@@ -348,7 +348,7 @@ static bool shiba_pma_restore_level(const struct shiba_phy_io *regs,
 		if (ret)
 			goto stop;
 		step = "enable";
-		ret = shiba_wlan_low(regs->enable, GPIO_LINE_DIRECTION_IN);
+		ret = shiba_phy_enable(regs);
 		if (ret)
 			goto stop;
 		step = "gate";
@@ -420,7 +420,7 @@ static int shiba_pma_check_access(const struct shiba_phy_io *regs,
 	retry = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &last);
 	if (clear_request && !ret && !retry && first == SHIBA_PMA_DOWN_BYPASS &&
 	    last == first && !shiba_wlan_low(regs->perst, GPIO_LINE_DIRECTION_OUT) &&
-	    !shiba_wlan_low(regs->enable, GPIO_LINE_DIRECTION_IN) &&
+	    !shiba_phy_enable(regs) &&
 	    shiba_pma_clear_request(regs, &t->down_clocks)) {
 		/* Keep the access guard even after a successful clock restore. */
 		t->down_clocks_restored = true;
