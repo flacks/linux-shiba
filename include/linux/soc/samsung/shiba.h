@@ -51,6 +51,14 @@ struct shiba_wlan_top {
 int shiba_wlan_top_sample(struct shiba_wlan_top *sample);
 #endif
 
+#ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+struct gpio_desc;
+struct gpio_desc *shiba_clkreq_claim(struct device *port, struct gpio_desc *perst,
+				     struct gpio_desc *enable);
+int shiba_clkreq_check(struct gpio_desc *clkreq, bool active);
+int shiba_clkreq_switch(struct gpio_desc *clkreq, bool active);
+#endif
+
 struct shiba_spi20_top_snapshot {
 	u32 mux, div, gate;
 	u32 pll_con3, pll_con8;

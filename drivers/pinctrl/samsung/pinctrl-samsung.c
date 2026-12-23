@@ -17,7 +17,9 @@
 
 #include <linux/clk.h>
 #include <linux/err.h>
+#include <linux/gpio/consumer.h>
 #include <linux/gpio/driver.h>
+#include <linux/gpio/machine.h>
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/irqdomain.h>
@@ -26,6 +28,7 @@
 #include <linux/property.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/shiba.h>
 #include <linux/spinlock.h>
 
 #include "../core.h"
@@ -1083,6 +1086,114 @@ static int samsung_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)
 		return -EOPNOTSUPP;
 	}
 }
+
+#ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+/*
+ * The inherited active state also changes wake IRQs and sleep settings.
+ * Use only the five fields below on the three claimed GPH3 pins, in the
+ * order observed on Shiba. The provider serializes each bank RMW.
+ */
+static const struct shiba_pin_change {
+	unsigned int line;
+	enum pincfg_type type;
+	unsigned int idle, active;
+} shiba_clkreq_fields[] = {
+	{ 1, PINCFG_TYPE_FUNC, 0, 2 },
+	{ 1, PINCFG_TYPE_PUD,  1, 3 },
+	{ 1, PINCFG_TYPE_DRV,  0, 3 },
+	{ 0, PINCFG_TYPE_DRV,  0, 3 },
+	{ 4, PINCFG_TYPE_PUD,  1, 0 },
+};
+
+static bool shiba_pin_state(struct device *port, struct gpio_chip *gc, int index,
+			    const char *pin, u32 function, int pull, u32 drive)
+{
+	struct device_node *np __free(device_node) =
+		of_parse_phandle(port->of_node, "pinctrl-0", index);
+	const char *name;
+	u32 val;
+
+	return np && np->parent == gc->parent->of_node &&
+	       of_property_count_strings(np, "samsung,pins") == 1 &&
+	       !of_property_read_string(np, "samsung,pins", &name) && !strcmp(name, pin) &&
+	       !of_property_read_u32(np, "samsung,pin-function", &val) && val == function &&
+	       !of_property_read_u32(np, "samsung,pin-drv", &val) && val == drive &&
+	       (pull < 0 ? !of_property_present(np, "samsung,pin-pud") :
+		!of_property_read_u32(np, "samsung,pin-pud", &val) && val == pull);
+}
+
+struct gpio_desc *shiba_clkreq_claim(struct device *port, struct gpio_desc *perst,
+				     struct gpio_desc *enable)
+{
+	struct gpio_device *gdev = gpiod_to_gpio_device(perst);
+	struct gpio_chip *gc = gpiod_to_chip(perst);
+
+	if (!gc || gc->get_direction != samsung_gpio_get_direction ||
+	    gc->ngpio != 6 || strcmp(gc->label, "gph3") ||
+	    gpio_device_get_desc(gdev, 0) != perst || gpio_device_get_desc(gdev, 4) != enable ||
+	    gpiochip_line_is_irq(gc, 1) ||
+	    !shiba_pin_state(port, gc, 0, "gph3-1", 2, 3, 3) ||
+	    !shiba_pin_state(port, gc, 1, "gph3-0", 1, -1, 3) ||
+	    !shiba_pin_state(port, gc, 2, "gph3-4", 1, 0, 0))
+		return ERR_PTR(-ENODEV);
+	return gpiochip_request_own_desc(gc, 1, "shiba-clkreq", GPIO_ACTIVE_HIGH, GPIOD_ASIS);
+}
+
+static int shiba_clkreq_field(struct samsung_pin_bank *bank, const struct shiba_pin_change *f,
+			      bool active, bool write)
+{
+	struct pinctrl_dev *pctldev = bank->drvdata->pctl_dev;
+	unsigned int pin = bank->pin_base + f->line;
+	unsigned int want = active ? f->active : f->idle;
+	unsigned long cfg = PINCFG_PACK(f->type, 0);
+	int ret;
+
+	ret = samsung_pinconf_get(pctldev, pin, &cfg);
+	if (ret || PINCFG_UNPACK_VALUE(cfg) == want)
+		return ret;
+	if (!write || PINCFG_UNPACK_VALUE(cfg) != (active ? f->idle : f->active))
+		return -EBUSY;
+	cfg = PINCFG_PACK(f->type, want);
+	ret = samsung_pinconf_set(pctldev, pin, &cfg, 1);
+	if (ret)
+		return ret;
+	ret = samsung_pinconf_get(pctldev, pin, &cfg);
+	if (ret)
+		return ret;
+	return PINCFG_UNPACK_VALUE(cfg) == want ? 0 : -EIO;
+}
+
+int shiba_clkreq_check(struct gpio_desc *clkreq, bool active)
+{
+	struct samsung_pin_bank *bank = gpiochip_get_data(gpiod_to_chip(clkreq));
+	int ret, i;
+
+	for (i = 0; i < ARRAY_SIZE(shiba_clkreq_fields); i++) {
+		ret = shiba_clkreq_field(bank, &shiba_clkreq_fields[i], active, false);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+int shiba_clkreq_switch(struct gpio_desc *clkreq, bool active)
+{
+	struct samsung_pin_bank *bank = gpiochip_get_data(gpiod_to_chip(clkreq));
+	int first = 0, i;
+
+	/* Unwind in reverse, continuing past a failed restore. */
+	for (i = 0; i < ARRAY_SIZE(shiba_clkreq_fields); i++) {
+		int idx = active ? i : ARRAY_SIZE(shiba_clkreq_fields) - 1 - i;
+		int ret = shiba_clkreq_field(bank, &shiba_clkreq_fields[idx], active, true);
+
+		if (ret && active)
+			return ret;
+		if (ret && !first)
+			first = ret;
+	}
+	return first;
+}
+#endif
 
 static const struct gpio_chip samsung_gpiolib_chip = {
 	.request = gpiochip_generic_request,
