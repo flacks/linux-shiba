@@ -55,6 +55,8 @@ config SHIBA_WLAN_PHY_TEST
 	  the PHY on the oscillator and restores the original level word.
 	  A combined test switches the level clock back before closing the
 	  external PLL gate, leaving the PHY source untouched throughout.
+	  A separate one-shot action also samples the input gate at four
+	  points in the same sequence without writing the gate or source.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
