@@ -62,6 +62,8 @@ config SHIBA_WLAN_PHY_TEST
 	  Both check restoration before stopping the upstream clocks.
 	  A separate read-only file samples the inherited controller type
 	  and slave pending-request setting with the PHY isolated.
+	  One more action pulses the controller power reset under PERST
+	  with the external PLL selected and checks the five ELBI controls.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
