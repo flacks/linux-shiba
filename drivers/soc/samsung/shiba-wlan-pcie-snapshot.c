@@ -124,6 +124,7 @@ static const struct file_operations shiba_wlan_clocks_fops;
 static const struct file_operations shiba_wlan_elbi_fops;
 static const struct file_operations shiba_wlan_perst_fops;
 #ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+static const struct file_operations shiba_wlan_setup_fops;
 static const struct file_operations shiba_wlan_phy_fops;
 static const struct file_operations shiba_wlan_pll_fops;
 static const struct file_operations shiba_wlan_state_fops;
@@ -157,6 +158,8 @@ static int __init shiba_wlan_init(void)
 		debugfs_create_file("shiba-wlan-perst", 0200, NULL, NULL,
 				    &shiba_wlan_perst_fops);
 #ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+		debugfs_create_file("shiba-wlan-setup", 0400, NULL, NULL,
+				    &shiba_wlan_setup_fops);
 		debugfs_create_file("shiba-wlan-phy", 0200, NULL, NULL,
 				    &shiba_wlan_phy_fops);
 		debugfs_create_file("shiba-wlan-pll", 0200, NULL, NULL,
@@ -237,15 +240,19 @@ static int shiba_wlan_clock_read(void __iomem *base, struct shiba_wlan_clocks *s
 	return 0;
 }
 
-/* Zuma pcie-exynos-rc.h. All three controls are in the ELBI APB page. */
+/* Channel 1 controls in the first ELBI APB page on Zuma. */
 #define SHIBA_APP_LTSSM_ENABLE		0x054
+#define SHIBA_DEVICE_TYPE		0x080
 #define SHIBA_LINKDOWN_RST_CTRL_SEL	0x3a0
 #define SHIBA_SOFT_RESET		0x3a4
+#define SHIBA_SLV_PEND_SEL_NAK		0x3d8
 
 struct shiba_wlan_elbi {
 	u32 ltssm_enable;
 	u32 linkdown_reset;
 	u32 soft_reset;
+	u32 device_type;
+	u32 slv_pend_sel_nak;
 };
 
 static bool shiba_wlan_clocks_match(const struct shiba_wlan_clocks *s)
@@ -263,8 +270,10 @@ static bool shiba_wlan_clocks_match(const struct shiba_wlan_clocks *s)
 	return true;
 }
 
-static int shiba_wlan_elbi_read(void __iomem *base, struct shiba_wlan_elbi *s)
+static int shiba_wlan_elbi_read(void __iomem *base, struct shiba_wlan_elbi *s, bool setup)
 {
+	s->device_type = 0;
+	s->slv_pend_sel_nak = 0;
 	s->ltssm_enable = readl(base + SHIBA_APP_LTSSM_ENABLE);
 	if (s->ltssm_enable)
 		return -EBUSY;
@@ -272,10 +281,23 @@ static int shiba_wlan_elbi_read(void __iomem *base, struct shiba_wlan_elbi *s)
 	if (s->linkdown_reset == ~0U)
 		return -EIO;
 	s->soft_reset = readl(base + SHIBA_SOFT_RESET);
-	return s->soft_reset == ~0U ? -EIO : 0;
+	if (s->soft_reset == ~0U)
+		return -EIO;
+	if (!setup)
+		return 0;
+
+	/* Restrict the extra reads to the measured idle controller state. */
+	if (s->linkdown_reset || s->soft_reset != 0xf)
+		return -EBUSY;
+	s->device_type = readl(base + SHIBA_DEVICE_TYPE);
+	if (s->device_type == ~0U)
+		return -EIO;
+	s->slv_pend_sel_nak = readl(base + SHIBA_SLV_PEND_SEL_NAK);
+	return s->slv_pend_sel_nak == ~0U ? -EIO : 0;
 }
 
-static int shiba_wlan_elbi_pair(struct platform_device *pdev, struct shiba_wlan_elbi *s)
+static int shiba_wlan_elbi_pair(struct platform_device *pdev, struct shiba_wlan_elbi *s,
+				bool setup)
 {
 	struct device_node *np = pdev->dev.of_node;
 	struct shiba_wlan_elbi first;
@@ -302,9 +324,9 @@ static int shiba_wlan_elbi_pair(struct platform_device *pdev, struct shiba_wlan_
 	base = ioremap(res->start, resource_size(res));
 	ret = -ENOMEM;
 	if (base) {
-		ret = shiba_wlan_elbi_read(base, &first);
+		ret = shiba_wlan_elbi_read(base, &first, setup);
 		if (!ret)
-			ret = shiba_wlan_elbi_read(base, s);
+			ret = shiba_wlan_elbi_read(base, s, setup);
 		if (!ret && memcmp(&first, s, sizeof(first)))
 			ret = -EAGAIN;
 		iounmap(base);
@@ -319,7 +341,7 @@ static int shiba_wlan_elbi_pair(struct platform_device *pdev, struct shiba_wlan_
 }
 
 static int shiba_wlan_clock_pair(struct device *port, struct shiba_wlan_clocks *sample,
-				 struct shiba_wlan_elbi *elbi)
+				 struct shiba_wlan_elbi *elbi, bool setup)
 {
 	struct shiba_wlan_clocks first;
 	void __iomem *base;
@@ -338,7 +360,7 @@ static int shiba_wlan_clock_pair(struct device *port, struct shiba_wlan_clocks *
 			if (!shiba_wlan_clocks_match(sample))
 				ret = -EAGAIN;
 			else
-				ret = shiba_wlan_elbi_pair(to_platform_device(port), elbi);
+				ret = shiba_wlan_elbi_pair(to_platform_device(port), elbi, setup);
 			if (!ret)
 				ret = shiba_wlan_clock_read(base, sample);
 			if (!ret && !shiba_wlan_clocks_match(sample))
@@ -399,6 +421,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_INPUT,
 	SHIBA_WLAN_GATE,
 	SHIBA_WLAN_SOURCE,
+	SHIBA_WLAN_SETUP,
 };
 
 #ifdef CONFIG_SHIBA_WLAN_PHY_TEST
@@ -1061,7 +1084,7 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 	int ret;
 
 	/* Recheck the controller after the PERST settling interval. */
-	ret = shiba_wlan_clock_pair(port, &clocks, &elbi);
+	ret = shiba_wlan_clock_pair(port, &clocks, &elbi, false);
 	if (ret) {
 		pr_err("PHY controller recheck failed: %d\n", ret);
 		return ret;
@@ -1194,8 +1217,8 @@ static int shiba_wlan_capture(struct device *port, struct device *ufs,
 	/* Never wake UFS for a measurement or ask it to suspend afterwards. */
 	ret = pm_runtime_get_if_active(ufs);
 	if (ret > 0) {
-		ret = shiba_wlan_clock_pair(port, sample, elbi);
-		if (!ret && action != SHIBA_WLAN_OBSERVE)
+		ret = shiba_wlan_clock_pair(port, sample, elbi, action == SHIBA_WLAN_SETUP);
+		if (!ret && action != SHIBA_WLAN_OBSERVE && action != SHIBA_WLAN_SETUP)
 			ret = shiba_wlan_perst_test(port, elbi, action);
 		pm_runtime_put_noidle(ufs);
 	} else if (!ret) {
@@ -1263,6 +1286,23 @@ static int shiba_wlan_elbi_show(struct seq_file *s, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(shiba_wlan_elbi);
+
+#ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+static int shiba_wlan_setup_show(struct seq_file *s, void *unused)
+{
+	struct shiba_wlan_clocks clocks;
+	struct shiba_wlan_elbi elbi;
+	int ret;
+
+	ret = shiba_wlan_sample(&clocks, &elbi, SHIBA_WLAN_SETUP);
+	if (ret)
+		return ret;
+	seq_printf(s, "device_type %08x\nslv_pend_sel_nak %08x\n",
+		   elbi.device_type, elbi.slv_pend_sel_nak);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(shiba_wlan_setup);
+#endif
 
 static int shiba_wlan_trigger(enum shiba_wlan_action action, u64 value)
 {
