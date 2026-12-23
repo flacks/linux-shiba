@@ -64,6 +64,9 @@ config SHIBA_WLAN_PHY_TEST
 	  and slave pending-request setting with the PHY isolated.
 	  One more action pulses the controller power reset under PERST
 	  with the external PLL selected and checks the five ELBI controls.
+	  Two actions test channel 1 power-down, first alone and then
+	  after one-lane Broadcom PHY and PCS calibration. Both keep the
+	  endpoint disabled under PERST and leave the PHY powered down.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
