@@ -144,6 +144,8 @@ static const struct file_operations shiba_wlan_cap_fops;
 static const struct file_operations shiba_wlan_eq_fops;
 static const struct file_operations shiba_wlan_cal_eq_fops;
 static const struct file_operations shiba_wlan_eq_cycle_fops;
+static const struct file_operations shiba_wlan_hold_fops;
+static const struct file_operations shiba_wlan_sequence_fops;
 #endif
 
 static int __init shiba_wlan_init(void)
@@ -207,6 +209,10 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_cal_eq_fops);
 		debugfs_create_file("shiba-wlan-pma-eq-cycle", 0200, NULL, NULL,
 				    &shiba_wlan_eq_cycle_fops);
+		debugfs_create_file("shiba-wlan-pma-l2-hold", 0200, NULL, NULL,
+				    &shiba_wlan_hold_fops);
+		debugfs_create_file("shiba-wlan-pma-sequence", 0200, NULL, NULL,
+				    &shiba_wlan_sequence_fops);
 #endif
 	}
 	return ret;
@@ -462,6 +468,8 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_DBI_EQ,
 	SHIBA_WLAN_CAL_EQ,
 	SHIBA_WLAN_EQ_CYCLE,
+	SHIBA_WLAN_L2_HOLD,
+	SHIBA_WLAN_SEQUENCE,
 	SHIBA_WLAN_SETUP,
 };
 
@@ -519,6 +527,7 @@ struct shiba_phy_pll_trace {
 	struct shiba_pma_settings before_cal;
 	struct shiba_pma_settings after_cal;
 	struct shiba_pma_settings changed;
+	struct shiba_pma_settings held;
 	struct shiba_pma_settings reverted;
 	u32 gating[4];
 	u32 dbi_cap;
@@ -547,14 +556,15 @@ struct shiba_phy_pll_trace {
 
 static bool shiba_cal_eq_test(enum shiba_wlan_action action)
 {
-	return action == SHIBA_WLAN_CAL_EQ || action == SHIBA_WLAN_EQ_CYCLE;
+	return action == SHIBA_WLAN_CAL_EQ || action == SHIBA_WLAN_EQ_CYCLE ||
+	       action == SHIBA_WLAN_SEQUENCE;
 }
 
 static bool shiba_cal_test(enum shiba_wlan_action action)
 {
 	return action == SHIBA_WLAN_CAL || action == SHIBA_WLAN_L2 ||
 	       action == SHIBA_WLAN_EXIT || action == SHIBA_WLAN_GATING ||
-	       shiba_cal_eq_test(action);
+	       action == SHIBA_WLAN_L2_HOLD || shiba_cal_eq_test(action);
 }
 
 static bool shiba_pma_test(enum shiba_wlan_action action)
@@ -1023,13 +1033,48 @@ static int shiba_controller_reset(const struct shiba_phy_io *regs,
 
 static int shiba_cal_eq_pair(const struct shiba_phy_io *regs, bool open,
 			     u32 expected_cap, u32 *word);
-static int shiba_eq_cycle(const struct shiba_phy_io *regs, struct shiba_phy_pll_trace *t);
+static int shiba_eq_cycle(const struct shiba_phy_io *regs,
+			  struct shiba_phy_pll_trace *t, bool held);
+
+static int shiba_hold_start(const struct shiba_phy_io *regs, struct shiba_phy_pll_trace *t,
+			    bool *pending)
+{
+	if (!shiba_pma_baseline(&t->before_reset) || !shiba_pma_baseline(&t->before_cal) ||
+	    !shiba_pma_baseline(&t->after_cal) || (regs->dbi_eq && t->eq_open != SHIBA_GEN3_IDLE))
+		return -EBUSY;
+	return shiba_hold_apply(regs, true, pending, &t->changed);
+}
+
+/* Unwind Gen3, then L1 exit, before the caller releases L2 gating. */
+static int shiba_hold_sequence(const struct shiba_phy_io *regs, struct shiba_phy_pll_trace *t)
+{
+	struct shiba_pma_settings s;
+	bool pending = false;
+	int ret, restore;
+
+	ret = shiba_hold_apply(regs, false, &pending, &s);
+	if (!ret)
+		ret = shiba_cal_eq_pair(regs, false, t->dbi_cap, &t->eq_closed);
+	if (!ret)
+		ret = shiba_eq_cycle(regs, t, true);
+	if (!ret)
+		ret = shiba_hold_check(regs, false, SHIBA_L2_HELD, 1, &s);
+	if (!pending)
+		return ret;
+
+	restore = shiba_pma_revert(regs, regs->elbi + 0x1078, 1, 0);
+	if (restore)
+		return restore;
+	restore = shiba_hold_check(regs, false, SHIBA_L2_HELD, 0, &s);
+	return restore ?: ret;
+}
 
 static int shiba_gate_cycle(const struct shiba_phy_io *regs,
 			    const struct shiba_pll_sample *running,
 			    struct shiba_phy_pll_trace *trace, enum shiba_wlan_action action)
 {
 	struct shiba_pll_sample check = *running;
+	bool l2_pending = false;
 	bool switched = false;
 	bool pma = false;
 	u32 gate;
@@ -1076,12 +1121,17 @@ static int shiba_gate_cycle(const struct shiba_phy_io *regs,
 			if (!ret && !sample && shiba_cal_eq_test(action))
 				sample = shiba_cal_eq_pair(regs, true, trace->dbi_cap,
 							   &trace->eq_open);
+			if (!ret && !sample && (action == SHIBA_WLAN_L2_HOLD ||
+						action == SHIBA_WLAN_SEQUENCE))
+				sample = shiba_hold_start(regs, trace, &l2_pending);
 		}
 	}
 
 	/* Restore the source and close the input while the PHY is still live. */
 	if (!shiba_gate_restore(regs, switched)) {
 		if (!shiba_gate_restore(regs, switched)) {
+			if (l2_pending && shiba_hold_release(regs))
+				pr_err("L2 gating restore unconfirmed\n");
 			if (pma && regs->pcs && shiba_pma_restore_nak(regs))
 				pr_err("PMA pending control restore unconfirmed\n");
 			goto unconfirmed;
@@ -1092,10 +1142,26 @@ static int shiba_gate_cycle(const struct shiba_phy_io *regs,
 		sample = shiba_pma_setting_cycle(regs, trace, false);
 	if (pma && !ret && !sample && regs->gating)
 		sample = shiba_gating_pair(regs, &trace->gating[3]);
-	if (pma && !ret && !sample && shiba_cal_eq_test(action))
+	if (l2_pending) {
+		int restore;
+
+		if (!ret && !sample && action == SHIBA_WLAN_SEQUENCE)
+			sample = shiba_hold_sequence(regs, trace);
+		else if (!ret && !sample)
+			sample = shiba_hold_check(regs, false, SHIBA_L2_HELD, 0, &trace->held);
+
+		restore = shiba_hold_release(regs);
+		if (!restore && !ret)
+			restore = shiba_hold_check(regs, false, SHIBA_L2_BASE, 0, &trace->reverted);
+		if (restore) {
+			pr_err("PMA L2 cleanup error=%d sample=%d\n", restore, sample);
+			sample = restore;
+		}
+	} else if (pma && !ret && !sample && shiba_cal_eq_test(action)) {
 		sample = shiba_cal_eq_pair(regs, false, trace->dbi_cap, &trace->eq_closed);
+	}
 	if (pma && !ret && !sample && action == SHIBA_WLAN_EQ_CYCLE)
-		sample = shiba_eq_cycle(regs, trace);
+		sample = shiba_eq_cycle(regs, trace, false);
 	if (pma) {
 		/* A lock timeout still needs clock cleanup. Keep the poll error. */
 		bool clear = !ret || (ret == -ETIMEDOUT && trace->poll_timeout);
@@ -1351,7 +1417,8 @@ static int shiba_eq_restore(const struct shiba_phy_io *regs, struct shiba_phy_pl
 }
 
 /* One stock request after calibration, before shutdown, with PERST held. */
-static int shiba_eq_cycle(const struct shiba_phy_io *regs, struct shiba_phy_pll_trace *t)
+static int shiba_eq_cycle(const struct shiba_phy_io *regs,
+			  struct shiba_phy_pll_trace *t, bool held)
 {
 	int ret, restore;
 
@@ -1367,6 +1434,8 @@ static int shiba_eq_cycle(const struct shiba_phy_io *regs, struct shiba_phy_pll_
 	t->eq_restored = ~0U;
 	writel(SHIBA_GEN3_TARGET, regs->dbi_eq);
 	ret = shiba_cal_eq_pair(regs, false, t->dbi_cap, &t->eq_changed);
+	if (!ret && held)
+		ret = shiba_hold_check(regs, false, SHIBA_L2_HELD, 1, &t->held);
 	restore = shiba_eq_restore(regs, t);
 	if (ret || restore || t->eq_changed != SHIBA_GEN3_TARGET) {
 		pr_err("Gen3 0890 read=%d observed=%08x restore=%d final=%08x\n",
@@ -1518,6 +1587,14 @@ static int shiba_phy_observe(const struct shiba_phy_io *regs, enum shiba_wlan_ac
 	if (!ret && action == SHIBA_WLAN_EQ_CYCLE)
 		pr_info("PMA Gen3 cycle 0890=%08x/%08x/%08x 0034=40 checks=24\n",
 			trace.eq_closed, trace.eq_changed, trace.eq_restored);
+	if (!ret && action == SHIBA_WLAN_L2_HOLD)
+		pr_info("PMA hold c710=%08x/%08x/%08x 1078=%08x/%08x input=07/04\n",
+			trace.changed.l2_gate, trace.held.l2_gate, trace.reverted.l2_gate,
+			trace.held.dbi_exit, trace.reverted.dbi_exit);
+	if (!ret && action == SHIBA_WLAN_SEQUENCE)
+		pr_info("PMA sequence c710=%08x/%08x 1078=%08x/%08x 0890=%08x/%08x checks=24\n",
+			trace.held.l2_gate, trace.reverted.l2_gate, trace.held.dbi_exit,
+			trace.reverted.dbi_exit, trace.eq_changed, trace.eq_restored);
 	if (!ret && (action == SHIBA_WLAN_L2 || action == SHIBA_WLAN_EXIT))
 		pr_info("PMA cycle c710=%08x/%08x 1078=%08x/%08x input=%02x source=%02x\n",
 			trace.changed.l2_gate, trace.reverted.l2_gate,
@@ -2023,4 +2100,16 @@ static int shiba_wlan_eq_cycle_set(void *unused, u64 value)
 	return shiba_wlan_trigger(SHIBA_WLAN_EQ_CYCLE, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_eq_cycle_fops, NULL, shiba_wlan_eq_cycle_set, "%llu\n");
+
+static int shiba_wlan_hold_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_L2_HOLD, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_hold_fops, NULL, shiba_wlan_hold_set, "%llu\n");
+
+static int shiba_wlan_sequence_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_SEQUENCE, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_sequence_fops, NULL, shiba_wlan_sequence_set, "%llu\n");
 #endif

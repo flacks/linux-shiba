@@ -76,7 +76,10 @@ config SHIBA_WLAN_PHY_TEST
 	  A combined test repeats the Gen3 reads after calibration with
 	  the PHY input open and closed, before powering down. A separate
 	  action cycles only the local Gen3 setting at DBI offset 0x890
-	  with the input closed. All actions keep the endpoint in reset.
+	  with the input closed. Two more tests keep L2 gating set across
+	  input closure, either alone or while applying L1 exit and Gen3
+	  in turn and restoring all three settings in reverse order.
+	  All actions keep the endpoint in reset.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 

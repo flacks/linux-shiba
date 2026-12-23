@@ -198,6 +198,59 @@ static int shiba_pma_setting_cycle(const struct shiba_phy_io *regs,
 	return ret ?: shiba_pma_setting_check(regs, l2);
 }
 
+#define SHIBA_L2_HELD	(SHIBA_L2_BASE | SHIBA_L2_GATE)
+
+static int shiba_hold_check(const struct shiba_phy_io *regs, bool open,
+			    u32 gate, u32 exit, struct shiba_pma_settings *s)
+{
+	int ret = shiba_pma_settings_pair(regs, s);
+
+	if (ret)
+		return ret;
+	if (s->l2_gate != gate || s->dbi_exit != exit)
+		return -EIO;
+	return shiba_pma_setting_check(regs, open);
+}
+
+/* Only the L2 change spans the source switch and PHY input closure. */
+static int shiba_hold_apply(const struct shiba_phy_io *regs, bool l2, bool *pending,
+			    struct shiba_pma_settings *s)
+{
+	void __iomem *reg = l2 ? regs->udbg + 0x10 : regs->elbi + 0x1078;
+	int ret;
+
+	ret = shiba_hold_check(regs, l2, l2 ? SHIBA_L2_BASE : SHIBA_L2_HELD, 0, s);
+	if (ret)
+		return ret;
+	if (shiba_phy_active(regs) || readl(reg) != (l2 ? SHIBA_L2_BASE : 0))
+		return -EIO;
+	*pending = true;
+	writel(l2 ? SHIBA_L2_HELD : 1, reg);
+	return shiba_hold_check(regs, l2, SHIBA_L2_HELD, l2 ? 0 : 1, s);
+}
+
+/* A partial latch is a failed trial even if we recover the original word. */
+static int shiba_hold_release(const struct shiba_phy_io *regs)
+{
+	void __iomem *reg = regs->udbg + 0x10;
+	u32 live;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		if (shiba_phy_active(regs))
+			continue;
+		live = readl(reg);
+		if (live == ~0U)
+			continue;
+		if ((live & ~SHIBA_L2_GATE) != SHIBA_L2_BASE || live == SHIBA_L2_BASE)
+			break;
+		writel(SHIBA_L2_BASE, reg);
+		if (!shiba_phy_active(regs) && readl(reg) == SHIBA_L2_BASE)
+			return i || live != SHIBA_L2_HELD ? -EAGAIN : 0;
+	}
+	return -EIO;
+}
+
 static int shiba_pma_state(const struct shiba_phy_io *regs, bool down, bool calibrated)
 {
 	struct shiba_phy_state s;
