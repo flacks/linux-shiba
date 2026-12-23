@@ -85,7 +85,8 @@ config SHIBA_WLAN_PHY_TEST
 	  wake pins alone. A further action runs the external PLL and
 	  clock source cycle with CLKREQ selected and the chip enabled,
 	  restoring isolation before the pins. Separate powered tests
-	  extend that cycle through controller reset or PHY calibration.
+	  extend that cycle through controller reset, PHY calibration or
+	  the ordered L2 gating, L1 exit and Gen3 settings and rollback.
 	  All actions keep the endpoint in reset.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
