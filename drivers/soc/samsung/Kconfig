@@ -57,6 +57,9 @@ config SHIBA_WLAN_PHY_TEST
 	  external PLL gate, leaving the PHY source untouched throughout.
 	  A separate one-shot action also samples the input gate at four
 	  points in the same sequence without writing the gate or source.
+	  Two further actions cycle the PHY input gate, either keeping the
+	  oscillator selected or temporarily selecting the external PLL.
+	  Both check restoration before stopping the upstream clocks.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
