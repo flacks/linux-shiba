@@ -440,6 +440,7 @@ enum shiba_wlan_action {
 /* Measured with a bit-0-only RMW on Shiba. Never write bits 7:6. */
 #define SHIBA_PHY_ISOLATED	0xc0
 #define SHIBA_PHY_ACTIVE	0x01
+#define SHIBA_PLL_CTRL_GATED	0x00010140U
 #define SHIBA_PLL_INIT		BIT(0)
 #define SHIBA_PLL_LOCK		BIT(2)
 #define SHIBA_PHY_PLL_STATUS	0xa80
@@ -514,7 +515,7 @@ struct shiba_phy_state {
 
 static bool shiba_pll_gated(const struct shiba_pll_sample *s)
 {
-	return s->control == 0x00010140 && !s->status && s->source == SHIBA_SOURCE_TCXO;
+	return s->control == SHIBA_PLL_CTRL_GATED && !s->status && s->source == SHIBA_SOURCE_TCXO;
 }
 
 static bool shiba_pll_idle(const struct shiba_pll_sample *s)
