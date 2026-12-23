@@ -108,6 +108,96 @@ static int shiba_pma_calibrate(const struct shiba_phy_io *regs, struct shiba_phy
 	return ret;
 }
 
+/* Measured on Shiba before reset, after reset and after calibration. */
+#define SHIBA_L2_BASE	0x0c00U
+#define SHIBA_L2_GATE	(BIT(9) | BIT(8))
+
+static bool shiba_pma_baseline(const struct shiba_pma_settings *s)
+{
+	return s->l2_gate == SHIBA_L2_BASE && !s->dbi_exit;
+}
+
+static int shiba_pma_setting_check(const struct shiba_phy_io *regs, bool l2)
+{
+	struct shiba_pll_sample s;
+	int ret;
+
+	ret = shiba_phy_active(regs);
+	if (ret)
+		return ret;
+	ret = shiba_pll_read(regs->soc, regs->udbg, &s);
+	if (ret)
+		return ret;
+	if (s.control != (SHIBA_PLL_CTRL_GATED | SHIBA_PLL_INIT) ||
+	    !(s.status & SHIBA_PLL_LOCK) || s.level != SHIBA_LEVEL_ON ||
+	    s.source != (l2 ? SHIBA_SOURCE_PLL : SHIBA_SOURCE_TCXO) ||
+	    readl(regs->phy + SHIBA_PHY_INPUT) != (l2 ? SHIBA_INPUT_OPEN : SHIBA_INPUT_CLOSED) ||
+	    readl(regs->elbi + SHIBA_SLV_PEND_SEL_NAK) != 1)
+		return -EBUSY;
+	return 0;
+}
+
+/* Even a failed pair needs cleanup. Never overwrite an unexpected live word. */
+static int shiba_pma_revert(const struct shiba_phy_io *regs, void __iomem *reg,
+			    u32 target, u32 before)
+{
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		if (shiba_phy_active(regs) || readl(reg) != target)
+			continue;
+		writel(before, reg);
+		if (!shiba_phy_active(regs) && readl(reg) == before)
+			return i ? -EAGAIN : 0;
+	}
+	return -EIO;
+}
+
+/* One setting per boot. Test ELBI only after restoring TCXO and closing 032c. */
+static int shiba_pma_setting_cycle(const struct shiba_phy_io *regs,
+				   struct shiba_phy_pll_trace *t, bool l2)
+{
+	void __iomem *reg = l2 ? regs->udbg + 0x10 : regs->elbi + 0x1078;
+	u32 before = l2 ? SHIBA_L2_BASE : 0;
+	u32 target = l2 ? before | SHIBA_L2_GATE : 1;
+	struct shiba_pma_settings s;
+	int ret, restore;
+
+	if (!shiba_pma_baseline(&t->before_reset) || !shiba_pma_baseline(&t->before_cal) ||
+	    !shiba_pma_baseline(&t->after_cal))
+		return -EBUSY;
+	ret = shiba_pma_settings_pair(regs, &s);
+	if (ret)
+		return ret;
+	if (!shiba_pma_baseline(&s))
+		return -EBUSY;
+	ret = shiba_pma_setting_check(regs, l2);
+	if (ret)
+		return ret;
+	if (shiba_phy_active(regs) || readl(reg) != before)
+		return -EIO;
+
+	writel(target, reg);
+	ret = shiba_pma_settings_pair(regs, &t->changed);
+	if (!ret && (t->changed.l2_gate != (l2 ? target : SHIBA_L2_BASE) ||
+		     t->changed.dbi_exit != (l2 ? 0 : target)))
+		ret = -EIO;
+	if (!ret)
+		ret = shiba_pma_setting_check(regs, l2);
+
+	restore = shiba_pma_revert(regs, reg, target, before);
+	if (restore) {
+		pr_err("PMA %s restore error=%d\n", l2 ? "c710" : "1078", restore);
+		return restore;
+	}
+	restore = shiba_pma_settings_pair(regs, &t->reverted);
+	if (restore)
+		return restore;
+	if (!shiba_pma_baseline(&t->reverted))
+		return -EIO;
+	return ret ?: shiba_pma_setting_check(regs, l2);
+}
+
 static int shiba_pma_state(const struct shiba_phy_io *regs, bool down, bool calibrated)
 {
 	struct shiba_phy_state s;
