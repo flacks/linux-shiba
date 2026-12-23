@@ -70,8 +70,9 @@ config SHIBA_WLAN_PHY_TEST
 	  Two more calibration tests cycle the L2 gating or L1 exit setting
 	  individually. A separate test samples the power gating register
 	  around reset and calibration without changing any of these settings.
-	  The DBI test reads only the root port capability pointer with
-	  the endpoint in reset and the external PLL gated.
+	  The DBI tests read the root port capability pointer alone or
+	  around reads of the Gen3 equalization register. Both keep the
+	  endpoint in reset and the external PLL gated.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
