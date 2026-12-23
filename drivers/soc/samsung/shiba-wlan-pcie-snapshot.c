@@ -146,6 +146,7 @@ static const struct file_operations shiba_wlan_cal_eq_fops;
 static const struct file_operations shiba_wlan_eq_cycle_fops;
 static const struct file_operations shiba_wlan_hold_fops;
 static const struct file_operations shiba_wlan_sequence_fops;
+static const struct file_operations shiba_wlan_power_fops;
 #endif
 
 static int __init shiba_wlan_init(void)
@@ -213,6 +214,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_hold_fops);
 		debugfs_create_file("shiba-wlan-pma-sequence", 0200, NULL, NULL,
 				    &shiba_wlan_sequence_fops);
+		debugfs_create_file("shiba-wlan-power", 0200, NULL, NULL,
+				    &shiba_wlan_power_fops);
 #endif
 	}
 	return ret;
@@ -470,6 +473,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_EQ_CYCLE,
 	SHIBA_WLAN_L2_HOLD,
 	SHIBA_WLAN_SEQUENCE,
+	SHIBA_WLAN_POWER,
 	SHIBA_WLAN_SETUP,
 };
 
@@ -1806,6 +1810,119 @@ release_soc:
 	release_mem_region(soc->start, resource_size(soc));
 	return ret;
 }
+
+static int shiba_power_idle(struct device *port)
+{
+	struct shiba_wlan_clocks clocks;
+	struct shiba_wlan_elbi elbi;
+	int ret;
+
+	ret = shiba_wlan_clock_pair(port, &clocks, &elbi, true);
+	if (ret)
+		return ret;
+	if (elbi.ltssm_enable || elbi.linkdown_reset || elbi.soft_reset != 0xf ||
+	    elbi.device_type != 4 || elbi.slv_pend_sel_nak)
+		return -EBUSY;
+	return 0;
+}
+
+static int shiba_power_check(struct regmap *map, struct gpio_desc *perst,
+			     struct gpio_desc *enable, bool high)
+{
+	unsigned int val;
+	int ret;
+
+	ret = shiba_wlan_low(perst, GPIO_LINE_DIRECTION_OUT);
+	if (ret)
+		return ret;
+	ret = regmap_read(map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &val);
+	if (ret)
+		return ret;
+	if (val != SHIBA_PHY_ISOLATED)
+		return -EBUSY;
+	if (!high)
+		return shiba_wlan_low(enable, GPIO_LINE_DIRECTION_OUT);
+	ret = gpiod_get_direction(enable);
+	if (ret != GPIO_LINE_DIRECTION_OUT)
+		return ret < 0 ? ret : -EBUSY;
+	ret = gpiod_get_raw_value_cansleep(enable);
+	if (ret < 0)
+		return ret;
+	return ret == 1 ? 0 : -EIO;
+}
+
+/* Retry a failed shutdown step once, still reporting the original failure. */
+static int shiba_power_low(struct gpio_desc *pin, int dir, int *result)
+{
+	int ret, i;
+
+	for (i = 0; i < 2; i++) {
+		if (dir == GPIO_LINE_DIRECTION_IN)
+			ret = gpiod_direction_input(pin);
+		else
+			ret = gpiod_direction_output_raw(pin, 0);
+		if (!ret)
+			ret = shiba_wlan_low(pin, dir);
+		if (!ret)
+			return 0;
+		if (!*result)
+			*result = ret;
+	}
+	return ret;
+}
+
+static int shiba_wlan_power_trial(struct device *port, struct gpio_desc *perst,
+				  struct gpio_desc *enable)
+{
+	struct regmap *map;
+	int i, ret;
+
+	map = exynos_get_pmu_regmap_by_phandle(port->of_node, "samsung,syscon-phandle");
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+	ret = shiba_power_idle(port);
+	if (ret)
+		return ret;
+
+	/* Follow the stock GPIO order. Do not select CLKREQ or start the PHY. */
+	ret = gpiod_direction_output_raw(enable, 0);
+	if (!ret)
+		ret = shiba_wlan_low(enable, GPIO_LINE_DIRECTION_OUT);
+	if (ret)
+		goto restore_enable;
+	ret = gpiod_direction_output_raw(perst, 0);
+	if (!ret)
+		ret = shiba_power_check(map, perst, enable, false);
+	if (!ret) {
+		msleep(100);
+		ret = shiba_power_check(map, perst, enable, false);
+	}
+	if (!ret)
+		ret = gpiod_direction_output_raw(enable, 1);
+	if (!ret)
+		ret = shiba_power_check(map, perst, enable, true);
+	for (i = 0; !ret && i < 20; i++) {
+		usleep_range(10000, 11000);
+		ret = shiba_power_check(map, perst, enable, true);
+	}
+
+	/* Even a failed output request may have changed the pin. */
+	shiba_power_low(enable, GPIO_LINE_DIRECTION_OUT, &ret);
+	msleep(30);
+	if (!ret)
+		ret = shiba_power_check(map, perst, enable, false);
+restore_enable:
+	if (shiba_power_low(enable, GPIO_LINE_DIRECTION_IN, &ret)) {
+		pr_err("WL_REG_ON low unconfirmed, leaving PERST untouched\n");
+		return ret;
+	}
+	shiba_power_low(perst, GPIO_LINE_DIRECTION_IN, &ret);
+	if (!ret)
+		ret = shiba_power_idle(port);
+	if (!ret)
+		pr_info("WL_REG_ON output=0/1/0 input=0 PERST=0 pmu=000000c0 checks=21\n");
+	return ret;
+}
 #endif
 
 static int shiba_wlan_perst_test(struct device *port, const struct shiba_wlan_elbi *elbi,
@@ -1837,6 +1954,12 @@ static int shiba_wlan_perst_test(struct device *port, const struct shiba_wlan_el
 	if (ret)
 		goto put_perst;
 
+#ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+	if (action == SHIBA_WLAN_POWER) {
+		ret = shiba_wlan_power_trial(port, perst, enable);
+		goto put_perst;
+	}
+#endif
 	ret = gpiod_direction_output_raw(perst, 0);
 	if (!ret)
 		ret = shiba_wlan_low(perst, GPIO_LINE_DIRECTION_OUT);
@@ -2112,4 +2235,10 @@ static int shiba_wlan_sequence_set(void *unused, u64 value)
 	return shiba_wlan_trigger(SHIBA_WLAN_SEQUENCE, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_sequence_fops, NULL, shiba_wlan_sequence_set, "%llu\n");
+
+static int shiba_wlan_power_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_POWER, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_power_fops, NULL, shiba_wlan_power_set, "%llu\n");
 #endif

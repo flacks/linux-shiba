@@ -79,7 +79,8 @@ config SHIBA_WLAN_PHY_TEST
 	  with the input closed. Two more tests keep L2 gating set across
 	  input closure, either alone or while applying L1 exit and Gen3
 	  in turn and restoring all three settings in reverse order.
-	  All actions keep the endpoint in reset.
+	  A separate power test pulses WL_REG_ON for about 200 ms with
+	  the PHY isolated. All actions keep the endpoint in reset.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
