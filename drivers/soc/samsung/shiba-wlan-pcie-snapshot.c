@@ -937,7 +937,7 @@ static int shiba_gate_cycle(const struct shiba_phy_io *regs,
 		ret = -EAGAIN;
 	}
 	if (pma) {
-		int shutdown = shiba_pma_shutdown(regs, trace);
+		int shutdown = shiba_pma_shutdown(regs, trace, !ret && action == SHIBA_WLAN_DOWN);
 
 		if (ret || shutdown)
 			pr_err("PMA pll=%x cdr=%x offset=%x calibration=%d shutdown=%d\n",

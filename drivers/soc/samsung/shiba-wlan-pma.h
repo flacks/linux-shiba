@@ -172,8 +172,10 @@ static int shiba_pma_restore_nak(const struct shiba_phy_io *regs)
 	return -EIO;
 }
 
-/* A completed power-down can change PMU status without a software PMU write. */
-static int shiba_pma_check_access(const struct shiba_phy_io *regs)
+/* Observed at the stock channel 1 gate read after initial power-down. */
+#define SHIBA_PMA_DOWN_BYPASS	0xc1
+
+static int shiba_pma_check_access(const struct shiba_phy_io *regs, bool probe_gate)
 {
 	unsigned int first = ~0U, last = ~0U;
 	int ret, retry;
@@ -182,9 +184,21 @@ static int shiba_pma_check_access(const struct shiba_phy_io *regs)
 	if (!ret && first == SHIBA_PHY_ACTIVE)
 		return 0;
 
-	/* Stay in the always-on PMU until access to the PHY is confirmed. */
+	/* A completed power-down can change status without a software PMU write. */
 	usleep_range(1000, 1500);
 	retry = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &last);
+	/*
+	 * Sample only UDBG + 0xc700. The stock probe accesses this word
+	 * with both status bits set. Keep the PHY inaccessible and leave
+	 * the PLL request alone regardless of the value returned.
+	 */
+	if (probe_gate && !ret && !retry && first == SHIBA_PMA_DOWN_BYPASS &&
+	    last == first && !shiba_wlan_low(regs->perst, GPIO_LINE_DIRECTION_OUT) &&
+	    !shiba_wlan_low(regs->enable, GPIO_LINE_DIRECTION_IN)) {
+		u32 control = readl(regs->udbg);
+
+		pr_err("PMA shutdown UDBG c700=%08x\n", control);
+	}
 	pr_err("PMA shutdown PMU=%08x/%08x errors=%d/%d\n", first, last, ret, retry);
 	if (retry || last != SHIBA_PHY_ACTIVE)
 		return -EHOSTDOWN;
@@ -195,7 +209,8 @@ static int shiba_pma_check_access(const struct shiba_phy_io *regs)
  * The input is closed and TCXO selected. Leave the external PLL running
  * for the caller to check the gate, including on calibration timeout.
  */
-static int shiba_pma_shutdown(const struct shiba_phy_io *regs, struct shiba_phy_pll_trace *t)
+static int shiba_pma_shutdown(const struct shiba_phy_io *regs, struct shiba_phy_pll_trace *t,
+			      bool probe_gate)
 {
 	u32 level, gate, source;
 	int access, ret = 0;
@@ -222,7 +237,7 @@ static int shiba_pma_shutdown(const struct shiba_phy_io *regs, struct shiba_phy_
 	}
 	if (shiba_pma_power_down(regs))
 		ret = -EIO;
-	access = shiba_pma_check_access(regs);
+	access = shiba_pma_check_access(regs, probe_gate && !ret);
 	if (access == -EHOSTDOWN)
 		return access;
 	if (access)
