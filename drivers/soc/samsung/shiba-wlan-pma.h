@@ -61,7 +61,8 @@ static void shiba_pma_reset(void __iomem *elbi, u32 value, bool release)
 	writel(value, elbi + 0x1400);
 }
 
-static int shiba_pma_wait(const struct shiba_phy_io *regs, u32 offset, u32 mask, u32 *out)
+static int shiba_pma_wait(const struct shiba_phy_io *regs, u32 offset, u32 mask, u32 *out,
+			  bool *poll_timeout)
 {
 	u32 status;
 	int ret;
@@ -72,6 +73,7 @@ static int shiba_pma_wait(const struct shiba_phy_io *regs, u32 offset, u32 mask,
 	usleep_range(10, 20);
 	ret = readl_poll_timeout(regs->phy + offset, status,
 				 status == ~0U || (status & mask), 10, 100000);
+	*poll_timeout = ret == -ETIMEDOUT;
 	if (status == ~0U)
 		return -EIO;
 	*out = status & mask;
@@ -96,13 +98,13 @@ static int shiba_pma_calibrate(const struct shiba_phy_io *regs, struct shiba_phy
 	if (val == ~0U || readl(regs->elbi + SHIBA_SLV_PEND_SEL_NAK) != 1)
 		return -EIO;
 
-	ret = shiba_pma_wait(regs, SHIBA_PHY_PLL_STATUS, BIT(0), &t->pll);
+	ret = shiba_pma_wait(regs, SHIBA_PHY_PLL_STATUS, BIT(0), &t->pll, &t->poll_timeout);
 	if (!ret)
-		ret = shiba_pma_wait(regs, 0x15c0, BIT(4), &t->cdr);
+		ret = shiba_pma_wait(regs, 0x15c0, BIT(4), &t->cdr, &t->poll_timeout);
 	if (!ret)
-		ret = shiba_pma_wait(regs, 0x140c, BIT(7), &t->offset_done);
+		ret = shiba_pma_wait(regs, 0x140c, BIT(7), &t->offset_done, &t->poll_timeout);
 	if (!ret)
-		ret = shiba_pma_wait(regs, SHIBA_PHY_PLL_STATUS, BIT(0), &t->pll);
+		ret = shiba_pma_wait(regs, SHIBA_PHY_PLL_STATUS, BIT(0), &t->pll, &t->poll_timeout);
 	return ret;
 }
 
@@ -176,7 +178,7 @@ static int shiba_pma_restore_nak(const struct shiba_phy_io *regs)
 #define SHIBA_PMA_DOWN_BYPASS	0xc1
 
 /*
- * Shutdown-only diagnostic. Two matching gated snapshots qualify a
+ * After power-down, two matching gated snapshots qualify a
  * single level restore. The initial PLL idle check required a zero
  * level. Do not touch PHY, PCS or ELBI, even after a successful restore.
  */

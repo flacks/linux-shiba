@@ -489,6 +489,7 @@ struct shiba_phy_pll_trace {
 	bool oscillator;
 	bool gate_pending;
 	bool down_clocks_restored;
+	bool poll_timeout;
 };
 
 static bool shiba_pma_test(enum shiba_wlan_action action)
@@ -940,11 +941,16 @@ static int shiba_gate_cycle(const struct shiba_phy_io *regs,
 		ret = -EAGAIN;
 	}
 	if (pma) {
-		int shutdown = shiba_pma_shutdown(regs, trace, !ret && action == SHIBA_WLAN_DOWN);
+		/* A lock timeout still needs clock cleanup. Keep the poll error. */
+		bool clear = !ret || (ret == -ETIMEDOUT && trace->poll_timeout);
+		int shutdown = shiba_pma_shutdown(regs, trace, clear);
 
 		/* Clock cleanup completed without reopening the powered-down PHY. */
 		if (shutdown == -EHOSTDOWN && trace->down_clocks_restored) {
 			trace->gate_pending = false;
+			if (ret)
+				pr_err("PMA pll=%x cdr=%x offset=%x calibration=%d clocks=restored\n",
+				       trace->pll, trace->cdr, trace->offset_done, ret);
 			return ret;
 		}
 		if (ret || shutdown)
@@ -1188,11 +1194,15 @@ static int shiba_phy_observe(const struct shiba_phy_io *regs, enum shiba_wlan_ac
 	if (trace.down_clocks_restored) {
 		if (ret)
 			return ret;
+		if (regs->pcs)
+			pr_info("PMA calibration pll=%x cdr=%x offset=%x pending=0\n",
+				trace.pll, trace.cdr, trace.offset_done);
 		/* Only the external clocks and isolation have final readbacks. */
 		pr_info("PMA clocks pmu=%08x gate=%08x status=%08x level=%08x/%08x source=%08x samples=2+2\n",
 			SHIBA_PMA_DOWN_BYPASS, trace.down_clocks.control, trace.down_clocks.status,
 			SHIBA_LEVEL_OSC, trace.down_clocks.level, trace.down_clocks.source);
-		pr_info("PMA down isolation=%08x analog=skipped\n", before);
+		pr_info("PMA %s isolation=%08x analog=skipped\n",
+			regs->pcs ? "cal" : "down", before);
 		return 0;
 	}
 	if (!ret && action == SHIBA_WLAN_LEVEL)
