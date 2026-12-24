@@ -171,6 +171,7 @@ static const struct file_operations shiba_wlan_link_state_fops;
 static const struct file_operations shiba_wlan_train_fops;
 static const struct file_operations shiba_wlan_route_fops;
 static const struct file_operations shiba_wlan_id_fops;
+static const struct file_operations shiba_wlan_header_fops;
 #endif
 #endif
 
@@ -284,6 +285,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_route_fops);
 		debugfs_create_file("shiba-wlan-id", 0200, NULL, NULL,
 				    &shiba_wlan_id_fops);
+		debugfs_create_file("shiba-wlan-header", 0200, NULL, NULL,
+				    &shiba_wlan_header_fops);
 #endif
 #endif
 	}
@@ -580,6 +583,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_TRAIN,
 	SHIBA_WLAN_ROUTE,
 	SHIBA_WLAN_ID,
+	SHIBA_WLAN_HEADER,
 	SHIBA_WLAN_CAL_EQ,
 	SHIBA_WLAN_EQ_CYCLE,
 	SHIBA_WLAN_L2_HOLD,
@@ -608,7 +612,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_PENDING || action == SHIBA_WLAN_QCH ||
 	       action == SHIBA_WLAN_MNAK || action == SHIBA_WLAN_LINK_STATE ||
 	       action == SHIBA_WLAN_TRAIN || action == SHIBA_WLAN_ROUTE ||
-	       action == SHIBA_WLAN_ID;
+	       action == SHIBA_WLAN_ID || action == SHIBA_WLAN_HEADER;
 }
 
 /* Measured with a bit-0-only RMW on Shiba. Never write bits 7:6. */
@@ -666,6 +670,7 @@ struct shiba_phy_io {
 	bool state_test;
 	bool train_test;
 	bool route_test;
+	bool header_test;
 	bool train_stopped;
 	u32 stopped_state;
 	int state_error;
@@ -728,7 +733,7 @@ struct shiba_route {
 
 struct shiba_train_trace {
 	struct shiba_route route;
-	u32 id;
+	u32 header[4];
 	bool started;
 	u32 polls;
 	u32 last;
@@ -2236,7 +2241,74 @@ static int shiba_cfg_restore(struct shiba_phy_io *regs, const u32 *order, unsign
 	return shiba_cfg_check(regs, false, false);
 }
 
-static int shiba_cfg_id(struct shiba_phy_io *regs, struct shiba_train_trace *t)
+/* Require the observed Wi-Fi ID and class, with no decoding or DMA. */
+static bool shiba_header_valid(u32 offset, u32 word)
+{
+	switch (offset) {
+	case PCI_VENDOR_ID:
+		return word == 0x444414e4;
+	case PCI_COMMAND:
+		return !(word & (PCI_COMMAND_IO | PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER));
+	case PCI_CLASS_REVISION:
+		return (word >> 8) == 0x028000;
+	case PCI_CACHE_LINE_SIZE:
+		return ((word >> 16) & 0xff) == PCI_HEADER_TYPE_NORMAL;
+	default:
+		return false;
+	}
+}
+
+/* Stop before BAR0. Do not size BARs, walk capabilities or write the endpoint. */
+static int shiba_cfg_read(struct shiba_phy_io *regs, struct shiba_train_trace *t)
+{
+	static const u32 offsets[] = {
+		PCI_VENDOR_ID, PCI_COMMAND, PCI_CLASS_REVISION, PCI_CACHE_LINE_SIZE,
+	};
+	unsigned int i, pass;
+	int ret;
+
+	/* The check after one read also guards the next read. */
+	ret = shiba_cfg_check(regs, true, true);
+	if (ret)
+		return ret;
+	for (pass = 0; pass < 2; pass++) {
+		for (i = 0; i < ARRAY_SIZE(offsets); i++) {
+			u32 word = readl(regs->cfg + offsets[i]);
+
+			ret = shiba_cfg_check(regs, true, true);
+			if (ret)
+				return ret;
+			if (word == ~0U)
+				return -ENODEV;
+			if (!regs->header_test) {
+				if (!(word & 0xffff) || (word & 0xffff) == 0xffff ||
+				    word == 0xffff0001)
+					return -ENODEV;
+				t->header[0] = word;
+				return 0;
+			}
+			if (pass && t->header[i] != word)
+				return -EAGAIN;
+			if (!shiba_header_valid(offsets[i], word)) {
+				pr_err("CFG0 unexpected offset=%02x word=%08x\n", offsets[i], word);
+				return -EBUSY;
+			}
+			t->header[i] = word;
+		}
+	}
+	return 0;
+}
+
+static void shiba_cfg_report(const struct shiba_phy_io *regs, const u32 *header)
+{
+	if (regs->header_test)
+		pr_info("CFG0 01:00.0 id=%08x cmdstat=%08x classrev=%08x misc=%08x passes=2 reads=8 restored=1\n",
+			header[0], header[1], header[2], header[3]);
+	else
+		pr_info("CFG0 01:00.0 id=%08x reads=1 restored=1\n", header[0]);
+}
+
+static int shiba_cfg_access(struct shiba_phy_io *regs, struct shiba_train_trace *t)
 {
 	static const u32 order[] = { 2, 4, 5, 0, 1 };
 	unsigned int count = 0;
@@ -2271,14 +2343,7 @@ static int shiba_cfg_id(struct shiba_phy_io *regs, struct shiba_train_trace *t)
 			goto out;
 		}
 	}
-	ret = shiba_cfg_check(regs, true, true);
-	if (!ret) {
-		t->id = readl(regs->cfg + PCI_VENDOR_ID);
-		ret = shiba_cfg_check(regs, true, true);
-		if (!ret && (!(t->id & 0xffff) || (t->id & 0xffff) == 0xffff ||
-			     t->id == 0xffff0001))
-			ret = -ENODEV;
-	}
+	ret = shiba_cfg_read(regs, t);
 out:
 	restore = shiba_cfg_restore(regs, order, count);
 	if (restore)
@@ -2331,7 +2396,7 @@ static int shiba_train_once(struct shiba_phy_io *regs, struct shiba_train_trace 
 		return -ETIMEDOUT;
 	ret = shiba_route_sample(regs, &t->route);
 	if (!ret && regs->cfg)
-		ret = shiba_cfg_id(regs, t);
+		ret = shiba_cfg_access(regs, t);
 	return ret;
 }
 
@@ -3051,8 +3116,7 @@ static int shiba_phy_observe(struct shiba_phy_io *regs, enum shiba_wlan_action a
 				pr_info("Route ATU0 ctrl=%08x/%08x base=%08x/%08x limit=%08x target=%08x/%08x\n",
 					a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
 				if (regs->cfg)
-					pr_info("CFG0 01:00.0 id=%08x reads=1 restored=1\n",
-						t->id);
+					shiba_cfg_report(regs, t->header);
 			}
 		} else {
 			pr_info("PERST levels=0/1/1/0 ltssm=0 checks=%u delay_us=15000-17000\n",
@@ -3210,7 +3274,9 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			if (!shiba_cell(port->of_node, "perst-delay-us", 15000))
 				return -ENODEV;
 			regs.release_test = true;
-			regs.route_test = request == SHIBA_WLAN_ROUTE || request == SHIBA_WLAN_ID;
+			regs.header_test = request == SHIBA_WLAN_HEADER;
+			regs.route_test = request == SHIBA_WLAN_ROUTE ||
+					  request == SHIBA_WLAN_ID || regs.header_test;
 			regs.train_test = request == SHIBA_WLAN_TRAIN || regs.route_test;
 			regs.state_test = request == SHIBA_WLAN_LINK_STATE || regs.train_test;
 			regs.mnak_test = request == SHIBA_WLAN_MNAK || regs.state_test;
@@ -3282,7 +3348,7 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			return -ENODEV;
 	}
 
-	if (request == SHIBA_WLAN_ID) {
+	if (request == SHIBA_WLAN_ID || regs.header_test) {
 		cfg = platform_get_resource_byname(pdev, IORESOURCE_MEM, "config");
 		if (!cfg || cfg->start != 0x60ffe000 || resource_size(cfg) != 0x2000)
 			return -ENODEV;
@@ -3357,7 +3423,9 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			goto unmap_cap;
 	}
 	if (cfg) {
-		regs.cfg = pci_remap_cfgspace(cfg->start, sizeof(u32));
+		size_t size = regs.header_test ? 4 * sizeof(u32) : sizeof(u32);
+
+		regs.cfg = pci_remap_cfgspace(cfg->start, size);
 		if (!regs.cfg)
 			goto unmap_cap;
 	}
@@ -3544,6 +3612,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_TRAIN:
 	case SHIBA_WLAN_ROUTE:
 	case SHIBA_WLAN_ID:
+	case SHIBA_WLAN_HEADER:
 		return action;
 #endif
 	default:
@@ -3625,6 +3694,7 @@ restore_enable:
 			action == SHIBA_WLAN_TRAIN ? "train " :
 			action == SHIBA_WLAN_ROUTE ? "route " :
 			action == SHIBA_WLAN_ID ? "id " :
+			action == SHIBA_WLAN_HEADER ? "header " :
 			action == SHIBA_WLAN_QCH ? "qch " :
 			action == SHIBA_WLAN_PENDING ? "pending " :
 			action == SHIBA_WLAN_LINKDOWN ? "linkdown " :
@@ -4098,5 +4168,11 @@ static int shiba_wlan_id_set(void *unused, u64 value)
 	return shiba_wlan_trigger(SHIBA_WLAN_ID, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_id_fops, NULL, shiba_wlan_id_set, "%llu\n");
+
+static int shiba_wlan_header_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_HEADER, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_header_fops, NULL, shiba_wlan_header_set, "%llu\n");
 #endif
 #endif
