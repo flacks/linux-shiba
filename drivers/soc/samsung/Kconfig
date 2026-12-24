@@ -113,7 +113,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  writes 0x11 and checks restoration after reasserting reset.
 	  A third action also selects manual link-down reset at 0x3a0
 	  and verifies its restoration under PERST before clearing L1
-	  mode. All actions share the same attempt.
+	  mode. A fourth action requests transfer pending at 0x74
+	  after manual selection. Verify that the request has cleared
+	  before restoring the selector. All actions share one attempt.
 	  Use only on a temporary USB boot with a verified return image.
 	  Restart after any attempt, including an error.
 
