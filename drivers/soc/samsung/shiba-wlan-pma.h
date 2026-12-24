@@ -341,7 +341,7 @@ static bool shiba_pma_restore_level(const struct shiba_phy_io *regs,
 		pmu = 0;
 		s = (struct shiba_pll_sample){};
 		ret = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &pmu);
-		if (ret || pmu != SHIBA_PMA_DOWN_BYPASS)
+		if (ret || pmu != (SHIBA_PMA_DOWN_BYPASS | regs->retained))
 			goto stop;
 		step = "perst";
 		ret = shiba_wlan_low(regs->perst, GPIO_LINE_DIRECTION_OUT);
@@ -412,13 +412,13 @@ static int shiba_pma_check_access(const struct shiba_phy_io *regs,
 	int ret, retry;
 
 	ret = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &first);
-	if (!ret && first == SHIBA_PHY_ACTIVE)
+	if (!regs->retain_test && !ret && first == SHIBA_PHY_ACTIVE)
 		return 0;
 
 	/* A completed power-down can change status without a software PMU write. */
 	usleep_range(1000, 1500);
 	retry = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &last);
-	if (clear_request && !ret && !retry && first == SHIBA_PMA_DOWN_BYPASS &&
+	if (clear_request && !ret && !retry && first == (SHIBA_PMA_DOWN_BYPASS | regs->retained) &&
 	    last == first && !shiba_wlan_low(regs->perst, GPIO_LINE_DIRECTION_OUT) &&
 	    !shiba_phy_enable(regs) &&
 	    shiba_pma_clear_request(regs, &t->down_clocks)) {
@@ -428,7 +428,7 @@ static int shiba_pma_check_access(const struct shiba_phy_io *regs,
 	}
 
 	pr_err("PMA shutdown PMU=%08x/%08x errors=%d/%d\n", first, last, ret, retry);
-	if (retry || last != SHIBA_PHY_ACTIVE)
+	if (regs->retain_test || retry || last != SHIBA_PHY_ACTIVE)
 		return -EHOSTDOWN;
 	return -EAGAIN;
 }

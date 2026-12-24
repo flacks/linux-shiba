@@ -393,9 +393,14 @@ static int zuma_pmu_update_bits(void *context, unsigned int reg,
 				unsigned int mask, unsigned int val)
 {
 #ifdef CONFIG_SHIBA_WLAN_PHY_TEST
-	/* Only the isolation bit can be updated. Full writes stay forbidden. */
+	/* The ordinary PHY test can only change isolation. */
 	if (reg == ZUMA_PHY_CTRL_PCIE_GEN3A_1 && mask == 1 && val <= 1)
 		return tensor_sec_reg_rmw(context, reg, mask, val);
+#ifdef CONFIG_SHIBA_WLAN_RETAIN_TEST
+	/* Set only. No matching clear was observed on stock shutdown. */
+	if (reg == ZUMA_PHY_CTRL_PCIE_GEN3A_1 && mask == BIT(10) && val == mask)
+		return tensor_sec_reg_rmw(context, reg, mask, val);
+#endif
 #endif
 	if ((reg & 3) ||
 	    !regmap_reg_in_ranges(reg, zuma_pmu_registers,

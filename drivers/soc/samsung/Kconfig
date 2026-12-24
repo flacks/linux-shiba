@@ -91,6 +91,16 @@ config SHIBA_WLAN_PHY_TEST
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
+config SHIBA_WLAN_RETAIN_TEST
+	bool "Shiba one-shot PCIe channel 1 PMU bit 10 test"
+	depends on SHIBA_WLAN_PHY_TEST
+	help
+	  Allow one explicit debugfs request to set bit 10 after PHY
+	  calibration and L1 exit with the Wi-Fi endpoint held in reset.
+	  The bit can survive isolation and radio power-off. No software
+	  clear is known. Restart into a verified recovery kernel after
+	  the attempt, even on failure. Use only on a temporary USB boot.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y
