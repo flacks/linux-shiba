@@ -123,7 +123,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  root port capabilities and timing twice under reset with
 	  Wi-Fi off. A second root port action includes lane controls
 	  and repeats the reads after controller reset and PHY calibration.
-	  Neither writes DBI. All actions share one attempt.
+	  Neither writes DBI. A separate timing test requests 26 MHz
+	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
+	  then checks restoration in reverse order. It leaves the DBI
+	  write override off. All actions share one attempt.
 	  Use only on a temporary USB boot with a verified return image.
 	  Restart after any attempt, including an error.
 
