@@ -119,7 +119,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  clock selection at 0x3a8 and checks its restoration before
 	  clearing transfer pending. A sixth action requests master
 	  NAK at 0x474 and verifies its removal before restoring
-	  Q-channel selection. All actions share one attempt.
+	  Q-channel selection. A separate action samples the local
+	  root port capabilities and timing twice under reset with
+	  Wi-Fi off. It never writes DBI. All actions share one attempt.
 	  Use only on a temporary USB boot with a verified return image.
 	  Restart after any attempt, including an error.
 
