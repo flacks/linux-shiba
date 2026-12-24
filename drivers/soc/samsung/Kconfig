@@ -87,7 +87,7 @@ config SHIBA_WLAN_PHY_TEST
 	  restoring isolation before the pins. Separate powered tests
 	  extend that cycle through controller reset, PHY calibration or
 	  the ordered L2 gating, L1 exit and Gen3 settings and rollback.
-	  All actions keep the endpoint in reset.
+	  These actions keep the endpoint in reset.
 	  The triggers share one attempt. Keep disabled on ordinary development
 	  and installed kernels.
 
@@ -100,6 +100,16 @@ config SHIBA_WLAN_RETAIN_TEST
 	  The bit can survive isolation and radio power-off. No software
 	  clear is known. Restart into a verified recovery kernel after
 	  the attempt, even on failure. Use only on a temporary USB boot.
+
+config SHIBA_WLAN_RELEASE_TEST
+	bool "Shiba one-shot Wi-Fi endpoint reset release"
+	depends on SHIBA_WLAN_RETAIN_TEST
+	help
+	  Add a separate debugfs action to release PERST once after the
+	  powered retention sequence. Leave link training disabled, wait
+	  for the board delay and verify reset before undoing Gen3.
+	  Use only on a temporary USB boot with a verified return image.
+	  Restart after any attempt, including an error.
 
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
