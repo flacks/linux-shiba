@@ -111,7 +111,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  An independent one-shot action also tests hardware L1 exit and
 	  master NAK control at ELBI 0x3bc. It checks the original mode,
 	  writes 0x11 and checks restoration after reasserting reset.
-	  Both actions share the same attempt.
+	  A third action also selects manual link-down reset at 0x3a0
+	  and verifies its restoration under PERST before clearing L1
+	  mode. All actions share the same attempt.
 	  Use only on a temporary USB boot with a verified return image.
 	  Restart after any attempt, including an error.
 
