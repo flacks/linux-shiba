@@ -157,6 +157,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  target of disabled region 1 and verify their restoration.
 	  The ATU toggle action also enables that region once, then
 	  requires a confirmed disable before restoring the addresses.
+	  A separate bridge memory action programs and restores the
+	  Type 1 memory base and limit with all outbound regions off.
 	  Keep training off and never access the memory aperture.
 	  A separate timing test requests 26 MHz
 	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
