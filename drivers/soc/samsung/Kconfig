@@ -122,8 +122,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  Q-channel selection. A link state action repeats that sequence
 	  and samples D-state and LTSSM across reset, setup and cleanup.
 	  It does not enable link training.
-	  The train, route, window, ID, header, inventory, capability and
-	  BAR tests request LTSSM once after checking bridge and outbound
+	  The train, route, window, ID, header, inventory, capability,
+	  BAR and assignment tests request LTSSM once after checking bridge and outbound
 	  controls. Assert reset and verify a stop before restoring
 	  controller setup.
 	  The route action also checks local link speed, width and
@@ -141,10 +141,12 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The window test compares bridge memory fields and outbound
 	  regions 1 and 2 under reset, after release and in L0. It leaves
 	  translation disabled without mapping endpoint space.
-	  Only the BAR test writes to the endpoint. Require the observed
-	  capability chain, check that decoding and bus mastering stay
-	  disabled, size the six BAR words individually and verify their
-	  restoration. Never assign addresses or touch the expansion ROM.
+	  Only BAR sizing and assignment write the endpoint. Both
+	  require the observed capability chain and leave decoding and
+	  bus mastering disabled. Sizing tests each word individually.
+	  Assignment writes only the three low words for the measured
+	  six MiB layout and verifies restoration in reverse order.
+	  Never touch the expansion ROM or map endpoint memory.
 	  A separate action samples the local
 	  root port capabilities and timing twice under reset with
 	  Wi-Fi off. A second root port action includes lane controls
