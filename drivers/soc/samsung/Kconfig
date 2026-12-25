@@ -155,6 +155,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The ATU staging action uses the same sequence with Wi-Fi off
 	  and PERST low. Temporarily program the low base, limit and
 	  target of disabled region 1 and verify their restoration.
+	  The ATU toggle action also enables that region once, then
+	  requires a confirmed disable before restoring the addresses.
+	  Keep training off and never access the memory aperture.
 	  A separate timing test requests 26 MHz
 	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
 	  then checks restoration in reverse order. It leaves the DBI
