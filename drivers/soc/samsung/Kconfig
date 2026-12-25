@@ -122,9 +122,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  Q-channel selection. A link state action repeats that sequence
 	  and samples D-state and LTSSM across reset, setup and cleanup.
 	  It does not enable link training.
-	  The train, route, ID, header and inventory tests request LTSSM
-	  once after checking the bridge and outbound controls. Assert
-	  reset and verify a stop before restoring controller setup.
+	  The train, route, ID, header, inventory and capability tests
+	  request LTSSM once after checking the bridge and outbound
+	  controls. Assert reset and verify a stop before restoring
+	  controller setup.
 	  The route action also checks local link speed, width and
 	  disabled region zero twice after a 100 ms wait. The ID action
 	  adds one configuration read at 01:00.0 and restores the bus
@@ -133,6 +134,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  mastering off. The inventory action also reads six BAR words,
 	  the subsystem IDs and the capability pointer twice. It never
 	  sizes BARs, follows a pointer or writes to the endpoint.
+	  The capability test requires the observed reset inventory and
+	  reads up to twelve conventional capability headers twice. Reject
+	  loops, invalid pointers and changing words. No extended
+	  configuration accesses or endpoint writes.
 	  A separate action samples the local
 	  root port capabilities and timing twice under reset with
 	  Wi-Fi off. A second root port action includes lane controls
