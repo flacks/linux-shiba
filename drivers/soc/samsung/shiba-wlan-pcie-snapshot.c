@@ -166,6 +166,7 @@ static const struct file_operations shiba_wlan_mnak_fops;
 static const struct file_operations shiba_wlan_root_port_fops;
 static const struct file_operations shiba_wlan_port_cal_fops;
 static const struct file_operations shiba_wlan_bridge_fops;
+static const struct file_operations shiba_wlan_atu_stage_fops;
 static const struct file_operations shiba_wlan_port_timing_fops;
 static const struct file_operations shiba_wlan_link_state_fops;
 static const struct file_operations shiba_wlan_train_fops;
@@ -279,6 +280,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_port_cal_fops);
 		debugfs_create_file("shiba-wlan-bridge", 0200, NULL, NULL,
 				    &shiba_wlan_bridge_fops);
+		debugfs_create_file("shiba-wlan-atu-stage", 0200, NULL, NULL,
+				    &shiba_wlan_atu_stage_fops);
 		debugfs_create_file("shiba-wlan-port-timing", 0200, NULL, NULL,
 				    &shiba_wlan_port_timing_fops);
 		debugfs_create_file("shiba-wlan-link-state", 0200, NULL, NULL,
@@ -590,6 +593,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_ROOT_PORT,
 	SHIBA_WLAN_PORT_CAL,
 	SHIBA_WLAN_BRIDGE,
+	SHIBA_WLAN_ATU_STAGE,
 	SHIBA_WLAN_PORT_TIMING,
 	SHIBA_WLAN_LINK_STATE,
 	SHIBA_WLAN_TRAIN,
@@ -853,10 +857,15 @@ static bool shiba_cal_eq_test(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_SEQUENCE;
 }
 
+static bool shiba_bridge_test(enum shiba_wlan_action action)
+{
+	return action == SHIBA_WLAN_BRIDGE || action == SHIBA_WLAN_ATU_STAGE;
+}
+
 static bool shiba_port_cal_test(enum shiba_wlan_action action)
 {
 	return action == SHIBA_WLAN_PORT_CAL || action == SHIBA_WLAN_PORT_TIMING ||
-	       action == SHIBA_WLAN_BRIDGE;
+	       shiba_bridge_test(action);
 }
 
 static bool shiba_cal_test(enum shiba_wlan_action action)
@@ -1364,6 +1373,9 @@ static int shiba_cal_eq_pair(const struct shiba_phy_io *regs, bool open,
 			     u32 expected_cap, u32 *word);
 static int shiba_cal_port_pair(const struct shiba_phy_io *regs,
 			       const struct shiba_phy_pll_trace *t, u32 *words, u32 *bridge);
+#ifdef CONFIG_SHIBA_WLAN_RELEASE_TEST
+static int shiba_atu_stage(struct shiba_phy_io *regs);
+#endif
 static int shiba_timing_cycle(const struct shiba_phy_io *regs,
 			      const struct shiba_phy_pll_trace *t);
 static int shiba_eq_cycle(struct shiba_phy_io *regs,
@@ -1544,6 +1556,10 @@ static int shiba_gate_cycle(struct shiba_phy_io *regs,
 		sample = shiba_pma_setting_cycle(regs, trace, false);
 	if (pma && !ret && !sample && shiba_port_cal_test(action))
 		sample = shiba_cal_port_pair(regs, trace, trace->cal_port, trace->cal_bridge);
+#ifdef CONFIG_SHIBA_WLAN_RELEASE_TEST
+	if (pma && !ret && !sample && action == SHIBA_WLAN_ATU_STAGE)
+		sample = shiba_atu_stage(regs);
+#endif
 	if (pma && !ret && !sample && action == SHIBA_WLAN_PORT_TIMING)
 		sample = shiba_timing_cycle(regs, trace);
 	if (pma && !ret && !sample && regs->gating_test)
@@ -2265,6 +2281,115 @@ static const u32 shiba_cfg_live[] = {
 	SHIBA_CFG_TYPE, BIT(31), SHIBA_CFG_BASE, 0,
 	SHIBA_CFG_BASE + 0xfff, SHIBA_CFG_TARGET, 0,
 };
+
+/* No CLKREQ claim means shiba_phy_active() checks both PERST asserted
+ * and WL_REG_ON input-low. Keep training, decoding and translation off.
+ */
+static int shiba_atu_guard(struct shiba_phy_io *regs)
+{
+	int ret = shiba_pma_setting_check(regs, false);
+
+	if (ret)
+		return ret;
+	if (readl(regs->elbi + SHIBA_APP_LTSSM_ENABLE) ||
+	    !shiba_bridge_matches(regs, 0, 0))
+		return -EBUSY;
+	return 0;
+}
+
+static int shiba_atu_check(struct shiba_phy_io *regs, struct shiba_route *expected)
+{
+	unsigned int i;
+	int ret = shiba_atu_guard(regs);
+
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(shiba_cfg_idle); i++) {
+		if (readl(regs->outbound + i * sizeof(u32)) != shiba_cfg_idle[i])
+			return -EIO;
+	}
+	ret = shiba_windows_sample(regs, expected, true);
+	return ret ?: shiba_atu_guard(regs);
+}
+
+/* A failed write or readback can leave either value. Do not overwrite
+ * an unrelated value or retarget a live viewport during cleanup.
+ */
+static int shiba_atu_undo(struct shiba_phy_io *regs, void __iomem *addr, u32 target, u32 idle)
+{
+	u32 word;
+	int ret = shiba_atu_guard(regs);
+
+	if (ret)
+		return ret;
+	word = readl(addr);
+	if (word == idle)
+		return 0;
+	if (word != target)
+		return -EBUSY;
+	writel(idle, addr);
+	return readl(addr) == idle ? 0 : -EIO;
+}
+
+/* Stage the six MiB identity range in disabled region 1 only. Compare
+ * the full low/upper pairs, both peers and the bridge after each step.
+ */
+static int shiba_atu_stage(struct shiba_phy_io *regs)
+{
+	static const u32 order[] = { 2, 4, 5 };
+	static const u32 values[] = { 0x60000000, 0x605fffff, 0x60000000 };
+	struct shiba_route expected = {
+		.mem = { 0, 0x00010001 },
+		.windows = { { [4] = 0xfff }, { [4] = 0xfff } },
+	};
+	void __iomem *base = regs->outbound + 0x200;
+	unsigned int count = 0;
+	int ret, restore = 0;
+
+	static_assert(ARRAY_SIZE(order) == ARRAY_SIZE(values));
+	if (regs->clkreq || regs->cfg || regs->retained)
+		return -EINVAL;
+	ret = shiba_atu_check(regs, &expected);
+	if (ret)
+		return ret;
+	usleep_range(10, 20);
+	ret = shiba_atu_check(regs, &expected);
+	while (!ret && count < ARRAY_SIZE(order)) {
+		u32 i = order[count], value = values[count];
+
+		count++;
+		expected.windows[0][i] = value;
+		writel(value, base + i * sizeof(u32));
+		ret = shiba_atu_check(regs, &expected);
+	}
+	if (!ret) {
+		usleep_range(10, 20);
+		ret = shiba_atu_check(regs, &expected);
+	}
+
+	while (count) {
+		u32 i = order[--count], idle = shiba_cfg_idle[i];
+		void __iomem *addr = base + i * sizeof(u32);
+
+		restore = shiba_atu_undo(regs, addr, values[count], idle);
+		if (restore) {
+			ret = ret ?: restore;
+			restore = shiba_atu_undo(regs, addr, values[count], idle);
+			if (restore)
+				break;
+		}
+		expected.windows[0][i] = idle;
+	}
+	if (!restore)
+		restore = shiba_atu_check(regs, &expected);
+	if (!restore) {
+		usleep_range(10, 20);
+		restore = shiba_atu_check(regs, &expected);
+	}
+	if (restore)
+		pr_err("ATU1 restore unconfirmed error=%d\n", restore);
+	return ret ?: restore;
+}
 
 static int shiba_cfg_guard(struct shiba_phy_io *regs, bool routed, bool enabled)
 {
@@ -3425,9 +3550,13 @@ static int shiba_phy_observe(struct shiba_phy_io *regs, enum shiba_wlan_action a
 		shiba_port_report("idle", port, true);
 		shiba_port_report("cal", trace.cal_port, true);
 	}
-	if (!ret && action == SHIBA_WLAN_BRIDGE) {
+	if (!ret && shiba_bridge_test(action)) {
 		shiba_bridge_report("idle", bridge);
 		shiba_bridge_report("cal", trace.cal_bridge);
+#ifdef CONFIG_SHIBA_WLAN_RELEASE_TEST
+		if (action == SHIBA_WLAN_ATU_STAGE)
+			pr_info("DBI ATU1 base=60000000 limit=605fffff target=60000000 enable=0 pairs=3 restored=1\n");
+#endif
 	}
 	if (!ret && action == SHIBA_WLAN_PORT_TIMING)
 		pr_info("DBI timing 0b40=4c/1a/1a/1a/4c 0b44=d2/d2/ea/d2/d2 08bc=0 pairs=7\n");
@@ -3665,8 +3794,9 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 		if (!regs.pcs)
 			goto unmap_ctrl;
 	}
-	if (action == SHIBA_WLAN_BRIDGE || regs.train_test) {
-		u32 last = regs.windows_test ? SHIBA_ATU_LAST_TARGET : SHIBA_ATU_LAST_CTRL;
+	if (shiba_bridge_test(action) || regs.train_test) {
+		bool windows = regs.windows_test || action == SHIBA_WLAN_ATU_STAGE;
+		u32 last = windows ? SHIBA_ATU_LAST_TARGET : SHIBA_ATU_LAST_CTRL;
 
 		regs.bridge = ioremap(dbi->start, SHIBA_L1_TIMING + sizeof(u32));
 		if (!regs.bridge)
@@ -4418,6 +4548,12 @@ static int shiba_wlan_bridge_set(void *unused, u64 value)
 	return shiba_wlan_trigger(SHIBA_WLAN_BRIDGE, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_bridge_fops, NULL, shiba_wlan_bridge_set, "%llu\n");
+
+static int shiba_wlan_atu_stage_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_ATU_STAGE, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_atu_stage_fops, NULL, shiba_wlan_atu_stage_set, "%llu\n");
 
 static int shiba_wlan_port_timing_set(void *unused, u64 value)
 {

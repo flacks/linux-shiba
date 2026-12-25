@@ -150,8 +150,12 @@ config SHIBA_WLAN_RELEASE_TEST
 	  Wi-Fi off. A second root port action includes lane controls
 	  and repeats the reads after controller reset and PHY calibration.
 	  A bridge action also samples local Type 1 header fields and
-	  three outbound translation controls across calibration. None
-	  of these actions writes DBI. A separate timing test requests 26 MHz
+	  three outbound translation controls across calibration.
+	  These root port and bridge observations leave DBI untouched.
+	  The ATU staging action uses the same sequence with Wi-Fi off
+	  and PERST low. Temporarily program the low base, limit and
+	  target of disabled region 1 and verify their restoration.
+	  A separate timing test requests 26 MHz
 	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
 	  then checks restoration in reverse order. It leaves the DBI
 	  write override off. All actions share one attempt.
