@@ -163,6 +163,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  interrupt control word with its header on both passes.
 	  Run Linux presence and capability lookups on each private
 	  bus. Verify offsets, widths, read values and link state.
+	  Check the first extended header and run PCI configuration
+	  space sizing on each bus. Stop at offset 0x100.
 	  No bus registration, scan, configuration writes through PCI
 	  or DMA.
 	  The separate PME test requires both measured D0 profiles.
