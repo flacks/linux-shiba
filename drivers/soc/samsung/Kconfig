@@ -161,6 +161,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  management control/status words twice without clearing PME.
 	  No bus registration, scan, configuration writes through PCI
 	  or DMA.
+	  The separate PME test requires both measured D0 profiles.
+	  Disable and restore endpoint PME with two CFG0 halfword
+	  writes, keeping the wake status bit zero in both writes.
 	  The extcfg test reads the device ID and offset 0x100 twice
 	  with decoding off. It rejects a mirrored ID and never follows
 	  the next pointer or writes to the endpoint.
