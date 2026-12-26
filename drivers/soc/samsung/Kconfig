@@ -124,7 +124,7 @@ config SHIBA_WLAN_RELEASE_TEST
 	  It does not enable link training.
 	  The train, route, window, ID, header, inventory, capability,
 	  selector, page, BAR, assignment, layout, decode, chip ID, EROM
-	  pointer, router, router cores, core info and EROM1 tests
+	  pointer, router, router cores, core info, EROM1 and EROM2 tests
 	  request LTSSM once after checking bridge and outbound
 	  controls. Assert reset and verify a stop before restoring
 	  controller setup.
@@ -151,8 +151,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  Check both words twice at each step with BARs unassigned.
 	  All endpoint writes require the observed capability chain.
 	  Leave I/O and bus mastering disabled. Only decode, chip ID,
-	  EROM pointer, router, router cores, core info and EROM1 enable
-	  memory decoding. Sizing tests each word individually.
+	  EROM pointer, router, router cores, core info, EROM1 and EROM2
+	  enable memory decoding. Sizing tests each word individually.
 	  Assignment writes only the three low words for the measured
 	  six MiB layout and verifies restoration in reverse order.
 	  The layout test also programs the Type 1 memory range and
@@ -161,17 +161,17 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The decode action also sets only the memory command bit on
 	  the endpoint and then the bridge. Verify both and clear them
 	  in reverse before disabling translation and undoing addresses.
-	  The chip ID, EROM pointer, router, router cores, core info
-	  and EROM1 actions map BAR0 and read the ChipCommon ID once.
-	  The last five require the measured NCI ID and read the pointer
-	  twice. The last four require the known pointer and complete
-	  rollback before a second layout reads the router capability
-	  twice. The router cores test requires the known capability,
-	  then samples eleven fixed pairs twice on the same page,
-	  skipping other registers. Core info and EROM1 require the
-	  known capability and another rollback before reading the
-	  first EROM1 pair twice. Only EROM1 checks the measured DAP
-	  entry and samples the remaining 34 pairs twice.
+	  The chip ID and NCI actions read the ChipCommon ID once.
+	  All NCI actions require the measured ID and read the EROM
+	  pointer twice. The router and table tests require the known
+	  pointer and complete rollback before a second layout reads
+	  the router capability twice. The router cores test requires
+	  the known capability and samples eleven fixed pairs twice.
+	  Core info, EROM1 and EROM2 require the same capability and
+	  another rollback before sampling the first EROM1 pair twice.
+	  On an exact DAP match, EROM1 reads 34 more pairs twice.
+	  EROM2 instead samples 89 words twice between the measured
+	  EROM2 start and the first DAP interface. Decode offline.
 	  Verify the page and both commands around each read. Never
 	  follow a device-supplied address or access the expansion ROM.
 	  A separate action samples the local
