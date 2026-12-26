@@ -161,6 +161,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  management control/status words twice without clearing PME.
 	  Check the conventional capability chains and compare each
 	  interrupt control word with its header on both passes.
+	  Run Linux presence and capability lookups on each private
+	  bus. Verify offsets, widths, read values and link state.
 	  No bus registration, scan, configuration writes through PCI
 	  or DMA.
 	  The separate PME test requires both measured D0 profiles.
