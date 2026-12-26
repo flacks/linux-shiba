@@ -212,6 +212,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  A separate bridge memory action programs and restores the
 	  Type 1 memory base and limit with all outbound regions off.
 	  Keep training off and never access the memory aperture.
+	  The bridge size action probes the local BAR, ROM, I/O range
+	  and upper prefetchable base one field at a time. Verify the
+	  Type 1 header and disabled outbound regions after each restore.
+	  Hold PERST low with Wi-Fi off throughout both tests.
 	  A separate timing test requests 26 MHz
 	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
 	  then checks restoration in reverse order. It leaves the DBI
