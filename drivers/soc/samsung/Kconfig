@@ -159,6 +159,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The PCI read test repeats the control reads and checks the
 	  root port via private PCI bus operations. Sample both power
 	  management control/status words twice without clearing PME.
+	  Check the conventional capability chains and compare each
+	  interrupt control word with its header on both passes.
 	  No bus registration, scan, configuration writes through PCI
 	  or DMA.
 	  The separate PME test requires both measured D0 profiles.
