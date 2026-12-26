@@ -180,6 +180,7 @@ static const struct file_operations shiba_wlan_caps_fops;
 static const struct file_operations shiba_wlan_selector_fops;
 static const struct file_operations shiba_wlan_page_fops;
 static const struct file_operations shiba_wlan_chipid_fops;
+static const struct file_operations shiba_wlan_erom_fops;
 static const struct file_operations shiba_wlan_bars_fops;
 static const struct file_operations shiba_wlan_assign_fops;
 static const struct file_operations shiba_wlan_layout_fops;
@@ -316,6 +317,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_page_fops);
 		debugfs_create_file("shiba-wlan-chipid", 0200, NULL, NULL,
 				    &shiba_wlan_chipid_fops);
+		debugfs_create_file("shiba-wlan-erom", 0200, NULL, NULL,
+				    &shiba_wlan_erom_fops);
 		debugfs_create_file("shiba-wlan-bars", 0200, NULL, NULL,
 				    &shiba_wlan_bars_fops);
 		debugfs_create_file("shiba-wlan-assign", 0200, NULL, NULL,
@@ -631,6 +634,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_SELECTOR,
 	SHIBA_WLAN_PAGE,
 	SHIBA_WLAN_CHIPID,
+	SHIBA_WLAN_EROM,
 	SHIBA_WLAN_BARS,
 	SHIBA_WLAN_ASSIGN,
 	SHIBA_WLAN_LAYOUT,
@@ -667,7 +671,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_ID || action == SHIBA_WLAN_HEADER ||
 	       action == SHIBA_WLAN_INVENTORY || action == SHIBA_WLAN_CAPS ||
 	       action == SHIBA_WLAN_SELECTOR || action == SHIBA_WLAN_PAGE ||
-	       action == SHIBA_WLAN_CHIPID ||
+	       action == SHIBA_WLAN_CHIPID || action == SHIBA_WLAN_EROM ||
 	       action == SHIBA_WLAN_BARS || action == SHIBA_WLAN_ASSIGN ||
 	       action == SHIBA_WLAN_LAYOUT || action == SHIBA_WLAN_DECODE ||
 	       action == SHIBA_WLAN_WINDOWS;
@@ -693,6 +697,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 #define SHIBA_GEN3_RELATED_OFF	0x890
 #define SHIBA_GEN3_IDLE		0x2001U
 #define SHIBA_BAR0_BASE		0x60400000U
+#define SHIBA_EROM_PTR		0xfcU
 #define SHIBA_BAR0_SIZE		0x10000U
 #define SHIBA_GEN3_TARGET	0x12000U
 #define SHIBA_GEN3_CHANGE	(SHIBA_GEN3_IDLE ^ SHIBA_GEN3_TARGET)
@@ -736,8 +741,10 @@ struct shiba_phy_io {
 	bool selector_test;
 	bool page_test;
 	bool chipid_test;
+	bool erom_test;
 	void __iomem *bar0;
 	u32 chipid;
+	u32 erom2;
 	bool bars_test;
 	bool assign_test;
 	bool layout_test;
@@ -3085,42 +3092,82 @@ static int shiba_decode_close_bridge(struct shiba_phy_io *regs, struct shiba_rou
 	return shiba_atu_check(regs, layout);
 }
 
-/* The BCM4398 ChipCommon ID is the first word in the selected page.
- * Check the page and command on both sides of a single load. A failed
- * check must never cause a second load during rollback.
+/* Check the page and both commands between adjacent BAR0 reads.
+ * Each configuration read checks the route including the bridge.
  */
-static int shiba_chipid_read(struct shiba_phy_io *regs, const struct shiba_train_trace *t,
-			     struct shiba_route *layout)
+static int shiba_chipcommon_check(struct shiba_phy_io *regs, const struct shiba_train_trace *t,
+				  struct shiba_route *layout)
 {
 	static const u32 offsets[] = { SHIBA_BAR0_WIN, 0x88, PCI_COMMAND };
 	const u32 expected[] = { SHIBA_CHIPCOMMON, SHIBA_SPROM_RESET,
 				 t->header[1] | PCI_COMMAND_MEMORY };
-	unsigned int pass, i;
+	unsigned int i;
 	u32 word;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(offsets); i++) {
+		ret = shiba_cfg_readback(regs, offsets[i], &word, layout);
+		if (ret || word != expected[i])
+			return ret ?: -EIO;
+	}
+	return 0;
+}
+
+/* NCI EROM1 starts at the page boundary and contains two words per
+ * non-OOBR core. Check the EROM2 pointer twice but never use it as
+ * an address. Exclude the known ChipCommon and PCIe pages.
+ */
+static int shiba_erom_pointer(struct shiba_phy_io *regs, const struct shiba_train_trace *t,
+			      struct shiba_route *layout)
+{
+	unsigned int pass;
+	int ret;
+
+	if (regs->chipid != 0x60034398)
+		return -ENODEV;
+	for (pass = 0; pass < 2; pass++) {
+		u32 word = readl(regs->bar0 + SHIBA_EROM_PTR);
+
+		ret = shiba_atu_check(regs, layout);
+		if (!ret)
+			ret = shiba_chipcommon_check(regs, t, layout);
+		if (ret)
+			return ret;
+		if (word < 0x18002000 || word >= 0x19000000 || !(word & 0xfff) || (word & 7)) {
+			pr_err("BAR0 unexpected EROM2 pointer=%08x\n", word);
+			return -ENODEV;
+		}
+		if (pass && regs->erom2 != word)
+			return -EAGAIN;
+		regs->erom2 = word;
+	}
+	return 0;
+}
+
+/* Read the chip ID exactly once. Never retry a BAR0 read on failure. */
+static int shiba_chipid_read(struct shiba_phy_io *regs, const struct shiba_train_trace *t,
+			     struct shiba_route *layout)
+{
 	int ret;
 
 	if (!regs->bar0 || !regs->decode_pending || !regs->bridge_decode ||
 	    !layout->endpoint_decode)
 		return -EINVAL;
-	for (pass = 0; pass < 2; pass++) {
-		for (i = 0; i < ARRAY_SIZE(offsets); i++) {
-			ret = shiba_cfg_readback(regs, offsets[i], &word, layout);
-			if (ret || word != expected[i])
-				return ret ?: -EIO;
-		}
-		if (!pass) {
-			regs->chipid = readl(regs->bar0);
-			ret = shiba_atu_check(regs, layout);
-			if (ret)
-				return ret;
-		}
-	}
+	ret = shiba_chipcommon_check(regs, t, layout);
+	if (ret)
+		return ret;
+	regs->chipid = readl(regs->bar0);
+	ret = shiba_atu_check(regs, layout);
+	if (!ret)
+		ret = shiba_chipcommon_check(regs, t, layout);
+	if (ret)
+		return ret;
 	/* Chip number in bits 15:0 and silicon revision in bits 19:16. */
 	if ((regs->chipid & 0xfffff) != 0x34398) {
 		pr_err("BAR0 unexpected chipid=%08x\n", regs->chipid);
 		return -ENODEV;
 	}
-	return 0;
+	return regs->erom_test ? shiba_erom_pointer(regs, t, layout) : 0;
 }
 
 /* Enable the endpoint first. Close the bridge before touching the
@@ -3284,6 +3331,9 @@ static void shiba_cfg_report(const struct shiba_phy_io *regs, const struct shiba
 	if (regs->chipid_test)
 		pr_info("BAR0 chipid=%08x addr=%08x reads=1 writes=0 cfg_checks=14\n",
 			regs->chipid, SHIBA_BAR0_BASE);
+	if (regs->erom_test)
+		pr_info("BAR0 erom2=%08x addr=%08x reads=2 writes=0 cfg_checks=6 stable=1\n",
+			regs->erom2, SHIBA_BAR0_BASE + SHIBA_EROM_PTR);
 }
 
 static int shiba_cfg_access(struct shiba_phy_io *regs, struct shiba_train_trace *t)
@@ -4271,7 +4321,8 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 				return -ENODEV;
 			regs.release_test = true;
 			regs.bars_test = request == SHIBA_WLAN_BARS;
-			regs.chipid_test = request == SHIBA_WLAN_CHIPID;
+			regs.erom_test = request == SHIBA_WLAN_EROM;
+			regs.chipid_test = request == SHIBA_WLAN_CHIPID || regs.erom_test;
 			regs.decode_test = request == SHIBA_WLAN_DECODE || regs.chipid_test;
 			regs.layout_test = request == SHIBA_WLAN_LAYOUT || regs.decode_test;
 			regs.assign_test = request == SHIBA_WLAN_ASSIGN || regs.layout_test;
@@ -4446,7 +4497,9 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			goto unmap_cap;
 	}
 	if (regs.chipid_test) {
-		regs.bar0 = ioremap(SHIBA_BAR0_BASE, sizeof(u32));
+		size_t last = regs.erom_test ? SHIBA_EROM_PTR : 0;
+
+		regs.bar0 = ioremap(SHIBA_BAR0_BASE, last + sizeof(u32));
 		if (!regs.bar0)
 			goto unmap_cfg;
 	}
@@ -4645,6 +4698,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_SELECTOR:
 	case SHIBA_WLAN_PAGE:
 	case SHIBA_WLAN_CHIPID:
+	case SHIBA_WLAN_EROM:
 	case SHIBA_WLAN_BARS:
 	case SHIBA_WLAN_ASSIGN:
 	case SHIBA_WLAN_LAYOUT:
@@ -4737,6 +4791,7 @@ restore_enable:
 			action == SHIBA_WLAN_SELECTOR ? "selector " :
 			action == SHIBA_WLAN_PAGE ? "page " :
 			action == SHIBA_WLAN_CHIPID ? "chipid " :
+			action == SHIBA_WLAN_EROM ? "erom " :
 			action == SHIBA_WLAN_BARS ? "bars " :
 			action == SHIBA_WLAN_ASSIGN ? "assign " :
 			action == SHIBA_WLAN_LAYOUT ? "layout " :
@@ -5269,6 +5324,12 @@ static int shiba_wlan_chipid_set(void *unused, u64 value)
 	return shiba_wlan_trigger(SHIBA_WLAN_CHIPID, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_chipid_fops, NULL, shiba_wlan_chipid_set, "%llu\n");
+
+static int shiba_wlan_erom_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_EROM, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_erom_fops, NULL, shiba_wlan_erom_set, "%llu\n");
 
 static int shiba_wlan_bars_set(void *unused, u64 value)
 {

@@ -123,10 +123,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  and samples D-state and LTSSM across reset, setup and cleanup.
 	  It does not enable link training.
 	  The train, route, window, ID, header, inventory, capability,
-	  selector, page, BAR, assignment, layout, decode and chip ID tests
-	  request LTSSM once
-	  after checking bridge and outbound controls. Assert reset and
-	  verify a stop before restoring controller setup.
+	  selector, page, BAR, assignment, layout, decode, chip ID and
+	  EROM pointer tests request LTSSM once after checking bridge
+	  and outbound controls. Assert reset and verify a stop before
+	  restoring controller setup.
 	  The route action also checks local link speed, width and
 	  disabled region zero twice after a 100 ms wait. The ID action
 	  adds one configuration read at 01:00.0 and restores the bus
@@ -149,8 +149,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  ChipCommon page through CFG0 and restores the original page.
 	  Check both words twice at each step with BARs unassigned.
 	  All endpoint writes require the observed capability chain.
-	  Leave I/O and bus mastering disabled. Only decode and chip ID
-	  enable memory decoding. Sizing tests each word individually.
+	  Leave I/O and bus mastering disabled. Only decode, chip ID
+	  and EROM pointer enable memory decoding. Sizing tests each
+	  word individually.
 	  Assignment writes only the three low words for the measured
 	  six MiB layout and verifies restoration in reverse order.
 	  The layout test also programs the Type 1 memory range and
@@ -159,9 +160,11 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The decode action also sets only the memory command bit on
 	  the endpoint and then the bridge. Verify both and clear them
 	  in reverse before disabling translation and undoing addresses.
-	  Only the chip ID action maps BAR0. It combines page selection
-	  and decode for one 32-bit ChipCommon read, checking the page
-	  and both commands before and after. Never access the ROM.
+	  The chip ID and EROM pointer actions map BAR0. Read the
+	  ChipCommon ID once. Only the pointer action also checks
+	  the measured NCI ID and reads the pointer twice. Verify the
+	  page and both commands around each read. Never follow the
+	  pointer or access the expansion ROM.
 	  A separate action samples the local
 	  root port capabilities and timing twice under reset with
 	  Wi-Fi off. A second root port action includes lane controls
