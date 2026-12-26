@@ -123,7 +123,7 @@ config SHIBA_WLAN_RELEASE_TEST
 	  and samples D-state and LTSSM across reset, setup and cleanup.
 	  It does not enable link training.
 	  The train, route, window, ID, header, inventory, capability,
-	  selector, page, BAR, assignment, layout, decode, chip ID, EROM
+	  ROM, selector, page, BAR, assignment, layout, decode, chip ID, EROM
 	  pointer, router, router cores, core info, EROM1 and EROM2 tests
 	  request LTSSM once after checking bridge and outbound
 	  controls. Assert reset and verify a stop before restoring
@@ -143,6 +143,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The window test compares bridge memory fields and outbound
 	  regions 1 and 2 under reset, after release and in L0. It leaves
 	  translation disabled without mapping endpoint space.
+	  The ROM test checks the measured capabilities, then reads the
+	  expansion ROM base and interrupt line words twice via CFG0.
+	  It leaves decoding off and never sizes or enables the ROM.
 	  The selector test checks the measured capabilities before
 	  reading BAR0 window and SPROM control twice via CFG0. It keeps
 	  decoding off and never writes endpoint configuration.
