@@ -235,6 +235,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The bridge SERR action sets and restores error forwarding
 	  with a 16-bit access to Bridge Control. Check the adjacent
 	  interrupt fields and keep command and bus numbers clear.
+	  The bridge RRS action sets and restores only retry visibility
+	  in Root Control. Require the measured Root Capabilities word
+	  and check that it stays unchanged.
 	  Hold PERST low with Wi-Fi off throughout these tests.
 	  A separate timing test requests 26 MHz
 	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
