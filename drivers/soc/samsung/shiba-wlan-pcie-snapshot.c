@@ -188,6 +188,7 @@ static const struct file_operations shiba_wlan_extcfg_fops;
 static const struct file_operations shiba_wlan_extcaps_fops;
 static const struct file_operations shiba_wlan_pcie_ctl_fops;
 static const struct file_operations shiba_wlan_rcb_fops;
+static const struct file_operations shiba_wlan_ep_intx_fops;
 static const struct file_operations shiba_wlan_pci_read_fops;
 static const struct file_operations shiba_wlan_pme_fops;
 static const struct file_operations shiba_wlan_selector_fops;
@@ -350,6 +351,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_pcie_ctl_fops);
 		debugfs_create_file("shiba-wlan-rcb", 0200, NULL, NULL,
 				    &shiba_wlan_rcb_fops);
+		debugfs_create_file("shiba-wlan-ep-intx", 0200, NULL, NULL,
+				    &shiba_wlan_ep_intx_fops);
 		debugfs_create_file("shiba-wlan-pci-read", 0200, NULL, NULL,
 				    &shiba_wlan_pci_read_fops);
 		debugfs_create_file("shiba-wlan-pme", 0200, NULL, NULL,
@@ -696,6 +699,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_EXTCAPS,
 	SHIBA_WLAN_PCIE_CTL,
 	SHIBA_WLAN_RCB,
+	SHIBA_WLAN_EP_INTX,
 	SHIBA_WLAN_PCI_READ,
 	SHIBA_WLAN_PME,
 	SHIBA_WLAN_SELECTOR,
@@ -750,7 +754,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_CHIPID || action == SHIBA_WLAN_EROM ||
 	       action == SHIBA_WLAN_RCB || action == SHIBA_WLAN_OOBR ||
 	       action == SHIBA_WLAN_COREINFO || action == SHIBA_WLAN_PME ||
-	       action == SHIBA_WLAN_EROM1 ||
+	       action == SHIBA_WLAN_EROM1 || action == SHIBA_WLAN_EP_INTX ||
 	       action == SHIBA_WLAN_EROM2 ||
 	       action == SHIBA_WLAN_EROM2_CORES ||
 	       action == SHIBA_WLAN_OOBR_CORES ||
@@ -836,6 +840,7 @@ struct shiba_phy_io {
 	bool extcaps_test;
 	bool pcie_ctl_test;
 	bool rcb_test;
+	bool ep_intx_test;
 	bool pme_test;
 	struct shiba_pci_probe *pci;
 	bool selector_test;
@@ -3493,7 +3498,8 @@ static int shiba_cfg_pcie_ctl(struct shiba_phy_io *regs, struct shiba_train_trac
 			ret = shiba_cfg_word(regs, pos + controls[i], &word);
 			if (ret)
 				return ret;
-			if (regs->rcb_test && controls[i] == PCI_EXP_LNKCTL) {
+			if ((regs->rcb_test || regs->ep_intx_test) &&
+			    controls[i] == PCI_EXP_LNKCTL) {
 				/* Require Gen1 x1, no training and a clear control
 				 * word. All six Link Status samples must agree.
 				 */
@@ -4061,6 +4067,55 @@ static int shiba_cfg_rcb(struct shiba_phy_io *regs, struct shiba_train_trace *t)
 		ret = shiba_cfg_pcie_ctl(regs, t);
 	if (ret)
 		return ret;
+	return shiba_rcb_check(regs, t);
+}
+
+/* Bracket each Command write with the exact Command and Status words.
+ * shiba_cfg_check() also requires the root Command to remain zero.
+ */
+static int shiba_cfg_intx_sample(struct shiba_phy_io *regs, u16 command)
+{
+	u32 word;
+	int ret;
+
+	ret = shiba_cfg_lane(regs, PCI_STATUS, false, PCI_STATUS_CAP_LIST);
+	if (!ret)
+		ret = shiba_cfg_lane(regs, PCI_COMMAND, false, command);
+	if (!ret)
+		ret = shiba_cfg_word(regs, PCI_COMMAND, &word);
+	if (ret)
+		return ret;
+	return word == ((PCI_STATUS_CAP_LIST << 16) | command) ? 0 : -EIO;
+}
+
+/* Match pci_intx_mask_broken() with an exact reset profile in L0.
+ * Do not repeat CFG0 writes after a fault. The caller will close the
+ * route and assert PERST even when a readback fails.
+ */
+static int shiba_cfg_intx(struct shiba_phy_io *regs, struct shiba_train_trace *t)
+{
+	static const u16 mask[] = { PCI_COMMAND_INTX_DISABLE, 0 };
+	unsigned int i;
+	int ret;
+
+	if (regs->pci || regs->rcb_test || !regs->inventory_test ||
+	    !regs->caps_test || !regs->pcie_ctl_test)
+		return -EINVAL;
+	ret = shiba_rcb_check(regs, t);
+	if (!ret)
+		ret = shiba_cfg_intx_sample(regs, 0);
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(mask); i++) {
+		writew(mask[i], regs->cfg + PCI_COMMAND);
+		ret = shiba_cfg_check(regs, true, true);
+		if (!ret)
+			ret = shiba_cfg_intx_sample(regs, mask[i]);
+		if (ret) {
+			pr_err("CFG0 INTx writes=%u error=%d\n", i + 1, ret);
+			return ret;
+		}
+	}
 	return shiba_rcb_check(regs, t);
 }
 
@@ -4838,6 +4893,8 @@ static void shiba_cfg_report(const struct shiba_phy_io *regs, const struct shiba
 	if (regs->rcb_test)
 		pr_info("CFG0 RCB bc=%08x/%08x width=16 writes=1 repeat=59 cmd=0\n",
 			t->rcb_link[0], t->rcb_link[1]);
+	if (regs->ep_intx_test)
+		pr_info("CFG0 INTx 04=0000/0400/0000 06=0010 width=16 reads=13 writes=2 root=0 restored=1\n");
 	if (regs->extcaps_test) {
 		pr_info("CFG0 extcaps 00=%08x count=%u passes=2 reads=%u writes=0 cmd=0\n",
 			header[0], t->nr_extcaps, 5 + 2 * t->nr_extcaps);
@@ -5015,6 +5072,8 @@ static int shiba_cfg_access(struct shiba_phy_io *regs, struct shiba_train_trace 
 		ret = shiba_cfg_pcie_ctl(regs, t);
 	if (!ret && regs->rcb_test)
 		ret = shiba_cfg_rcb(regs, t);
+	if (!ret && regs->ep_intx_test)
+		ret = shiba_cfg_intx(regs, t);
 	if (!ret && regs->pci)
 		ret = shiba_pci_root(regs);
 	if (!ret && regs->pci)
@@ -6034,8 +6093,10 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			regs.extcfg_test = request == SHIBA_WLAN_EXTCFG;
 			regs.extcaps_test = request == SHIBA_WLAN_EXTCAPS;
 			regs.rcb_test = request == SHIBA_WLAN_RCB;
+			regs.ep_intx_test = request == SHIBA_WLAN_EP_INTX;
 			regs.pme_test = request == SHIBA_WLAN_PME;
-			regs.pcie_ctl_test = regs.rcb_test || request == SHIBA_WLAN_PCIE_CTL ||
+			regs.pcie_ctl_test = regs.rcb_test || regs.ep_intx_test ||
+					     request == SHIBA_WLAN_PCIE_CTL ||
 					     request == SHIBA_WLAN_PCI_READ || regs.pme_test;
 			regs.caps_test = request == SHIBA_WLAN_CAPS || regs.rom_test ||
 					 regs.extcfg_test || regs.extcaps_test ||
@@ -6445,6 +6506,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_EXTCAPS:
 	case SHIBA_WLAN_PCIE_CTL:
 	case SHIBA_WLAN_RCB:
+	case SHIBA_WLAN_EP_INTX:
 	case SHIBA_WLAN_PCI_READ:
 	case SHIBA_WLAN_PME:
 	case SHIBA_WLAN_SELECTOR:
@@ -6552,6 +6614,7 @@ restore_enable:
 			action == SHIBA_WLAN_EXTCAPS ? "extcaps " :
 			action == SHIBA_WLAN_PCIE_CTL ? "pcie-ctl " :
 			action == SHIBA_WLAN_RCB ? "rcb " :
+			action == SHIBA_WLAN_EP_INTX ? "ep-intx " :
 			action == SHIBA_WLAN_PCI_READ ? "pci-read " :
 			action == SHIBA_WLAN_PME ? "pme " :
 			action == SHIBA_WLAN_SELECTOR ? "selector " :
@@ -7138,6 +7201,12 @@ static int shiba_wlan_rcb_set(void *unused, u64 value)
 	return shiba_wlan_trigger(SHIBA_WLAN_RCB, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_rcb_fops, NULL, shiba_wlan_rcb_set, "%llu\n");
+
+static int shiba_wlan_ep_intx_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_EP_INTX, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_ep_intx_fops, NULL, shiba_wlan_ep_intx_set, "%llu\n");
 
 static int shiba_wlan_pci_read_set(void *unused, u64 value)
 {
