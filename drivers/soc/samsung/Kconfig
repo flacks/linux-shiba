@@ -123,7 +123,7 @@ config SHIBA_WLAN_RELEASE_TEST
 	  and samples D-state and LTSSM across reset, setup and cleanup.
 	  It does not enable link training.
 	  The train, route, window, ID, header, inventory, capability,
-	  ROM, ROM size, extcfg, extcaps, PCIe control, PCI read, selector,
+	  ROM, ROM size, extcfg, extcaps, PCIe control, RCB, PCI read, selector,
 	  page, BAR, assignment, layout, decode, chip ID, EROM pointer,
 	  router, router cores, core info, EROM1 and EROM2 tests request
 	  LTSSM once after checking bridge and outbound controls. Assert
@@ -152,6 +152,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The PCIe control test reads device and link capabilities and
 	  controls twice. Verify byte and word reads of the interrupt,
 	  status and control fields with no endpoint writes.
+	  The RCB test requires the measured capabilities, controls and
+	  Gen1 x1 link. Write the existing zero to endpoint Link Control
+	  as a halfword, then repeat the inventory and control checks.
+	  Do not write Link Status, enable decoding or retry.
 	  The PCI read test repeats these reads and checks the root
 	  port via private PCI bus operations. Neither bus is registered.
 	  No device scan, configuration writes through PCI or DMA.
