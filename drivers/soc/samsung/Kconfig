@@ -171,7 +171,12 @@ config SHIBA_WLAN_RELEASE_TEST
 	  another rollback before sampling the first EROM1 pair twice.
 	  On an exact DAP match, EROM1 reads 34 more pairs twice.
 	  EROM2 instead samples 89 words twice between the measured
-	  EROM2 start and the first DAP interface. Decode offline.
+	  EROM2 start and the first DAP interface. The EROM2 cores
+	  test checks the EROM1 inventory and the final pair before
+	  sampling 112 words twice starting at DAP. Check the final
+	  interface descriptor before its address word. Stop there
+	  regardless of the address format. Decode both intervals
+	  offline.
 	  Verify the page and both commands around each read. Never
 	  follow a device-supplied address or access the expansion ROM.
 	  A separate action samples the local
