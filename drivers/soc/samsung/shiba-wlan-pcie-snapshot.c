@@ -3052,6 +3052,8 @@ struct shiba_pci_probe {
 	u32 pme_after[2][2];
 	u32 irq_cap[2];
 	u32 root_ext;
+	u16 root_ctl[2];
+	u16 root_cap[2];
 	bool class_view;
 };
 
@@ -3740,6 +3742,53 @@ static int shiba_pci_sizes(struct shiba_phy_io *regs)
 	pci->root_ext = header;
 	ret = shiba_pci_size(regs, 0);
 	return ret ?: shiba_pci_size(regs, 1);
+}
+
+/* Sample the words used by pci_enable_rrs_sv() without changing Root
+ * Control. Bracket each pair with the two Command words, including
+ * INTx Disable. Never include either adjacent Status register.
+ */
+static int shiba_pci_retry_controls(struct shiba_phy_io *regs)
+{
+	struct shiba_pci_probe *pci = regs->pci;
+	const struct {
+		u8 bus;
+		u8 where;
+		u16 *samples;
+	} fields[] = {
+		{ 0, PCI_COMMAND, NULL },
+		{ 1, PCI_COMMAND, NULL },
+		{ 0, SHIBA_EXP_CAP + PCI_EXP_RTCAP, pci->root_cap },
+		{ 0, SHIBA_EXP_CAP + PCI_EXP_RTCTL, pci->root_ctl },
+		{ 1, PCI_COMMAND, NULL },
+		{ 0, PCI_COMMAND, NULL },
+	};
+	unsigned int pass, i;
+
+	for (pass = 0; pass < ARRAY_SIZE(pci->root_ctl); pass++) {
+		for (i = 0; i < ARRAY_SIZE(fields); i++) {
+			struct pci_bus *bus = &pci->bus[fields[i].bus];
+			u16 *samples = fields[i].samples;
+			u16 value;
+			int ret, check;
+
+			ret = pci_bus_read_config_word(bus, 0, fields[i].where, &value);
+			check = shiba_cfg_check(regs, true, true);
+			if (ret || check)
+				return check ?: -EIO;
+			if (value == 0xffff)
+				return -ENODEV;
+			if (!samples) {
+				if (value)
+					return -EBUSY;
+				continue;
+			}
+			if (pass && samples[0] != value)
+				return -EAGAIN;
+			samples[pass] = value;
+		}
+	}
+	return 0;
 }
 
 /* Read the root port on the same link, without touching status halves
@@ -4698,6 +4747,9 @@ static void shiba_cfg_report(const struct shiba_phy_io *regs, const struct shiba
 				rc[0], ep[0], rc[1], ep[1], rc[2], ep[2], rc[3], ep[3]);
 			pr_info("PCI size root100=%08x ep100=13c10001 bytes=4096/4096 reads=4/3 writes=0\n",
 				regs->pci->root_ext);
+			pr_info("PCI retry 8c=%04x/%04x 8e=%04x/%04x cmd=0/0 width=16 reads=8/4 passes=2 writes=0\n",
+				regs->pci->root_ctl[0], regs->pci->root_ctl[1],
+				regs->pci->root_cap[0], regs->pci->root_cap[1]);
 		}
 	}
 	if (regs->selector_test)
@@ -4846,6 +4898,8 @@ static int shiba_cfg_access(struct shiba_phy_io *regs, struct shiba_train_trace 
 		ret = shiba_pci_discover(regs, 1);
 	if (!ret && regs->pci && !regs->pme_test)
 		ret = shiba_pci_sizes(regs);
+	if (!ret && regs->pci && !regs->pme_test)
+		ret = shiba_pci_retry_controls(regs);
 	if (!ret && regs->pme_test)
 		ret = shiba_cfg_pme(regs);
 	if (!ret && regs->selector_test)
