@@ -184,6 +184,7 @@ static const struct file_operations shiba_wlan_erom_fops;
 static const struct file_operations shiba_wlan_oobr_fops;
 static const struct file_operations shiba_wlan_coreinfo_fops;
 static const struct file_operations shiba_wlan_erom1_fops;
+static const struct file_operations shiba_wlan_oobr_cores_fops;
 static const struct file_operations shiba_wlan_bars_fops;
 static const struct file_operations shiba_wlan_assign_fops;
 static const struct file_operations shiba_wlan_layout_fops;
@@ -328,6 +329,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_coreinfo_fops);
 		debugfs_create_file("shiba-wlan-erom1", 0200, NULL, NULL,
 				    &shiba_wlan_erom1_fops);
+		debugfs_create_file("shiba-wlan-oobr-cores", 0200, NULL, NULL,
+				    &shiba_wlan_oobr_cores_fops);
 		debugfs_create_file("shiba-wlan-bars", 0200, NULL, NULL,
 				    &shiba_wlan_bars_fops);
 		debugfs_create_file("shiba-wlan-assign", 0200, NULL, NULL,
@@ -647,6 +650,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_OOBR,
 	SHIBA_WLAN_COREINFO,
 	SHIBA_WLAN_EROM1,
+	SHIBA_WLAN_OOBR_CORES,
 	SHIBA_WLAN_BARS,
 	SHIBA_WLAN_ASSIGN,
 	SHIBA_WLAN_LAYOUT,
@@ -687,6 +691,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_OOBR ||
 	       action == SHIBA_WLAN_COREINFO ||
 	       action == SHIBA_WLAN_EROM1 ||
+	       action == SHIBA_WLAN_OOBR_CORES ||
 	       action == SHIBA_WLAN_BARS || action == SHIBA_WLAN_ASSIGN ||
 	       action == SHIBA_WLAN_LAYOUT || action == SHIBA_WLAN_DECODE ||
 	       action == SHIBA_WLAN_WINDOWS;
@@ -713,6 +718,9 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 #define SHIBA_GEN3_IDLE		0x2001U
 #define SHIBA_BAR0_BASE		0x60400000U
 #define SHIBA_EROM1_ENTRIES	35U
+#define SHIBA_OOBR_ENTRIES	11U
+#define SHIBA_OOBR_OFFSET(n)	(0x140U + (n) * 0x80U)
+#define SHIBA_OOBR_LAST		(SHIBA_OOBR_OFFSET(SHIBA_OOBR_ENTRIES - 1) + 4U)
 #define SHIBA_EROM_PTR		0xfcU
 #define SHIBA_BAR0_SIZE		0x10000U
 #define SHIBA_GEN3_TARGET	0x12000U
@@ -761,6 +769,7 @@ struct shiba_phy_io {
 	bool oobr_test;
 	bool coreinfo_test;
 	bool erom1_test;
+	bool oobr_cores_test;
 	void __iomem *bar0;
 	u32 chipid;
 	u32 erom2;
@@ -3221,12 +3230,14 @@ static int shiba_coreinfo_pair(struct shiba_phy_io *regs, const struct shiba_tra
 			       struct shiba_route *layout, unsigned int entry)
 {
 	u32 *pair = regs->coreinfo[entry];
+	u32 base = regs->oobr_cores_test ? SHIBA_OOBR_OFFSET(entry) :
+					   entry * sizeof(*regs->coreinfo);
 	unsigned int pass, i;
 	int ret;
 
 	for (pass = 0; pass < 2; pass++) {
 		for (i = 0; i < ARRAY_SIZE(regs->coreinfo[entry]); i++) {
-			u32 offset = entry * sizeof(regs->coreinfo[0]) + i * sizeof(u32);
+			u32 offset = base + i * sizeof(u32);
 			u32 word = readl(regs->bar0 + offset);
 
 			ret = shiba_atu_check(regs, layout);
@@ -3268,6 +3279,29 @@ static int shiba_coreinfo_read(struct shiba_phy_io *regs, const struct shiba_tra
 	return 0;
 }
 
+/*
+ * BCM4398 router descriptors start at 0x100 + 0x40. Skip all other
+ * registers in each 0x80-byte block, including the DMP controls.
+ */
+static int shiba_oobr_cores_read(struct shiba_phy_io *regs, const struct shiba_train_trace *t,
+				 struct shiba_route *layout)
+{
+	unsigned int i;
+	int ret;
+
+	if (regs->oobr_cap != SHIBA_NCI_ROUTER_CAP ||
+	    (SHIBA_NCI_ROUTER_CAP & SHIBA_NCI_COUNT_MASK) != SHIBA_OOBR_ENTRIES ||
+	    ARRAY_SIZE(regs->coreinfo) < SHIBA_OOBR_ENTRIES)
+		return -ENODEV;
+
+	for (i = 0; i < SHIBA_OOBR_ENTRIES; i++) {
+		ret = shiba_coreinfo_pair(regs, t, layout, i);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 /* Never retry a BAR0 read on failure. */
 static int shiba_bar0_read(struct shiba_phy_io *regs, const struct shiba_train_trace *t,
 			     struct shiba_route *layout)
@@ -3282,8 +3316,12 @@ static int shiba_bar0_read(struct shiba_phy_io *regs, const struct shiba_train_t
 		return ret;
 	if (regs->bar0_page == SHIBA_NCI_EROM1)
 		return shiba_coreinfo_read(regs, t, layout);
-	if (regs->bar0_page == SHIBA_NCI_OOBR)
-		return shiba_oobr_read(regs, t, layout);
+	if (regs->bar0_page == SHIBA_NCI_OOBR) {
+		ret = shiba_oobr_read(regs, t, layout);
+		if (ret || !regs->oobr_cores_test)
+			return ret;
+		return shiba_oobr_cores_read(regs, t, layout);
+	}
 	regs->chipid = readl(regs->bar0);
 	ret = shiba_atu_check(regs, layout);
 	if (!ret)
@@ -3478,6 +3516,19 @@ static void shiba_cfg_report(const struct shiba_phy_io *regs, const struct shiba
 			t->selector[0], SHIBA_NCI_OOBR, t->selector[0]);
 		pr_info("BAR0 oobr=%08x cores=%u total=%u reads=2 writes=0 cfg_checks=9 stable=1\n",
 			regs->oobr_cap, count, count + (SHIBA_NCI_EROM2 & 0xfff) / 8);
+	}
+	if (regs->oobr_cores_test) {
+		for (i = 0; i < SHIBA_OOBR_ENTRIES; i++) {
+			u32 core = regs->coreinfo[i][0], iface = regs->coreinfo[i][1];
+
+			pr_info("BAR0 coreinfo=%08x iface=%08x id=%03x rev=%u interfaces=%u router=%03x\n",
+				core, iface, shiba_nci_id(core), (core >> 12) & 0xff,
+				(iface >> 12) & 0xf, SHIBA_OOBR_OFFSET(i));
+		}
+		/* The capability report accounts for the first nine checks. */
+		pr_info("BAR0 router entries=%u last=%03x reads=%u writes=0 cfg_checks=%u stable=1\n",
+			SHIBA_OOBR_ENTRIES, SHIBA_OOBR_LAST, 4 * SHIBA_OOBR_ENTRIES,
+			12 * SHIBA_OOBR_ENTRIES);
 	}
 	if (regs->coreinfo_test) {
 		u32 core = regs->coreinfo[0][0], iface = regs->coreinfo[0][1];
@@ -4494,7 +4545,9 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			regs.bars_test = request == SHIBA_WLAN_BARS;
 			regs.erom1_test = request == SHIBA_WLAN_EROM1;
 			regs.coreinfo_test = request == SHIBA_WLAN_COREINFO || regs.erom1_test;
-			regs.oobr_test = request == SHIBA_WLAN_OOBR || regs.coreinfo_test;
+			regs.oobr_cores_test = request == SHIBA_WLAN_OOBR_CORES;
+			regs.oobr_test = request == SHIBA_WLAN_OOBR || regs.oobr_cores_test ||
+					 regs.coreinfo_test;
 			regs.erom_test = request == SHIBA_WLAN_EROM || regs.oobr_test;
 			regs.chipid_test = request == SHIBA_WLAN_CHIPID || regs.erom_test;
 			regs.decode_test = request == SHIBA_WLAN_DECODE || regs.chipid_test;
@@ -4675,6 +4728,8 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 
 		if (regs.erom1_test)
 			size = sizeof(regs.coreinfo);
+		if (regs.oobr_cores_test)
+			size = SHIBA_OOBR_LAST + sizeof(u32);
 		regs.bar0 = ioremap(SHIBA_BAR0_BASE, size);
 		if (!regs.bar0)
 			goto unmap_cfg;
@@ -4878,6 +4933,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_OOBR:
 	case SHIBA_WLAN_COREINFO:
 	case SHIBA_WLAN_EROM1:
+	case SHIBA_WLAN_OOBR_CORES:
 	case SHIBA_WLAN_BARS:
 	case SHIBA_WLAN_ASSIGN:
 	case SHIBA_WLAN_LAYOUT:
@@ -4974,6 +5030,7 @@ restore_enable:
 			action == SHIBA_WLAN_OOBR ? "oobr " :
 			action == SHIBA_WLAN_COREINFO ? "coreinfo " :
 			action == SHIBA_WLAN_EROM1 ? "erom1 " :
+			action == SHIBA_WLAN_OOBR_CORES ? "oobr-cores " :
 			action == SHIBA_WLAN_BARS ? "bars " :
 			action == SHIBA_WLAN_ASSIGN ? "assign " :
 			action == SHIBA_WLAN_LAYOUT ? "layout " :
@@ -5530,6 +5587,13 @@ static int shiba_wlan_erom1_set(void *unused, u64 value)
 	return shiba_wlan_trigger(SHIBA_WLAN_EROM1, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_erom1_fops, NULL, shiba_wlan_erom1_set, "%llu\n");
+
+static int shiba_wlan_oobr_cores_set(void *unused, u64 value)
+{
+	return shiba_wlan_trigger(SHIBA_WLAN_OOBR_CORES, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_oobr_cores_fops, NULL,
+			 shiba_wlan_oobr_cores_set, "%llu\n");
 
 static int shiba_wlan_bars_set(void *unused, u64 value)
 {
