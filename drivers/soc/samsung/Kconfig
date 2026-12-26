@@ -123,8 +123,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  and samples D-state and LTSSM across reset, setup and cleanup.
 	  It does not enable link training.
 	  The train, route, window, ID, header, inventory, capability,
-	  BAR, assignment and layout tests request LTSSM once after
-	  checking bridge and outbound controls. Assert reset and
+	  BAR, assignment, layout and decode tests request LTSSM once
+	  after checking bridge and outbound controls. Assert reset and
 	  verify a stop before restoring controller setup.
 	  The route action also checks local link speed, width and
 	  disabled region zero twice after a 100 ms wait. The ID action
@@ -141,14 +141,17 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The window test compares bridge memory fields and outbound
 	  regions 1 and 2 under reset, after release and in L0. It leaves
 	  translation disabled without mapping endpoint space.
-	  BAR sizing, assignment and layout write the endpoint. All
-	  require the observed capability chain and leave decoding and
-	  bus mastering disabled. Sizing tests each word individually.
+	  All endpoint writes require the observed capability chain.
+	  Leave I/O and bus mastering disabled. Only the decode action
+	  enables memory decoding. Sizing tests each word individually.
 	  Assignment writes only the three low words for the measured
 	  six MiB layout and verifies restoration in reverse order.
 	  The layout test also programs the Type 1 memory range and
 	  region 1 while the BARs are assigned. Verify all three together
 	  using CFG0, then disable region 1 before address rollback.
+	  The decode action also sets only the memory command bit on
+	  the endpoint and then the bridge. Verify both and clear them
+	  in reverse before disabling translation and undoing addresses.
 	  Never touch the expansion ROM or map endpoint memory.
 	  A separate action samples the local
 	  root port capabilities and timing twice under reset with
