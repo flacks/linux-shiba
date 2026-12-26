@@ -156,9 +156,11 @@ config SHIBA_WLAN_RELEASE_TEST
 	  Gen1 x1 link. Write the existing zero to endpoint Link Control
 	  as a halfword, then repeat the inventory and control checks.
 	  Do not write Link Status, enable decoding or retry.
-	  The PCI read test repeats these reads and checks the root
-	  port via private PCI bus operations. Neither bus is registered.
-	  No device scan, configuration writes through PCI or DMA.
+	  The PCI read test repeats the control reads and checks the
+	  root port via private PCI bus operations. Sample both power
+	  management control/status words twice without clearing PME.
+	  No bus registration, scan, configuration writes through PCI
+	  or DMA.
 	  The extcfg test reads the device ID and offset 0x100 twice
 	  with decoding off. It rejects a mirrored ID and never follows
 	  the next pointer or writes to the endpoint.
