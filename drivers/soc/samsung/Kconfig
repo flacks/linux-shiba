@@ -123,11 +123,11 @@ config SHIBA_WLAN_RELEASE_TEST
 	  and samples D-state and LTSSM across reset, setup and cleanup.
 	  It does not enable link training.
 	  The train, route, window, ID, header, inventory, capability,
-	  ROM, ROM size, extcfg, extcaps, selector, page, BAR, assignment,
-	  layout, decode, chip ID, EROM pointer, router, router cores,
-	  core info, EROM1 and EROM2 tests request LTSSM once after
-	  checking bridge and outbound controls. Assert reset and verify
-	  a stop before restoring controller setup.
+	  ROM, ROM size, extcfg, extcaps, PCIe control, selector, page,
+	  BAR, assignment, layout, decode, chip ID, EROM pointer, router,
+	  router cores, core info, EROM1 and EROM2 tests request LTSSM
+	  once after checking bridge and outbound controls. Assert reset
+	  and verify a stop before restoring controller setup.
 	  The route action also checks local link speed, width and
 	  disabled region zero twice after a 100 ms wait. The ID action
 	  adds one configuration read at 01:00.0 and restores the bus
@@ -149,6 +149,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The ROM size test requires the measured zero ROM base and
 	  interrupt word. Write only the disabled ROM sizing mask and
 	  the saved zero, then verify both words twice with decoding off.
+	  The PCIe control test reads device and link capabilities and
+	  controls twice. Verify byte and word reads of the interrupt,
+	  status and control fields with no endpoint writes.
 	  The extcfg test reads the device ID and offset 0x100 twice
 	  with decoding off. It rejects a mirrored ID and never follows
 	  the next pointer or writes to the endpoint.
