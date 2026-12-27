@@ -15,6 +15,7 @@
 #include <linux/devfreq.h>
 #include <linux/nls.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/bitfield.h>
 #include <linux/blk-pm.h>
 #include <linux/blkdev.h>
@@ -291,6 +292,88 @@ static bool ufshcd_is_ufs_dev_busy(struct ufs_hba *hba)
 	return (hba->scsi_host_added && scsi_host_busy(hba->host)) ||
 		ufshcd_has_pending_tasks(hba);
 }
+
+#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+/*
+ * Observe the boot controller without changing its runtime PM state or
+ * waiting for any I/O. Refuse MCQ: the transfer counter and bitmap below
+ * cover the single-doorbell path only. The WLUN can disappear under the
+ * host lock. Acquire all submission locks before copying the four counts.
+ */
+static int shiba_ufs_sample(struct device *dev, struct shiba_ufs_counts *counts)
+{
+	struct ufs_hba *hba;
+	unsigned long flags;
+	int ret = -EBUSY;
+
+	if (!device_trylock(dev))
+		return -EBUSY;
+	hba = dev_get_drvdata(dev);
+	if (!dev->driver || strcmp(dev->driver->name, "exynos-ufshc") ||
+	    !hba || hba->dev != dev || !hba->host || hba->mcq_enabled ||
+	    !shiba_ufs_data_guard_active() || !shiba_ufs_controller_matches(dev) ||
+	    !shiba_ufs_root_write_enabled() || !pm_runtime_active(dev) ||
+	    !mutex_trylock(&hba->uic_cmd_mutex))
+		goto unlock;
+
+	spin_lock_irqsave(hba->host->host_lock, flags);
+	if (hba->is_powered && hba->scsi_host_added && !hba->shutting_down &&
+	    !hba->is_sys_suspended && !hba->pm_op_in_progress &&
+	    hba->ufshcd_state == UFSHCD_STATE_OPERATIONAL &&
+	    hba->ufs_device_wlun && pm_runtime_active(&hba->ufs_device_wlun->sdev_gendev) &&
+	    ufshcd_is_link_active(hba) && ufshcd_is_ufs_dev_active(hba) &&
+	    !ufshcd_eh_in_progress(hba) && !ufshcd_is_ufs_dev_busy(hba) &&
+	    spin_trylock(&hba->outstanding_lock)) {
+		if (!hba->outstanding_reqs && hba->shiba_submitted.scsi) {
+			*counts = hba->shiba_submitted;
+			ret = 0;
+		}
+		spin_unlock(&hba->outstanding_lock);
+	}
+	spin_unlock_irqrestore(hba->host->host_lock, flags);
+	mutex_unlock(&hba->uic_cmd_mutex);
+unlock:
+	device_unlock(dev);
+	return ret;
+}
+
+/* Called only after both freezer stages. The caller always thaws. */
+int shiba_ufs_check_freeze(void)
+{
+	struct device_node *np __free(device_node) =
+		of_find_node_by_path("/shiba-ufs-handoff/ufs@13200000");
+	struct shiba_ufs_counts first, last;
+
+	if (!np || !of_device_is_available(np))
+		return -ENODEV;
+
+	struct device *dev __free(put_device) =
+		bus_find_device_by_of_node(&platform_bus_type, np);
+
+	if (!dev || shiba_ufs_sample(dev, &first)) {
+		pr_info("shiba-ufs: freezer entry not idle or unavailable\n");
+		return -EBUSY;
+	}
+
+	/* Hold only device references. Allow background commands to run. */
+	msleep(1000);
+	if (shiba_ufs_sample(dev, &last)) {
+		pr_info("shiba-ufs: freezer exit not idle or unavailable\n");
+		return -EBUSY;
+	}
+
+	pr_info("shiba-ufs: totals scsi=%llu mgmt=%llu tm=%llu uic=%llu\n",
+		first.scsi, first.mgmt, first.tm, first.uic);
+	pr_info("shiba-ufs: frozen scsi=%llu mgmt=%llu tm=%llu uic=%llu\n",
+		last.scsi - first.scsi, last.mgmt - first.mgmt,
+		last.tm - first.tm, last.uic - first.uic);
+
+	if (last.scsi != first.scsi || last.mgmt != first.mgmt ||
+	    last.tm != first.tm || last.uic != first.uic)
+		return -EBUSY;
+	return 0;
+}
+#endif
 
 static const struct ufs_dev_quirk ufs_fixups[] = {
 	/* UFS cards deviations table */
@@ -2510,6 +2593,12 @@ static inline void ufshcd_send_command(struct ufs_hba *hba,
 			hba->vops->setup_xfer_req(hba, tag,
 						  ufshcd_is_scsi_cmd(cmd));
 		__set_bit(tag, &hba->outstanding_reqs);
+#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+		if (ufshcd_is_scsi_cmd(cmd))
+			hba->shiba_submitted.scsi++;
+		else
+			hba->shiba_submitted.mgmt++;
+#endif
 		ufshcd_writel(hba, 1 << tag, REG_UTP_TRANSFER_REQ_DOOR_BELL);
 		spin_unlock_irqrestore(&hba->outstanding_lock, flags);
 	}
@@ -2671,6 +2760,9 @@ ufshcd_dispatch_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 	WARN_ON_ONCE(uic_cmd->argument2 & MASK_UIC_COMMAND_RESULT);
 
 	hba->active_uic_cmd = uic_cmd;
+#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+	hba->shiba_submitted.uic++;
+#endif
 
 	/* Write Args */
 	ufshcd_writel(hba, uic_cmd->argument1, REG_UIC_COMMAND_ARG_1);
@@ -8039,6 +8131,9 @@ static int __ufshcd_issue_tm_cmd(struct ufs_hba *hba,
 	ufshcd_vops_setup_task_mgmt(hba, task_tag, tm_function);
 
 	__set_bit(task_tag, &hba->outstanding_tasks);
+#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+	hba->shiba_submitted.tm++;
+#endif
 
 	spin_unlock_irqrestore(host->host_lock, flags);
 

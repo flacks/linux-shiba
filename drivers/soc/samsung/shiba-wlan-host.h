@@ -5,6 +5,7 @@
 #ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
 #include <linux/capability.h>
 #include <linux/freezer.h>
+#include <linux/soc/samsung/shiba-ufs.h>
 #include <linux/suspend.h>
 #endif
 #include <linux/reboot.h>
@@ -918,7 +919,7 @@ static int shiba_freeze_tasks(void)
 
 	ret = freeze_kernel_threads();
 	if (!ret)
-		msleep(1000);
+		ret = shiba_ufs_check_freeze();
 	/* On error freeze_kernel_threads() only thaws kernel work. */
 	thaw_processes();
 	return ret;

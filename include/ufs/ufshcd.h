@@ -981,6 +981,7 @@ enum ufshcd_mcq_opr {
  * @outstanding_tasks: Bits representing outstanding task requests
  * @outstanding_lock: Protects @outstanding_reqs.
  * @outstanding_reqs: Bits representing outstanding transfer requests
+ * @shiba_submitted: Single-doorbell UFS command totals for the Shiba freezer test
  * @capabilities: UFS Controller Capabilities
  * @mcq_capabilities: UFS Multi Circular Queue capabilities
  * @nutrs: Transfer Request Queue depth supported by controller
@@ -1163,6 +1164,14 @@ struct ufs_hba {
 	unsigned long outstanding_tasks;
 	spinlock_t outstanding_lock;
 	unsigned long outstanding_reqs;
+#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+	struct shiba_ufs_counts {
+		u64 scsi;
+		u64 mgmt;
+		u64 tm;
+		u64 uic;
+	} shiba_submitted;
+#endif
 
 	u32 capabilities;
 	int nutrs;

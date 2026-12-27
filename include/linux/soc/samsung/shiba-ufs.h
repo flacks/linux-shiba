@@ -25,6 +25,10 @@ static inline bool shiba_ufs_controller_matches(const struct device *dev)
 		       "/shiba-ufs-handoff/ufs@13200000");
 }
 
+#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+int shiba_ufs_check_freeze(void);
+#endif
+
 #if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
 bool shiba_ufs_root_write_enabled(void);
 #endif
