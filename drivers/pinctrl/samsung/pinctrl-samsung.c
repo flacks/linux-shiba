@@ -990,8 +990,11 @@ static int samsung_pinctrl_unregister(struct platform_device *pdev,
 	struct samsung_pin_bank *bank = drvdata->pin_banks;
 	int i;
 
-	for (i = 0; i < drvdata->nr_banks; ++i, ++bank)
-		pinctrl_remove_gpio_range(drvdata->pctl_dev, &bank->grange);
+	/* Probe may fail before some banks have added their GPIO ranges. */
+	for (i = 0; i < drvdata->nr_banks; ++i, ++bank) {
+		if (bank->grange.gc)
+			pinctrl_remove_gpio_range(drvdata->pctl_dev, &bank->grange);
+	}
 
 	return 0;
 }
