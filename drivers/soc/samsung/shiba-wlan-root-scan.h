@@ -314,7 +314,7 @@ static int shiba_scan_child(struct pci_bus *bus, struct pci_dev *port, int domai
 	    pci_resource_len(dev, 0) != 0x10000 || pci_resource_len(dev, 2) != 0x400000 ||
 	    pci_resource_len(dev, 4) != 0x100000 || pci_resource_len(dev, PCI_ROM_RESOURCE))
 		return -EIO;
-	return claim ? shiba_claim_layout(port, dev) : 0;
+	return claim ? shiba_claim_layout(port, dev, shiba_live_io) : 0;
 }
 
 /* Scan only function zero. Never enable driver binding. The snapshot

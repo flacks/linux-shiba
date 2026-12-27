@@ -10,10 +10,14 @@ static struct resource shiba_aperture = {
 	.flags = IORESOURCE_MEM | IORESOURCE_BUSY | IORESOURCE_EXCLUSIVE,
 };
 
-/* Test the fixed, identity-mapped layout without programming the bridge,
- * changing any BAR, enabling decoding or requesting a driver mapping.
+struct shiba_phy_io;
+static int shiba_match_bars(struct shiba_phy_io *regs, struct pci_dev *dev);
+
+/* The match test alone programs the three low BAR words. Keep the
+ * bridge untouched, decoding disabled and driver mappings unavailable.
  */
-static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev)
+static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev,
+			      struct shiba_phy_io *regs)
 {
 	static const struct {
 		int index;
@@ -59,7 +63,8 @@ static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev)
 		ret = pci_claim_resource(owner, plan[i].index);
 		if (ret)
 			break;
-		if (r->parent != parent) {
+		if (r->parent != parent || r->child || r->start != plan[i].start ||
+		    resource_size(r) != plan[i].size) {
 			ret = -EIO;
 			break;
 		}
@@ -71,6 +76,8 @@ static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev)
 		     pci_resource_n(dev, 0)->sibling != pci_resource_n(dev, 4) ||
 		     pci_resource_n(dev, 4)->sibling))
 		ret = -EIO;
+	if (!ret)
+		ret = shiba_match_bars(regs, dev);
 
 	/* Restore even a failed claim. PCI may have set IORESOURCE_UNSET.
 	 * Leave attached resources for PCI teardown on a release failure.

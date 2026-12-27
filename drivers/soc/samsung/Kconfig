@@ -193,6 +193,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  bridge window and three fixed BAR ranges in the PCI resource
 	  tree. Disable BAR mappings and release every reservation.
 	  Keep all PCI configuration writes in RAM.
+	  The match test additionally checks the claimed addresses
+	  against three guarded BAR writes and restores the original
+	  values before releasing the claims. Keep hardware decoding
+	  and bus mastering off. PCI core writes still stay in RAM.
 	  The PCI extended test additionally requires ASPM support
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
