@@ -197,6 +197,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  against three guarded BAR writes and restores the original
 	  values before releasing the claims. Keep hardware decoding
 	  and bus mastering off. PCI core writes still stay in RAM.
+	  The owned layout test checks the claimed bridge window and
+	  cycles outbound region 1 with the same three BARs assigned.
+	  Keep both commands clear. Restore the translation region,
+	  bridge and BARs before releasing any reservation.
 	  The PCI extended test additionally requires ASPM support
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
