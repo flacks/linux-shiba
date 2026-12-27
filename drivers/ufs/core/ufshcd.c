@@ -337,6 +337,8 @@ unlock:
 	return ret;
 }
 
+#include "shiba-ufs-queues.h"
+
 /* Called only after both freezer stages. The caller always thaws. */
 int shiba_ufs_check_freeze(void)
 {
@@ -355,10 +357,13 @@ int shiba_ufs_check_freeze(void)
 		return -EBUSY;
 	}
 
-	/*
-	 * Hold only device references. Leave room for a complete five-second
-	 * writeback interval on the test phone and let commands run freely.
-	 */
+	if (shiba_ufs_drain(dev, &first)) {
+		pr_info("shiba-ufs: queue drain or release not verified\n");
+		return -EBUSY;
+	}
+	pr_info("shiba-ufs: queues drained=4 released=4\n");
+
+	/* Observe background work with all queues open for a writeback interval. */
 	msleep(6000);
 	if (shiba_ufs_sample(dev, &last)) {
 		pr_info("shiba-ufs: freezer exit not idle or unavailable\n");
