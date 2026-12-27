@@ -25,12 +25,14 @@ config PINCTRL_EXYNOS_ARM64
 
 config PINCTRL_ZUMA
 	bool "Google Zuma runtime pinctrl bring-up support"
-	depends on PINCTRL_EXYNOS_ARM64 && !PM_SLEEP
+	depends on PINCTRL_EXYNOS_ARM64
+	depends on !PM_SLEEP || (SHIBA_RAM_S2IDLE_TEST && SHIBA_WDT_CORE_HANDOFF && !REGULATOR_FIXED_VOLTAGE)
 	help
 	  Enable pinmux, GPIO and runtime external interrupts on Google Zuma.
 	  This bring-up driver preserves firmware interrupt filtering and does
-	  not implement wake masks, retention or suspend/resume. System sleep
-	  must stay disabled until these have been ported and validated.
+	  not implement wake masks or pad retention. Only the isolated Shiba
+	  timer test may enable system sleep. It registers the providers
+	  without GPIO users or interrupts and leaves the pins untouched.
 
 config PINCTRL_S3C64XX
 	bool "Samsung S3C64XX SoC pinctrl driver"

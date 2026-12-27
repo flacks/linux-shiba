@@ -37,6 +37,14 @@
 /* maximum number of the memory resources */
 #define	SAMSUNG_PINCTRL_NUM_RESOURCES	2
 
+/* Only exercise provider registration in the storage-free Shiba test. */
+static bool samsung_zuma_ram_test(struct device *dev)
+{
+	return IS_ENABLED(CONFIG_SHIBA_RAM_S2IDLE_TEST) &&
+	       IS_ENABLED(CONFIG_PINCTRL_ZUMA) &&
+	       of_device_is_compatible(dev->of_node, "google,zuma-pinctrl");
+}
+
 /* list of all possible config options supported */
 static struct pin_config {
 	const char *property;
@@ -387,6 +395,8 @@ static int samsung_pinmux_setup(struct pinctrl_dev *pctldev, unsigned selector,
 	int ret;
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
+	if (samsung_zuma_ram_test(drvdata->dev))
+		return -EBUSY;
 	func = &drvdata->pmx_functions[selector];
 	grp = &drvdata->pin_groups[group];
 
@@ -451,6 +461,8 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 	int ret;
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
+	if (samsung_zuma_ram_test(drvdata->dev))
+		return -EBUSY;
 	pin_to_reg_bank(drvdata, pin, &reg_base, &pin_offset, &bank);
 	type = bank->type;
 
@@ -1211,6 +1223,11 @@ static const struct gpio_chip samsung_gpiolib_chip = {
 	.owner = THIS_MODULE,
 };
 
+static int samsung_gpio_no_request(struct gpio_chip *gc, unsigned int offset)
+{
+	return -EBUSY;
+}
+
 /* register the gpiolib interface with the gpiolib subsystem */
 static int samsung_gpiolib_register(struct platform_device *pdev,
 				    struct samsung_pinctrl_drv_data *drvdata)
@@ -1229,6 +1246,8 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 		gc->parent = &pdev->dev;
 		gc->fwnode = bank->fwnode;
 		gc->label = bank->name;
+		if (samsung_zuma_ram_test(&pdev->dev))
+			gc->request = samsung_gpio_no_request;
 
 		/* Registration samples every line. Limit this trial to Shiba GPH3. */
 		if (IS_ENABLED(CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT) &&
@@ -1404,6 +1423,7 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 	struct samsung_pinctrl_drv_data *drvdata;
 	const struct samsung_pin_ctrl *ctrl;
 	struct device *dev = &pdev->dev;
+	bool providers_only = samsung_zuma_ram_test(dev);
 	int ret;
 
 	drvdata = devm_kzalloc(dev, sizeof(*drvdata), GFP_KERNEL);
@@ -1417,11 +1437,19 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 	}
 	drvdata->dev = dev;
 
-	ret = platform_get_irq_optional(pdev, 0);
-	if (ret < 0 && ret != -ENXIO)
-		goto err_put_banks;
-	if (ret > 0)
-		drvdata->irq = ret;
+	if (providers_only) {
+		if (!of_machine_is_compatible("google,ZUMA SHIBA") ||
+		    ctrl->retention_data || ctrl->suspend || ctrl->resume) {
+			ret = -ENODEV;
+			goto err_put_banks;
+		}
+	} else {
+		ret = platform_get_irq_optional(pdev, 0);
+		if (ret < 0 && ret != -ENXIO)
+			goto err_put_banks;
+		if (ret > 0)
+			drvdata->irq = ret;
+	}
 
 	if (ctrl->retention_data) {
 		drvdata->retention_ctrl = ctrl->retention_data->init(drvdata,
@@ -1442,9 +1470,9 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_put_banks;
 
-	if (ctrl->eint_gpio_init)
+	if (!providers_only && ctrl->eint_gpio_init)
 		ctrl->eint_gpio_init(drvdata);
-	if (ctrl->eint_wkup_init)
+	if (!providers_only && ctrl->eint_wkup_init)
 		ctrl->eint_wkup_init(drvdata);
 
 	if (ctrl->pud_value_init)
@@ -1472,6 +1500,20 @@ err_put_banks:
 }
 
 /*
+ * The RAM test only enters s2idle. There is no pad power transition,
+ * so skip the generic bank save and restore, including clock enables.
+ */
+static int samsung_zuma_idle(struct samsung_pinctrl_drv_data *d, bool resume)
+{
+	if (!shiba_ram_s2idle_active())
+		return -EBUSY;
+
+	dev_info(d->dev, "shiba-ram-pins: %s banks=%u pins=%u\n",
+		 resume ? "resume" : "suspend", d->nr_banks, d->nr_pins);
+	return 0;
+}
+
+/*
  * samsung_pinctrl_suspend - save pinctrl state for suspend
  *
  * Save data for all banks handled by this device.
@@ -1481,6 +1523,9 @@ static int __maybe_unused samsung_pinctrl_suspend(struct device *dev)
 	struct samsung_pinctrl_drv_data *drvdata = dev_get_drvdata(dev);
 	struct samsung_pin_bank *bank;
 	int i;
+
+	if (samsung_zuma_ram_test(dev))
+		return samsung_zuma_idle(drvdata, false);
 
 	i = clk_enable(drvdata->pclk);
 	if (i) {
@@ -1546,6 +1591,9 @@ static int __maybe_unused samsung_pinctrl_resume(struct device *dev)
 	struct samsung_pin_bank *bank;
 	int ret;
 	int i;
+
+	if (samsung_zuma_ram_test(dev))
+		return samsung_zuma_idle(drvdata, true);
 
 	/*
 	 * enable clock before the callback, as we don't want to have to deal
