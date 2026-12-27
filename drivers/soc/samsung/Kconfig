@@ -124,8 +124,8 @@ config SHIBA_WLAN_RELEASE_TEST
 	  It does not enable link training.
 	  The train, route, window, ID, header, inventory, capability,
 	  ROM, ROM size, extcfg, extcaps, PCIe control, RCB, endpoint INTx,
-	  clock pair, PCI read, selector, page, BAR, assignment, layout,
-	  decode, chip ID, EROM pointer,
+	  clock pair, retrain, PCI read, selector, page, BAR, assignment,
+	  layout, decode, chip ID, EROM pointer,
 	  router, router cores, core info, EROM1 and EROM2 tests request
 	  LTSSM once after checking bridge and outbound controls. Assert
 	  reset and verify a stop before restoring controller setup.
@@ -163,6 +163,11 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The clock pair test sets and restores only the common clock
 	  bit in both Link Control words, endpoint first. Check the
 	  complete pair after each write. Do not request retraining.
+	  The retrain test adds one Retrain Link request with both
+	  clock bits set. Require training or a fresh LBMS indication
+	  and stable Gen1 x1 or Gen3 x1 before accessing the endpoint.
+	  Require the same negotiated speed at both ends.
+	  Do not acknowledge Link Status.
 	  The PCI read test repeats the control reads and checks the
 	  root port via private PCI bus operations. Sample both power
 	  management control/status words twice without clearing PME.
