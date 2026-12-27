@@ -1099,6 +1099,34 @@ bool shiba_wlan_client_attached(struct pci_dev *ep)
 }
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+/*
+ * The radio can latch a PME during disconnect even with PME disabled.
+ * Clear only a pending endpoint event while the driver still owns CFG0.
+ * After unbind, rollback must still reject a new event on either bus.
+ */
+static bool shiba_ram_ack_pme(struct shiba_host *h, struct pci_dev *ep)
+{
+	u32 saved = shiba_ep.baseline[SHIBA_EP_PMCSR / 4];
+	u32 expected = saved & ~PCI_PM_CTRL_PME_ENABLE;
+	u32 pm;
+
+	if (!shiba_runtime_owned(h) || (u16)saved != 0x4108 ||
+	    pci_read_config_dword(ep, SHIBA_EP_PMCSR, &pm) ||
+	    (pm & ~PCI_PM_CTRL_PME_STATUS) != expected)
+		return false;
+	if (!(pm & PCI_PM_CTRL_PME_STATUS))
+		return true;
+
+	/* PMESTATUS is W1C. Leave the adjacent data fields untouched. */
+	if (pci_write_config_word(ep, SHIBA_EP_PMCSR, (u16)pm) ||
+	    pci_read_config_dword(ep, SHIBA_EP_PMCSR, &pm) || pm != expected)
+		return false;
+	pr_info("station endpoint PME acknowledged cycle=%u\n", h->ram_stops + 1);
+	return true;
+}
+#endif
+
 #if defined(CONFIG_SHIBA_WLAN_CLIENT_PREFLIGHT) || defined(CONFIG_SHIBA_RAM_WLAN_RADIO)
 static void shiba_client_check_release(struct shiba_host *h, struct pci_dev *ep)
 {
@@ -1129,6 +1157,13 @@ static void shiba_client_check_release(struct shiba_host *h, struct pci_dev *ep)
 #endif
 	if (h->ram_attempts != h->ram_stops + 1 || h->ram_passes != h->ram_stops)
 		return;
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	if (!shiba_ram_ack_pme(h, ep)) {
+		h->ram_failed = true;
+		pr_err("station endpoint PME check failed cycle=%u\n", h->ram_stops + 1);
+		return;
+	}
+#endif
 	h->ram_passes++;
 #endif
 	WRITE_ONCE(shiba_client_released, true);

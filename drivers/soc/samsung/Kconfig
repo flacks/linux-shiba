@@ -844,6 +844,8 @@ config SHIBA_RAM_WLAN_REPEAT
 	  Allow seven post-wake PCIe starts instead of one. Each requires
 	  a complete station shutdown and a clean host stop on the previous
 	  enumeration. A failed stop or training attempt ends the test.
+	  After the radio drains, acknowledge a pending endpoint PME
+	  before unbind. A later event still fails the test.
 	  Use only on a temporary RAM boot with an isolated access point.
 
 config SHIBA_RAM_WLAN_ATTACH
