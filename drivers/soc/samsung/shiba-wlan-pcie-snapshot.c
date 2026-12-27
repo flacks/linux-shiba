@@ -189,6 +189,7 @@ static const struct file_operations shiba_wlan_match_fops;
 static const struct file_operations shiba_wlan_owned_layout_fops;
 static const struct file_operations shiba_wlan_owned_decode_fops;
 static const struct file_operations shiba_wlan_owned_chipid_fops;
+static const struct file_operations shiba_wlan_live_config_fops;
 static const struct file_operations shiba_wlan_port_timing_fops;
 static const struct file_operations shiba_wlan_link_state_fops;
 static const struct file_operations shiba_wlan_train_fops;
@@ -361,6 +362,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_owned_decode_fops);
 		debugfs_create_file("shiba-wlan-owned-chipid", 0200, NULL, NULL,
 				    &shiba_wlan_owned_chipid_fops);
+		debugfs_create_file("shiba-wlan-live-config", 0200, NULL, NULL,
+				    &shiba_wlan_live_config_fops);
 		debugfs_create_file("shiba-wlan-port-timing", 0200, NULL, NULL,
 				    &shiba_wlan_port_timing_fops);
 		debugfs_create_file("shiba-wlan-link-state", 0200, NULL, NULL,
@@ -742,6 +745,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_OWNED_LAYOUT,
 	SHIBA_WLAN_OWNED_DECODE,
 	SHIBA_WLAN_OWNED_CHIPID,
+	SHIBA_WLAN_LIVE_CONFIG,
 	SHIBA_WLAN_PORT_TIMING,
 	SHIBA_WLAN_LINK_STATE,
 	SHIBA_WLAN_TRAIN,
@@ -815,7 +819,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_EP_SCAN || action == SHIBA_WLAN_LIVE_SCAN ||
 	       action == SHIBA_WLAN_CLAIM || action == SHIBA_WLAN_MATCH ||
 	       action == SHIBA_WLAN_OWNED_LAYOUT || action == SHIBA_WLAN_OWNED_DECODE ||
-	       action == SHIBA_WLAN_OWNED_CHIPID ||
+	       action == SHIBA_WLAN_OWNED_CHIPID || action == SHIBA_WLAN_LIVE_CONFIG ||
 	       action == SHIBA_WLAN_PCI_EXT || action == SHIBA_WLAN_PCI_VC ||
 	       action == SHIBA_WLAN_SELECTOR || action == SHIBA_WLAN_PAGE ||
 	       action == SHIBA_WLAN_CHIPID || action == SHIBA_WLAN_EROM ||
@@ -917,6 +921,7 @@ struct shiba_phy_io {
 	bool owned_layout_test;
 	bool owned_decode_test;
 	bool owned_chipid_test;
+	bool live_config_test;
 	struct shiba_train_trace *match_trace;
 	bool rcb_test;
 	bool ep_intx_test;
@@ -5705,6 +5710,42 @@ static void shiba_cfg_report(const struct shiba_phy_io *regs, const struct shiba
 	}
 }
 
+static bool shiba_direct_config(const struct shiba_phy_io *regs)
+{
+	return regs && regs->live_config_test;
+}
+
+static void __iomem *shiba_config_base(struct shiba_phy_io *regs, bool child)
+{
+	return child ? regs->cfg : regs->bridge;
+}
+
+/* Calls under the PCI config lock cannot use sleeping GPIO or PMU
+ * helpers. Command and Bridge Control are checked against the exact
+ * setup step by shiba_config_sample(), including during rollback.
+ */
+static bool shiba_config_route(struct shiba_phy_io *regs)
+{
+	unsigned int i;
+
+	if (!regs->owned_chipid_test || regs->decode_pending || regs->bridge_decode ||
+	    readl(regs->elbi + SHIBA_APP_LTSSM_ENABLE) != 1 ||
+	    (readl(regs->elbi + SHIBA_PM_DSTATE) & 3) ||
+	    readl(regs->elbi + SHIBA_APP_XFER_PENDING) != 1 ||
+	    readl(regs->bridge + 0x8bc) ||
+	    readl(regs->bridge + PCI_CACHE_LINE_SIZE) != 0x00010000 ||
+	    readl(regs->bridge + PCI_PRIMARY_BUS) != SHIBA_CFG_BUSES ||
+	    readl(regs->bridge + PCI_MEMORY_BASE) ||
+	    readl(regs->outbound + 0x204) ||
+	    readl(regs->outbound + SHIBA_ATU_LAST_CTRL))
+		return false;
+	for (i = 0; i < ARRAY_SIZE(shiba_cfg_live); i++)
+		if (readl(regs->outbound + 4 * i) != shiba_cfg_live[i])
+			return false;
+	return readl(regs->bridge + SHIBA_EXP_CAP + PCI_EXP_LNKCTL) == SHIBA_CFG_LINK &&
+	       (readl(regs->elbi + SHIBA_RDLH_LINKUP) & 0x3f) == SHIBA_TRAIN_L0;
+}
+
 static int shiba_ep_read_word(void *ctx, u32 offset, u32 *value)
 {
 	return shiba_cfg_word(ctx, offset, value);
@@ -6864,7 +6905,9 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 						 request == SHIBA_WLAN_COMMON_CLOCK;
 			regs.pme_test = request == SHIBA_WLAN_PME;
 			regs.pci_vc_test = request == SHIBA_WLAN_PCI_VC;
-			regs.owned_chipid_test = request == SHIBA_WLAN_OWNED_CHIPID;
+			regs.live_config_test = request == SHIBA_WLAN_LIVE_CONFIG;
+			regs.owned_chipid_test = request == SHIBA_WLAN_OWNED_CHIPID ||
+						  regs.live_config_test;
 			regs.owned_decode_test = request == SHIBA_WLAN_OWNED_DECODE ||
 						 regs.owned_chipid_test;
 			regs.owned_layout_test = request == SHIBA_WLAN_OWNED_LAYOUT ||
@@ -7301,6 +7344,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_OWNED_LAYOUT:
 	case SHIBA_WLAN_OWNED_DECODE:
 	case SHIBA_WLAN_OWNED_CHIPID:
+	case SHIBA_WLAN_LIVE_CONFIG:
 	case SHIBA_WLAN_PCI_EXT:
 	case SHIBA_WLAN_PCI_VC:
 	case SHIBA_WLAN_PME:
@@ -7421,6 +7465,7 @@ restore_enable:
 			action == SHIBA_WLAN_OWNED_LAYOUT ? "pci-read " :
 			action == SHIBA_WLAN_OWNED_DECODE ? "pci-read " :
 			action == SHIBA_WLAN_OWNED_CHIPID ? "pci-read " :
+			action == SHIBA_WLAN_LIVE_CONFIG ? "pci-read " :
 			action == SHIBA_WLAN_PCI_EXT ? "pci-ext " :
 			action == SHIBA_WLAN_PCI_VC ? "pci-vc " :
 			action == SHIBA_WLAN_PME ? "pme " :
@@ -8090,6 +8135,7 @@ static bool shiba_decode_pending(const struct shiba_phy_io *regs)
 
 static int shiba_run_live_scan(enum shiba_wlan_action action, u64 value)
 {
+	bool direct = action == SHIBA_WLAN_LIVE_CONFIG;
 	bool match = action == SHIBA_WLAN_MATCH || action == SHIBA_WLAN_OWNED_LAYOUT;
 	int ret;
 
@@ -8101,21 +8147,26 @@ static int shiba_run_live_scan(enum shiba_wlan_action action, u64 value)
 	if (!ret && (!shiba_root.removed || !shiba_ep.removed))
 		ret = -EIO;
 	if (!ret)
-		pr_info("Live scan id=444414e4 class=02800003 cfg=256 reads=%u/%u setup=15/18 stop=ep/root buses=1/0 hw_writes=0 removed=1\n",
-			shiba_root.reads, shiba_ep.reads);
+		pr_info("Live scan id=444414e4 class=02800003 cfg=256 reads=%u/%u setup=15/18 stop=ep/root buses=1/0 hw_writes=%u removed=1\n",
+			shiba_root.reads, shiba_ep.reads,
+			shiba_config.stores[0] + shiba_config.stores[1]);
 	if (!ret && (action == SHIBA_WLAN_CLAIM || match))
 		pr_info("PCI claim window=60000000-605fffff bars=60400000/60000000/60500000 sizes=00010000/00400000/00100000 decode=0 mmap=0 released=3/1/1\n");
 	if (!ret && match)
 		pr_info("PCI match bars=60400004/60000004/6050000c writes=3/3 decode=0 restored=1\n");
 	if (!ret && action == SHIBA_WLAN_OWNED_LAYOUT)
 		pr_info("PCI owned layout=60506000 atu1=60000000/605fffff/60000000 enable=0/1/0 cmd=0/0 reads=88 restored=1\n");
-	if (!ret && (action == SHIBA_WLAN_OWNED_DECODE || action == SHIBA_WLAN_OWNED_CHIPID)) {
+	if (!ret && (action == SHIBA_WLAN_OWNED_DECODE || action == SHIBA_WLAN_OWNED_CHIPID ||
+		     direct)) {
 		pr_info("PCI claim window=60000000-605fffff bars=60400000/60000000/60500000 sizes=00010000/00400000/00100000 decode=cycle mmap=0 released=3/1/1\n");
 		pr_info("PCI match bars=60400004/60000004/6050000c writes=3/3 decode=cycle restored=1\n");
 		pr_info("PCI owned layout=60506000 atu1=60000000/605fffff/60000000 enable=0/1/0 cmd=cycle reads=120 restored=1\n");
 		pr_info("PCI owned decode ep=0/2/2/2/0 bridge=0/0/2/0/0 width=16 writes=4 restored=1\n");
-		if (action == SHIBA_WLAN_OWNED_CHIPID)
+		if (action == SHIBA_WLAN_OWNED_CHIPID || direct)
 			pr_info("PCI owned chipid=60034398 selector=18001000/18000000/18001000 addr=60400000 reads=1 writes=0 unmapped=1\n");
+		if (direct)
+			pr_info("PCI live config root=%u ep=%u pmcsr=0008/4108/4008/4108 w1c=0 undo=%u restored=1\n",
+				shiba_config.stores[0], shiba_config.stores[1], shiba_config.undos);
 	}
 	pci_unlock_rescan_remove();
 	return ret;
@@ -8138,6 +8189,12 @@ static int shiba_wlan_owned_chipid_set(void *unused, u64 value)
 	return shiba_run_live_scan(SHIBA_WLAN_OWNED_CHIPID, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_owned_chipid_fops, NULL, shiba_wlan_owned_chipid_set, "%llu\n");
+
+static int shiba_wlan_live_config_set(void *unused, u64 value)
+{
+	return shiba_run_live_scan(SHIBA_WLAN_LIVE_CONFIG, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_live_config_fops, NULL, shiba_wlan_live_config_set, "%llu\n");
 
 static int shiba_wlan_match_set(void *unused, u64 value)
 {

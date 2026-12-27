@@ -26,6 +26,8 @@ struct shiba_root_image {
 
 static struct shiba_root_image shiba_root, shiba_ep;
 
+#include "shiba-wlan-live-config.h"
+
 static bool shiba_root_word(int offset)
 {
 	switch (offset) {
@@ -178,7 +180,13 @@ static int shiba_root_read(struct pci_bus *bus, unsigned int devfn, int pos, int
 		return PCIBIOS_DEVICE_NOT_FOUND;
 	}
 	word = image->words[index];
-	if (shiba_live_io) {
+	if (shiba_config.active) {
+		if (!shiba_config_read(image, index * 4, &word)) {
+			shiba_root.failed = true;
+			pr_err("PCI config read failed bus %u offset %x\n", bus->number, pos);
+			return PCIBIOS_DEVICE_NOT_FOUND;
+		}
+	} else if (shiba_live_io) {
 		u32 raw;
 
 		if (shiba_live_read(shiba_live_io, image == &shiba_ep, index * 4, &raw) ||
@@ -196,8 +204,8 @@ static int shiba_root_read(struct pci_bus *bus, unsigned int devfn, int pos, int
 	return PCIBIOS_SUCCESSFUL;
 }
 
-/* Replay measured sizing masks in RAM. Each function's final request
- * belongs to pci_stop_dev(), which visits the endpoint first.
+/* Use the same exact sequence for RAM replay and live configuration.
+ * The last request belongs to pci_stop_dev(), endpoint first.
  */
 static int shiba_root_write(struct pci_bus *bus, unsigned int devfn, int pos, int size, u32 value)
 {
@@ -247,11 +255,20 @@ static int shiba_root_write(struct pci_bus *bus, unsigned int devfn, int pos, in
 		       bus->number, n + 1, pos, size);
 		return PCIBIOS_SET_FAILED;
 	}
-	shift = 8 * (pos & 3);
-	mask = size == 2 ? 0xffff : ~0U;
-	word = &image->words[pos / 4];
-	*word = (*word & ~(mask << shift)) | (requests[n].result << shift);
-	image->overlay[pos / 4] |= mask << shift;
+	if (shiba_config.active) {
+		if (!shiba_config_write(image, pos, size, value, requests[n].result)) {
+			shiba_root.failed = true;
+			pr_err("PCI config write failed bus %u write %u offset %x\n",
+			       bus->number, n + 1, pos);
+			return PCIBIOS_SET_FAILED;
+		}
+	} else {
+		shift = 8 * (pos & 3);
+		mask = size == 2 ? 0xffff : ~0U;
+		word = &image->words[pos / 4];
+		*word = (*word & ~(mask << shift)) | (requests[n].result << shift);
+		image->overlay[pos / 4] |= mask << shift;
+	}
 	image->writes++;
 	return PCIBIOS_SUCCESSFUL;
 }
@@ -272,6 +289,30 @@ static struct pci_ops shiba_root_ops = {
 	.write = shiba_root_write,
 	.remove_bus = shiba_scan_removed,
 };
+
+/* Re-read all captured fields before using the layout and after stop.
+ * The only persistent change allowed during the claims is PME disable.
+ */
+static bool shiba_config_verify(bool child, bool claims)
+{
+	struct shiba_root_image *image = child ? &shiba_ep : &shiba_root;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(image->words); i++) {
+		unsigned int off = i * 4;
+		u32 word, want = image->baseline[i];
+
+		if (!(child ? shiba_ep_word(off) : shiba_root_word(off)))
+			continue;
+		if (!child && off == PCI_CLASS_REVISION)
+			want |= PCI_CLASS_BRIDGE_PCI_NORMAL << 8;
+		if (child && claims && off == 0x4c)
+			want &= ~PCI_PM_CTRL_PME_ENABLE;
+		if (!shiba_config_read(image, off, &word) || word != want)
+			return false;
+	}
+	return true;
+}
 
 /* Suppress resourceN before device_add() creates sysfs attributes.
  * Never affect a function outside these temporary buses.
@@ -315,6 +356,9 @@ static int shiba_scan_child(struct pci_bus *bus, struct pci_dev *port, int domai
 	    pci_resource_len(dev, 0) != 0x10000 || pci_resource_len(dev, 2) != 0x400000 ||
 	    pci_resource_len(dev, 4) != 0x100000 || pci_resource_len(dev, PCI_ROM_RESOURCE))
 		return -EIO;
+	if (shiba_config.active && (shiba_config.stores[1] != 18 ||
+				    shiba_config.depth != 1 || !shiba_config_verify(true, true)))
+		return -EIO;
 	return claim ? shiba_claim_layout(port, dev, shiba_live_io) : 0;
 }
 
@@ -331,8 +375,9 @@ static int shiba_scan_locked(struct shiba_phy_io *regs, bool claim)
 	LIST_HEAD(resources);
 	int domain, ret = -EIO;
 
+	shiba_config = (struct shiba_config_state) { .active = shiba_direct_config(regs) };
 	if (!shiba_root.ready || paired != !!shiba_root.words[6] ||
-	    (regs && !paired) || (claim && !regs))
+	    (regs && !paired) || (claim && !regs) || (shiba_config.active && !claim))
 		return -ENODATA;
 	shiba_root.ready = false;
 	shiba_ep.ready = false;
@@ -367,6 +412,12 @@ static int shiba_scan_locked(struct shiba_phy_io *regs, bool claim)
 	shiba_root.bus = bus;
 	WRITE_ONCE(shiba_root.owner, current);
 	dev = pci_scan_single_device(bus, 0);
+	/* SERR and RRS were enabled during scanning. Restore both
+	 * before the live child route and memory layout checks.
+	 */
+	if (shiba_config.active && (shiba_config_restore(false) || shiba_config.stores[0] != 14 ||
+				    shiba_config.undos != 2 || !shiba_config_verify(false, false)))
+		shiba_root.failed = true;
 	if (dev && !shiba_root.failed && shiba_root.writes == 15 &&
 	    device_is_registered(&dev->dev) && !dev->driver && !dev->subordinate &&
 	    dev->vendor == 0x144d && dev->device == 0xa5a5 &&
@@ -379,6 +430,10 @@ static int shiba_scan_locked(struct shiba_phy_io *regs, bool claim)
 		ret = paired ? shiba_scan_child(bus, dev, domain, claim) : 0;
 	shiba_root.stopping = true;
 	pci_stop_root_bus(bus);
+	if (shiba_config.active && (shiba_config_restore(true) || shiba_config.undos != 3 ||
+				    !shiba_config_verify(true, false) ||
+				    !shiba_config_verify(false, false)))
+		shiba_root.failed = true;
 	WRITE_ONCE(shiba_root.owner, NULL);
 	shiba_live_io = NULL;
 	pci_remove_root_bus(bus);

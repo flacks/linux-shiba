@@ -209,6 +209,11 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The owned chip ID test repeats that cycle with a private
 	  BAR0 mapping for one ChipCommon read. Check the full ID
 	  and restore the selector. Unmap before releasing the BARs.
+	  A separate live configuration test forwards the measured
+	  PCI setup probes to DBI and CFG0 with decoding disabled.
+	  Check each readback, preserve pending wake events, restore
+	  setup controls and repeat the owned chip ID check. Keep
+	  MSI, driver binding and bus mastering disabled.
 	  The PCI extended test additionally requires ASPM support
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
@@ -237,9 +242,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  ChipCommon page through CFG0 and restores the original page.
 	  Check both words twice at each step with BARs unassigned.
 	  All endpoint writes require the observed capability chain.
-	  Leave I/O and bus mastering disabled. Only decode, chip ID,
-	  EROM pointer, router, router cores, core info, EROM1 and EROM2
-	  enable memory decoding. Sizing tests each word individually.
+	  Leave I/O and bus mastering disabled. Only the decode, chip
+	  ID and NCI cycles enable memory decoding. Sizing tests each
+	  word individually.
 	  Assignment writes only the three low words for the measured
 	  six MiB layout and verifies restoration in reverse order.
 	  The layout test also programs the Type 1 memory range and
