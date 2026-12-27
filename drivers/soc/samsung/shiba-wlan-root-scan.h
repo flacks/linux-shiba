@@ -272,7 +272,18 @@ static struct pci_ops shiba_root_ops = {
 	.remove_bus = shiba_scan_removed,
 };
 
-static int shiba_scan_child(struct pci_bus *bus, struct pci_dev *port, int domain)
+/* Suppress resourceN before device_add() creates sysfs attributes.
+ * Never affect a function outside these temporary buses.
+ */
+static void shiba_scan_no_mmap(struct pci_dev *dev)
+{
+	if (READ_ONCE(shiba_root.owner) == current && dev->bus == shiba_ep.bus &&
+	    dev->bus->ops == &shiba_root_ops)
+		dev->non_mappable_bars = 1;
+}
+DECLARE_PCI_FIXUP_HEADER(0x14e4, 0x4444, shiba_scan_no_mmap);
+
+static int shiba_scan_child(struct pci_bus *bus, struct pci_dev *port, int domain, bool claim)
 {
 	struct pci_bus *child;
 	struct pci_dev *dev;
@@ -303,14 +314,14 @@ static int shiba_scan_child(struct pci_bus *bus, struct pci_dev *port, int domai
 	    pci_resource_len(dev, 0) != 0x10000 || pci_resource_len(dev, 2) != 0x400000 ||
 	    pci_resource_len(dev, 4) != 0x100000 || pci_resource_len(dev, PCI_ROM_RESOURCE))
 		return -EIO;
-	return 0;
+	return claim ? shiba_claim_layout(port, dev) : 0;
 }
 
 /* Scan only function zero. Never enable driver binding. The snapshot
  * caller runs after isolation. The live caller takes the rescan lock
  * before both device locks and keeps the route up through stop.
  */
-static int shiba_scan_locked(struct shiba_phy_io *regs)
+static int shiba_scan_locked(struct shiba_phy_io *regs, bool claim)
 {
 	struct pci_host_bridge *host;
 	struct pci_bus *bus;
@@ -319,13 +330,28 @@ static int shiba_scan_locked(struct shiba_phy_io *regs)
 	LIST_HEAD(resources);
 	int domain, ret = -EIO;
 
-	if (!shiba_root.ready || paired != !!shiba_root.words[6] || (regs && !paired))
+	if (!shiba_root.ready || paired != !!shiba_root.words[6] ||
+	    (regs && !paired) || (claim && !regs))
 		return -ENODATA;
 	shiba_root.ready = false;
 	shiba_ep.ready = false;
+	if (claim) {
+		ret = request_resource(&iomem_resource, &shiba_aperture);
+		if (ret)
+			return ret;
+		pci_add_resource(&resources, &shiba_aperture);
+		if (list_empty(&resources)) {
+			ret = -ENOMEM;
+			goto release;
+		}
+		ret = -EIO;
+	}
 	bus = pci_create_root_bus(NULL, 0, &shiba_root_ops, NULL, &resources);
-	if (!bus)
-		return -ENODEV;
+	if (!bus) {
+		pci_free_resource_list(&resources);
+		ret = -ENODEV;
+		goto release;
+	}
 	if (regs) {
 		memcpy(shiba_root.baseline, shiba_root.words, sizeof(shiba_root.words));
 		shiba_root.baseline[2] = 1; /* Raw class and revision, checked at capture. */
@@ -349,7 +375,7 @@ static int shiba_scan_locked(struct shiba_phy_io *regs)
 	    dev->current_state == PCI_D0 && dev->config_rrs_sv && !dev->broken_intx_masking &&
 	    pci_resource_len(dev, 0) == 0x100000 &&
 	    pci_resource_len(dev, PCI_ROM_RESOURCE) == 0x10000)
-		ret = paired ? shiba_scan_child(bus, dev, domain) : 0;
+		ret = paired ? shiba_scan_child(bus, dev, domain, claim) : 0;
 	shiba_root.stopping = true;
 	pci_stop_root_bus(bus);
 	WRITE_ONCE(shiba_root.owner, NULL);
@@ -367,13 +393,17 @@ static int shiba_scan_locked(struct shiba_phy_io *regs)
 		       shiba_root.reads, shiba_ep.reads, shiba_root.writes, shiba_ep.writes,
 		       shiba_root.failed);
 	else if (regs)
-		return 0;
+		goto release;
 	else if (paired)
 		pr_info("EP scan id=444414e4 class=02800003 cfg=256 reads=%u/%u setup=15/18 stop=ep/root buses=1/0 hw_writes=0 removed=1\n",
 			shiba_root.reads, shiba_ep.reads);
 	else
 		pr_info("Root scan id=a5a5144d class=06040001 cfg=256 reads=%u setup=15 stop=1 hw_writes=0 removed=1\n",
 			shiba_root.reads);
+release:
+	if (claim && (shiba_aperture.child || shiba_aperture.parent != &iomem_resource ||
+		      release_resource(&shiba_aperture) || shiba_aperture.parent))
+		return -EIO;
 	return ret;
 }
 
@@ -382,7 +412,7 @@ static int shiba_root_enumerate(void)
 	int ret;
 
 	pci_lock_rescan_remove();
-	ret = shiba_scan_locked(NULL);
+	ret = shiba_scan_locked(NULL, false);
 	pci_unlock_rescan_remove();
 	return ret;
 }

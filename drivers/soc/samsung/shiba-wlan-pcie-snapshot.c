@@ -26,6 +26,7 @@
 #include <linux/soc/samsung/shiba.h>
 
 #ifdef CONFIG_SHIBA_WLAN_RELEASE_TEST
+#include "shiba-wlan-claim.h"
 #include "shiba-wlan-root-scan.h"
 #endif
 
@@ -183,6 +184,7 @@ static const struct file_operations shiba_wlan_root_setup_fops;
 static const struct file_operations shiba_wlan_root_scan_fops;
 static const struct file_operations shiba_wlan_ep_scan_fops;
 static const struct file_operations shiba_wlan_live_scan_fops;
+static const struct file_operations shiba_wlan_claim_fops;
 static const struct file_operations shiba_wlan_port_timing_fops;
 static const struct file_operations shiba_wlan_link_state_fops;
 static const struct file_operations shiba_wlan_train_fops;
@@ -345,6 +347,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_ep_scan_fops);
 		debugfs_create_file("shiba-wlan-live-scan", 0200, NULL, NULL,
 				    &shiba_wlan_live_scan_fops);
+		debugfs_create_file("shiba-wlan-claim", 0200, NULL, NULL,
+				    &shiba_wlan_claim_fops);
 		debugfs_create_file("shiba-wlan-port-timing", 0200, NULL, NULL,
 				    &shiba_wlan_port_timing_fops);
 		debugfs_create_file("shiba-wlan-link-state", 0200, NULL, NULL,
@@ -721,6 +725,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_ROOT_SCAN,
 	SHIBA_WLAN_EP_SCAN,
 	SHIBA_WLAN_LIVE_SCAN,
+	SHIBA_WLAN_CLAIM,
 	SHIBA_WLAN_PORT_TIMING,
 	SHIBA_WLAN_LINK_STATE,
 	SHIBA_WLAN_TRAIN,
@@ -792,6 +797,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_EXTCFG || action == SHIBA_WLAN_EXTCAPS ||
 	       action == SHIBA_WLAN_PCIE_CTL || action == SHIBA_WLAN_PCI_READ ||
 	       action == SHIBA_WLAN_EP_SCAN || action == SHIBA_WLAN_LIVE_SCAN ||
+	       action == SHIBA_WLAN_CLAIM ||
 	       action == SHIBA_WLAN_PCI_EXT || action == SHIBA_WLAN_PCI_VC ||
 	       action == SHIBA_WLAN_SELECTOR || action == SHIBA_WLAN_PAGE ||
 	       action == SHIBA_WLAN_CHIPID || action == SHIBA_WLAN_EROM ||
@@ -888,6 +894,7 @@ struct shiba_phy_io {
 	bool pci_vc_test;
 	bool ep_scan_test;
 	bool live_scan_test;
+	bool claim_test;
 	bool rcb_test;
 	bool ep_intx_test;
 	bool common_clock_test;
@@ -5647,7 +5654,7 @@ static int shiba_live_scan(struct shiba_phy_io *regs)
 	ret = shiba_cfg_check(regs, true, true);
 	if (ret)
 		return ret;
-	ret = shiba_scan_locked(regs);
+	ret = shiba_scan_locked(regs, regs->claim_test);
 	check = shiba_cfg_check(regs, true, true);
 	return ret ?: check;
 }
@@ -6746,7 +6753,8 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 						 request == SHIBA_WLAN_COMMON_CLOCK;
 			regs.pme_test = request == SHIBA_WLAN_PME;
 			regs.pci_vc_test = request == SHIBA_WLAN_PCI_VC;
-			regs.live_scan_test = request == SHIBA_WLAN_LIVE_SCAN;
+			regs.claim_test = request == SHIBA_WLAN_CLAIM;
+			regs.live_scan_test = request == SHIBA_WLAN_LIVE_SCAN || regs.claim_test;
 			regs.ep_scan_test = request == SHIBA_WLAN_EP_SCAN || regs.live_scan_test;
 			regs.pci_ext_test = request == SHIBA_WLAN_PCI_EXT || regs.pci_vc_test;
 			regs.pcie_ctl_test = regs.rcb_test || regs.ep_intx_test ||
@@ -7170,6 +7178,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_PCI_READ:
 	case SHIBA_WLAN_EP_SCAN:
 	case SHIBA_WLAN_LIVE_SCAN:
+	case SHIBA_WLAN_CLAIM:
 	case SHIBA_WLAN_PCI_EXT:
 	case SHIBA_WLAN_PCI_VC:
 	case SHIBA_WLAN_PME:
@@ -7285,6 +7294,7 @@ restore_enable:
 			action == SHIBA_WLAN_PCI_READ ? "pci-read " :
 			action == SHIBA_WLAN_EP_SCAN ? "pci-read " :
 			action == SHIBA_WLAN_LIVE_SCAN ? "pci-read " :
+			action == SHIBA_WLAN_CLAIM ? "pci-read " :
 			action == SHIBA_WLAN_PCI_EXT ? "pci-ext " :
 			action == SHIBA_WLAN_PCI_VC ? "pci-vc " :
 			action == SHIBA_WLAN_PME ? "pme " :
@@ -7947,7 +7957,7 @@ static int shiba_wlan_ep_scan_set(void *unused, u64 value)
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_ep_scan_fops, NULL, shiba_wlan_ep_scan_set, "%llu\n");
 
-static int shiba_wlan_live_scan_set(void *unused, u64 value)
+static int shiba_run_live_scan(enum shiba_wlan_action action, u64 value)
 {
 	int ret;
 
@@ -7955,14 +7965,27 @@ static int shiba_wlan_live_scan_set(void *unused, u64 value)
 	 * tears down both temporary buses before returning the route.
 	 */
 	pci_lock_rescan_remove();
-	ret = shiba_wlan_pci_trigger(SHIBA_WLAN_LIVE_SCAN, value);
+	ret = shiba_wlan_pci_trigger(action, value);
 	if (!ret && (!shiba_root.removed || !shiba_ep.removed))
 		ret = -EIO;
 	if (!ret)
 		pr_info("Live scan id=444414e4 class=02800003 cfg=256 reads=%u/%u setup=15/18 stop=ep/root buses=1/0 hw_writes=0 removed=1\n",
 			shiba_root.reads, shiba_ep.reads);
+	if (!ret && action == SHIBA_WLAN_CLAIM)
+		pr_info("PCI claim window=60000000-605fffff bars=60400000/60000000/60500000 sizes=00010000/00400000/00100000 decode=0 mmap=0 released=3/1/1\n");
 	pci_unlock_rescan_remove();
 	return ret;
+}
+
+static int shiba_wlan_claim_set(void *unused, u64 value)
+{
+	return shiba_run_live_scan(SHIBA_WLAN_CLAIM, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_claim_fops, NULL, shiba_wlan_claim_set, "%llu\n");
+
+static int shiba_wlan_live_scan_set(void *unused, u64 value)
+{
+	return shiba_run_live_scan(SHIBA_WLAN_LIVE_SCAN, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_live_scan_fops, NULL, shiba_wlan_live_scan_set, "%llu\n");
 

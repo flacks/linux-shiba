@@ -189,6 +189,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The live scan test checks each PCI read against the same
 	  paired captures with the link active. Keep all PCI writes
 	  in RAM. Remove both buses before closing the CFG0 route.
+	  The claim test reserves a 6 MiB aperture and checks the
+	  bridge window and three fixed BAR ranges in the PCI resource
+	  tree. Disable BAR mappings and release every reservation.
+	  Keep all PCI configuration writes in RAM.
 	  The PCI extended test additionally requires ASPM support
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
