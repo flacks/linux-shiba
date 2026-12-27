@@ -355,8 +355,11 @@ int shiba_ufs_check_freeze(void)
 		return -EBUSY;
 	}
 
-	/* Hold only device references. Allow background commands to run. */
-	msleep(1000);
+	/*
+	 * Hold only device references. Leave room for a complete five-second
+	 * writeback interval on the test phone and let commands run freely.
+	 */
+	msleep(6000);
 	if (shiba_ufs_sample(dev, &last)) {
 		pr_info("shiba-ufs: freezer exit not idle or unavailable\n");
 		return -EBUSY;
