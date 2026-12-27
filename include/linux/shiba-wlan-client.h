@@ -9,6 +9,10 @@ bool shiba_wlan_client_quiesce(struct pci_dev *ep, bool idle);
 void shiba_wlan_client_block_irq(struct pci_dev *ep);
 #ifdef CONFIG_SHIBA_WLAN_CLIENT_PREFLIGHT
 bool shiba_wlan_client_attached(struct pci_dev *ep);
+#elif defined(CONFIG_SHIBA_RAM_WLAN_RADIO)
+void shiba_wlan_client_irq(struct pci_dev *ep);
+#endif
+#if defined(CONFIG_SHIBA_WLAN_CLIENT_PREFLIGHT) || defined(CONFIG_SHIBA_RAM_WLAN_RADIO)
 bool shiba_wlan_client_released(void);
 #endif
 void shiba_wlan_client_end(struct pci_dev *ep);

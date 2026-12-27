@@ -83,8 +83,12 @@ bool shiba_wlan_client_quiesce(struct pci_dev *ep, bool idle)
 		return true;
 
 	drained = shiba_endpoint_drain(ep);
-	if (drained && shiba_master_off(ep->bus->self, PCI_COMMAND_MEMORY) && idle)
+	if (drained && shiba_master_off(ep->bus->self, PCI_COMMAND_MEMORY) && idle) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_RADIO
+		h->radio_drained = true;
+#endif
 		return true;
+	}
 
 	/* Close config and retain the host, parent domain and DHD DMA.
 	 * The offline config ops admit only the initial scan owner, which

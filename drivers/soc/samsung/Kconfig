@@ -355,8 +355,8 @@ config SHIBA_WLAN_MSI_PREFLIGHT
 
 config SHIBA_WLAN_CLIENT
 	bool "Shiba BCM4398 guarded runtime client" if !SHIBA_RAM_WLAN_TEST
-	default y if SHIBA_RAM_WLAN_ATTACH
-	depends on !SHIBA_RAM_WLAN_TEST || SHIBA_RAM_WLAN_ATTACH
+	default y if SHIBA_RAM_WLAN_ATTACH || SHIBA_RAM_WLAN_RADIO
+	depends on !SHIBA_RAM_WLAN_TEST || SHIBA_RAM_WLAN_ATTACH || SHIBA_RAM_WLAN_RADIO
 	depends on SHIBA_WLAN_MSI && SHIBA_BCM4398 && HAS_DMA
 	depends on !SHIBA_WLAN_DMA_PREFLIGHT && !BRCMFMAC && !BRCMSMAC
 	help
@@ -769,14 +769,14 @@ config SHIBA_RAM_S2IDLE_TEST
 	  the running architectural clock and cannot wake firmware sleep.
 
 config SHIBA_RAM_WLAN_PROFILE
-	bool "Allow PCI for the firmware-free Shiba RAM sleep test"
+	bool "Allow PCI for the Shiba RAM sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && PCI && PCI_MSI && PCI_QUIRKS && PCIEASPM
 	depends on !PCIEPORTBUS && !PCI_LOCKLESS_CONFIG && !PCI_ENDPOINT
 	depends on !USB_SUPPORT && !MODULES && !CPU_IDLE && !DEBUG_FS
 	depends on !NET || (SHIBA_BCM4398 && !INET && !IPV6 && !BRCMFMAC && !BRCMSMAC)
 	help
 	  Permit the PCI core alongside the read-only storage test. Only
-	  the BCM4398 attachment test uses the wireless stack. Keep the
+	  the BCM4398 client tests use the wireless stack. Keep the
 	  debugfs test controls and network protocols disabled.
 	  The Wi-Fi host also requires the device sleep profile.
 	  Leave disabled on any image that mounts a storage device.
@@ -807,8 +807,19 @@ config SHIBA_RAM_WLAN_RESOURCES
 	  disabled on both functions. No endpoint IRQ handler, firmware
 	  or device DMA transfer is involved.
 
+config SHIBA_RAM_WLAN_RADIO
+	bool "Start and stop BCM4398 firmware on both Shiba RAM link starts"
+	depends on SHIBA_RAM_WLAN_RESTART && HAS_DMA && SHIBA_BCM4398
+	depends on !PACKET
+	help
+	  Replace the attachment preflight with a real firmware start and
+	  stop before sleep and again after wake. Require child MSI delivery,
+	  a verified DMA drain and full PCIe teardown on each enumeration.
+	  Keep the station down. Supply firmware privately in the initramfs.
+
 config SHIBA_RAM_WLAN_ATTACH
 	def_bool y
+	depends on !SHIBA_RAM_WLAN_RADIO
 	depends on SHIBA_RAM_WLAN_RESTART && HAS_DMA && SHIBA_BCM4398
 	help
 	  Require one successful DHD preflight per enumeration. The
