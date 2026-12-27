@@ -338,15 +338,15 @@ config SHIBA_WLAN_MSI
 	  Stop the host before rebooting the temporary USB image.
 
 config SHIBA_WLAN_DMA_PREFLIGHT
-	bool "Shiba BCM4398 host DMA API qualification"
-	depends on SHIBA_WLAN_HOST && HAS_DMA && !SHIBA_RAM_WLAN_TEST
+	bool "Shiba BCM4398 host DMA API qualification" if !SHIBA_RAM_WLAN_TEST
+	depends on SHIBA_WLAN_HOST && HAS_DMA
 	help
 	  Enable explicit driver_override binding of a one-shot DMA API
 	  test. Keep bus mastering disabled and the endpoint unaware of
 	  all buffers. Unbind the test driver before inspecting chip_id.
 
 config SHIBA_WLAN_MSI_PREFLIGHT
-	bool "Shiba BCM4398 masked MSI vector preflight"
+	bool "Shiba BCM4398 masked MSI vector preflight" if !SHIBA_RAM_WLAN_TEST
 	depends on SHIBA_WLAN_MSI && SHIBA_WLAN_DMA_PREFLIGHT
 	help
 	  Test allocation and teardown of one masked MSI vector after the
@@ -787,7 +787,19 @@ config SHIBA_RAM_WLAN_RESTART
 	  Permit one more link training attempt after three timed wakes
 	  in the read-only RAM profile. The second attempt requires the
 	  PHY isolation register to retain bit 10 from the first cycle.
-	  No endpoint driver or endpoint DMA is involved.
+	  Endpoint resource checks require the separate option below.
+
+config SHIBA_RAM_WLAN_RESOURCES
+	bool "Check Shiba host DMA and a masked MSI vector on both link starts"
+	depends on SHIBA_RAM_WLAN_RESTART && HAS_DMA
+	select SHIBA_WLAN_DMA_PREFLIGHT
+	select SHIBA_WLAN_MSI_PREFLIGHT
+	help
+	  Bind shiba-wlan-dma once per enumeration in the RAM test. Require
+	  both checks to complete and release their resources before sleep
+	  and again on the link restarted after wake. Leave bus mastering
+	  disabled on both functions. No endpoint IRQ handler, firmware
+	  or device DMA transfer is involved.
 
 config SHIBA_RAM_S2IDLE_SUPPORTED
 	def_bool y

@@ -166,9 +166,29 @@ static int shiba_dma_preflight(struct pci_dev *ep)
 	return ret;
 }
 
+/* h->lock serializes probe with link teardown. Consume a failed attempt
+ * too. Only the RAM test can enumerate a second time after a clean stop.
+ */
+static bool shiba_dma_begin(struct shiba_host *h, struct pci_dev *ep)
+{
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+	if (h->ram_stops != (unsigned int)h->ram_restarted ||
+	    h->ram_attempts != h->ram_stops || h->ram_passes != h->ram_stops ||
+	    h->msg_owner || h->msg_failed || !shiba_dma_topology(&ep->dev, h->link.port->of_node))
+		return false;
+	h->ram_attempts++;
+#else
+	static bool attempted;
+
+	if (attempted || !shiba_dma_topology(&ep->dev, h->link.port->of_node))
+		return false;
+	attempted = true;
+#endif
+	return true;
+}
+
 static int shiba_dma_probe(struct pci_dev *ep, const struct pci_device_id *id)
 {
-	static bool attempted;
 	struct shiba_host *h;
 	struct device *parent;
 	int ret = -ENODEV;
@@ -193,9 +213,7 @@ static int shiba_dma_probe(struct pci_dev *ep, const struct pci_device_id *id)
 		return -EBUSY;
 	if (h->online && !h->closing && h->child == ep->bus &&
 	    h->root == ep->bus->self->bus && h->root->ops == &shiba_host_ops &&
-	    h->link.port == parent && !ep->bus->self->driver && !attempted &&
-	    shiba_dma_topology(&ep->dev, parent->of_node)) {
-		attempted = true;
+	    h->link.port == parent && !ep->bus->self->driver && shiba_dma_begin(h, ep)) {
 		ret = shiba_dma_preflight(ep);
 #ifdef CONFIG_SHIBA_WLAN_MSI_PREFLIGHT
 		if (!ret)
@@ -204,6 +222,10 @@ static int shiba_dma_probe(struct pci_dev *ep, const struct pci_device_id *id)
 			ret = -EIO;
 		if (ret)
 			dev_err(&ep->dev, "masked vector preflight failed (%d)\n", ret);
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+		else
+			h->ram_passes++;
+#endif
 #endif
 	}
 	mutex_unlock(&h->lock);

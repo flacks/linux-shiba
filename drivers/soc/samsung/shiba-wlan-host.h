@@ -60,6 +60,10 @@ struct shiba_host {
 #ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
 	bool ram_restarted;
 #endif
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+	unsigned int ram_attempts;
+	unsigned int ram_passes;
+#endif
 };
 
 /* The setup and stop paths use the same bounded config transactions as
@@ -561,6 +565,12 @@ static bool shiba_host_active(struct shiba_host *h)
  */
 static bool shiba_ram_host_off(struct shiba_host *h)
 {
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+	/* Check after teardown, even on a skipped or failed preflight. */
+	if (h->ram_passes != 1U + h->ram_restarted || h->ram_attempts != h->ram_passes ||
+	    h->msg_owner || h->msg_failed)
+		return false;
+#endif
 	return IS_ENABLED(CONFIG_SHIBA_WLAN_MSI) && !h->closing && !shiba_host_active(h) &&
 	       !h->root && !h->child && !h->reserved && !h->bridge && !h->atu && !h->selector &&
 	       !h->staged && !h->bars && !h->link.port && !h->link.ufs && !h->link.stop_error &&
@@ -574,6 +584,10 @@ static bool shiba_ram_host_idle(struct device *dev, struct shiba_host *h)
 {
 	u32 word;
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+	if (h->ram_passes != h->ram_stops)
+		return false;
+#endif
 	return h->ram_stops && shiba_ram_host_off(h) &&
 	       !irq_find_matching_host(dev->of_node, DOMAIN_BUS_PCI_MSI) &&
 	       !shiba_wlan_check(to_platform_device(dev), &word) &&
