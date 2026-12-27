@@ -181,6 +181,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  both Command words to stay clear around each pair.
 	  No bus registration, scan, configuration writes through PCI
 	  or DMA.
+	  The PCI extended test additionally requires ASPM support
+	  disabled at boot. Find L1 PM Substates, Resizable BAR and
+	  Data Link Feature on both private buses. Verify each header
+	  against the measured sequence and skip serial numbers.
 	  The separate PME test requires both measured D0 profiles.
 	  Disable and restore endpoint PME with two CFG0 halfword
 	  writes, keeping the wake status bit zero in both writes.
