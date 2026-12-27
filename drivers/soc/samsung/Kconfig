@@ -390,6 +390,17 @@ config SHIBA_WLAN_AWAKE_TEST
 	  stop or training attempt ends the test. Keep suspend disabled.
 	  Use only with the matching restartable DHD client.
 
+config SHIBA_WLAN_FREEZER_TEST
+	bool "Exercise the task freezer between Shiba WLAN lifetimes"
+	depends on SHIBA_WLAN_AWAKE_TEST && SHIBA_DEVELOPMENT_UNLOCK
+	depends on PM && !PM_SLEEP && !HOTPLUG_CPU && !CGROUP_FREEZER
+	select FREEZER
+	help
+	  Exercise the two task-freezing stages used by suspend on a USB
+	  trial with the installed root. Require a verified radio shutdown
+	  before freezing and a clean thaw before link retraining. This
+	  does not enable device suspend, CPU hotplug or system sleep.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y
