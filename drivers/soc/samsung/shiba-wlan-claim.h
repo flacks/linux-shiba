@@ -15,7 +15,7 @@ static int shiba_match_bars(struct shiba_phy_io *regs, struct pci_dev *dev);
 
 /* The match tests program the three low BAR words. The owned layout
  * and decode tests also cycle the bridge and translation window. Only
- * the decode test enables memory. Driver mappings remain unavailable.
+ * the ChipCommon test maps a BAR, privately and within the claims.
  */
 static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev,
 			      struct shiba_phy_io *regs)

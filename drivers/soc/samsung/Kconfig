@@ -206,6 +206,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  Keep bus mastering off and leave BAR memory unmapped.
 	  If either command cannot be restored, retain the exclusive
 	  host aperture until reboot.
+	  The owned chip ID test repeats that cycle with a private
+	  BAR0 mapping for one ChipCommon read. Check the full ID
+	  and restore the selector. Unmap before releasing the BARs.
 	  The PCI extended test additionally requires ASPM support
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
