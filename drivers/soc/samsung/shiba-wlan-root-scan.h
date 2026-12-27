@@ -7,6 +7,7 @@
  */
 struct shiba_phy_io;
 static struct shiba_phy_io *shiba_live_io;
+static bool shiba_decode_pending(const struct shiba_phy_io *regs);
 static int shiba_live_read(struct shiba_phy_io *regs, bool child, u32 offset, u32 *value);
 
 struct shiba_root_image {
@@ -401,6 +402,13 @@ static int shiba_scan_locked(struct shiba_phy_io *regs, bool claim)
 		pr_info("Root scan id=a5a5144d class=06040001 cfg=256 reads=%u setup=15 stop=1 hw_writes=0 removed=1\n",
 			shiba_root.reads);
 release:
+	/* Keep the exclusive parent until reboot if either command
+	 * could still decode memory after both close attempts.
+	 */
+	if (claim && shiba_decode_pending(regs)) {
+		pr_err("PCI memory decode unconfirmed, keeping aperture until reboot\n");
+		return -EIO;
+	}
 	if (claim && (shiba_aperture.child || shiba_aperture.parent != &iomem_resource ||
 		      release_resource(&shiba_aperture) || shiba_aperture.parent))
 		return -EIO;

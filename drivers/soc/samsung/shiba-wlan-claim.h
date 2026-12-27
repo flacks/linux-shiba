@@ -13,9 +13,9 @@ static struct resource shiba_aperture = {
 struct shiba_phy_io;
 static int shiba_match_bars(struct shiba_phy_io *regs, struct pci_dev *dev);
 
-/* The match tests program the three low BAR words. Only the owned
- * layout test also cycles the bridge and translation window.
- * Keep decoding disabled and driver mappings unavailable.
+/* The match tests program the three low BAR words. The owned layout
+ * and decode tests also cycle the bridge and translation window. Only
+ * the decode test enables memory. Driver mappings remain unavailable.
  */
 static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev,
 			      struct shiba_phy_io *regs)
