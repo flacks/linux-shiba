@@ -25,6 +25,9 @@ static struct shiba_config_state {
 	unsigned int undos;
 	bool active;
 	bool pme;
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	bool pme_child;
+#endif
 	bool client_drained;
 } shiba_config;
 
@@ -42,10 +45,17 @@ static u32 shiba_ep_command_status(u32 word)
 /* Sticky failure on a pending wake, even if it first appears during
  * rollback. Exclude only the W1C bit when checking a rollback value.
  */
-static u32 shiba_config_pm(u32 word)
+static u32 shiba_config_pm(u32 word, bool child)
 {
-	if (word & PCI_PM_CTRL_PME_STATUS)
+	if (word & PCI_PM_CTRL_PME_STATUS) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+		if (!shiba_config.pme)
+			shiba_config.pme_child = child;
+#else
+		(void)child;
+#endif
 		shiba_config.pme = true;
+	}
 	return word & ~PCI_PM_CTRL_PME_STATUS;
 }
 
@@ -64,13 +74,13 @@ static bool shiba_config_sample(bool child, unsigned int off, u32 *value, bool u
 	    ((child || off != PCI_INTERRUPT_LINE) &&
 	     readl(root + PCI_INTERRUPT_LINE) != shiba_root.words[PCI_INTERRUPT_LINE / 4]) ||
 	    ((child || off != 0x8c) && readl(root + 0x8c) != shiba_root.words[0x8c / 4]) ||
-	    shiba_config_pm(readl(root + 0x44)) != 8)
+	    shiba_config_pm(readl(root + 0x44), false) != 8)
 		return false;
 	if (child && (readl(base) != 0x444414e4 ||
 		      (off != PCI_COMMAND &&
 		       shiba_ep_command_status(readl(base + PCI_COMMAND)) !=
 			       shiba_ep.words[PCI_COMMAND / 4]) ||
-		      (off != 0x4c && shiba_config_pm(readl(base + 0x4c)) !=
+		      (off != 0x4c && shiba_config_pm(readl(base + 0x4c), true) !=
 				      shiba_ep.words[0x4c / 4])))
 		return false;
 
@@ -78,7 +88,7 @@ static bool shiba_config_sample(bool child, unsigned int off, u32 *value, bool u
 	if (child && off == PCI_COMMAND)
 		*value = shiba_ep_command_status(*value);
 	if (off == (child ? 0x4c : 0x44))
-		*value = shiba_config_pm(*value);
+		*value = shiba_config_pm(*value, child);
 	return shiba_config_route(shiba_live_io) && (undo || !shiba_config.pme);
 }
 
@@ -183,27 +193,55 @@ static int shiba_config_restore(bool child)
 		struct shiba_config_change *entry = &shiba_config.changes[shiba_config.depth - 1];
 		unsigned int index = entry->pos / 4, shift = (entry->pos & 2) * 8;
 		u32 orig = image->baseline[index], first, second;
+		const char *reason = NULL;
 		int attempt;
 
-		if (entry->child != child)
+		if (entry->child != child) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+			pr_err("station config failed stage=wrong-owner bus=%u offset=%x\n",
+			       child, entry->pos);
+#endif
 			return -EIO;
+		}
 		for (attempt = 0; attempt < 2; attempt++) {
 			if (attempt)
 				ret = -EIO;
 			if (!shiba_config_sample(child, index * 4, &first, true) ||
-			    !shiba_config_sample(child, index * 4, &second, true) ||
-			    first != second)
+			    !shiba_config_sample(child, index * 4, &second, true)) {
+				reason = reason ?: "sample";
 				continue;
+			}
+			if (first != second) {
+				reason = reason ?: "unstable";
+				continue;
+			}
 			if (first == orig)
 				break;
-			if (first != entry->target || entry->restores >= 2)
+			if (first != entry->target) {
+				reason = reason ?: "foreign";
 				continue;
+			}
+			if (entry->restores >= 2) {
+				reason = reason ?: "exhausted";
+				continue;
+			}
 			entry->restores++;
 			shiba_config_store(child, entry->pos, entry->width, orig >> shift);
 			shiba_config.undos++;
-			if (shiba_config_sample(child, index * 4, &first, true) && first == orig)
+			if (!shiba_config_sample(child, index * 4, &first, true)) {
+				reason = reason ?: "readback";
+				continue;
+			}
+			if (first == orig)
 				break;
+			reason = reason ?: (first == entry->target ? "dropped" : "changed");
 		}
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+		/* Report the first failure only after the existing retry. */
+		if (reason)
+			pr_err("station config failed stage=%s bus=%u offset=%x\n",
+			       reason, child, entry->pos);
+#endif
 		if (attempt == 2) {
 			pr_err("PCI config restore failed bus %u offset %x\n", child, entry->pos);
 			return -EIO;
@@ -211,6 +249,10 @@ static int shiba_config_restore(bool child)
 		image->words[index] = orig;
 		shiba_config.depth--;
 	}
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	if (shiba_config.pme)
+		pr_err("station config failed stage=pme bus=%u\n", shiba_config.pme_child);
+#endif
 	return shiba_config.pme ? -EAGAIN : ret;
 }
 
