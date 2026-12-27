@@ -325,6 +325,19 @@ static void shiba_scan_no_mmap(struct pci_dev *dev)
 }
 DECLARE_PCI_FIXUP_HEADER(0x14e4, 0x4444, shiba_scan_no_mmap);
 
+#ifdef CONFIG_SHIBA_WLAN_CLIENT
+/* pci_scan_single_device() creates mmap attributes before returning.
+ * Hide the port's internal BAR before we can validate its sizing.
+ */
+static void shiba_port_no_mmap(struct pci_dev *dev)
+{
+	if (READ_ONCE(shiba_root.owner) == current && dev->bus == shiba_root.bus &&
+	    dev->bus->ops == &shiba_root_ops && !dev->devfn)
+		dev->non_mappable_bars = 1;
+}
+DECLARE_PCI_FIXUP_HEADER(0x144d, 0xa5a5, shiba_port_no_mmap);
+#endif
+
 static int shiba_scan_child(struct pci_bus *bus, struct pci_dev *port, int domain, bool claim)
 {
 	struct pci_bus *child;

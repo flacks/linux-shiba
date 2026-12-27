@@ -25,7 +25,19 @@ static struct shiba_config_state {
 	unsigned int undos;
 	bool active;
 	bool pme;
+	bool client_drained;
 } shiba_config;
+
+/* The live endpoint can still assert its read-only INTx indication
+ * after MSI is disabled. Ignore only that status bit while dismantling
+ * a drained client. Keep all command, error and port checks exact.
+ */
+static u32 shiba_ep_command_status(u32 word)
+{
+	if (shiba_config.client_drained)
+		word &= ~(PCI_STATUS_INTERRUPT << 16);
+	return word;
+}
 
 /* Sticky failure on a pending wake, even if it first appears during
  * rollback. Exclude only the W1C bit when checking a rollback value.
@@ -56,12 +68,15 @@ static bool shiba_config_sample(bool child, unsigned int off, u32 *value, bool u
 		return false;
 	if (child && (readl(base) != 0x444414e4 ||
 		      (off != PCI_COMMAND &&
-		       readl(base + PCI_COMMAND) != shiba_ep.words[PCI_COMMAND / 4]) ||
+		       shiba_ep_command_status(readl(base + PCI_COMMAND)) !=
+			       shiba_ep.words[PCI_COMMAND / 4]) ||
 		      (off != 0x4c && shiba_config_pm(readl(base + 0x4c)) !=
 				      shiba_ep.words[0x4c / 4])))
 		return false;
 
 	*value = readl(base + off);
+	if (child && off == PCI_COMMAND)
+		*value = shiba_ep_command_status(*value);
 	if (off == (child ? 0x4c : 0x44))
 		*value = shiba_config_pm(*value);
 	return shiba_config_route(shiba_live_io) && (undo || !shiba_config.pme);

@@ -3565,7 +3565,13 @@ static int shiba_cfg_readback(struct shiba_phy_io *regs, u32 offset, u32 *word,
 	ret = layout ? shiba_atu_check(regs, layout) : shiba_cfg_check(regs, true, true);
 	if (ret)
 		return ret;
-	return *word == ~0U ? -ENODEV : 0;
+	if (*word == ~0U)
+		return -ENODEV;
+#ifdef CONFIG_SHIBA_WLAN_CLIENT
+	if (offset == PCI_COMMAND && regs == shiba_live_io)
+		*word = shiba_ep_command_status(*word);
+#endif
+	return 0;
 }
 
 static int shiba_cfg_word(struct shiba_phy_io *regs, u32 offset, u32 *word)

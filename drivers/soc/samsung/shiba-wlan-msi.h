@@ -181,20 +181,15 @@ static bool shiba_wlan_msi_check(struct shiba_wlan_msi *msi, struct pci_dev *ep)
 	return true;
 }
 
-/* Call after endpoint IRQ/vector release and PCI bus removal. A live
- * mapping still needs the domain and DBI access for its mask/ack paths.
+/* Stop nested delivery before freeing a child vector or its domain.
+ * The ELBI parent is shared. Never disable the complete line.
  */
-static int shiba_wlan_msi_stop(struct shiba_wlan_msi *msi)
+static int shiba_wlan_msi_gate(struct shiba_wlan_msi *msi)
 {
 	struct dw_pcie_rp *pp = &msi->pci.pp;
 	void __iomem *dbi = msi->pci.dbi_base;
 	unsigned int attempt;
 	int ret = 0;
-
-	if (!pp->irq_domain)
-		return 0;
-	if (test_bit(0, pp->msi_irq_in_use) || irq_find_mapping(pp->irq_domain, 0))
-		return -EBUSY;
 
 	/* Retry a lost store once, but never report a clean shutdown after
 	 * a failed readback. The shared line must remain usable by peers.
@@ -212,6 +207,24 @@ static int shiba_wlan_msi_stop(struct shiba_wlan_msi *msi)
 			ret = -EIO;
 		}
 	}
+	return ret;
+}
+
+/* Call after endpoint IRQ/vector release and PCI bus removal. A live
+ * mapping still needs the domain and DBI access for its mask/ack paths.
+ */
+static int shiba_wlan_msi_stop(struct shiba_wlan_msi *msi)
+{
+	struct dw_pcie_rp *pp = &msi->pci.pp;
+	void __iomem *dbi = msi->pci.dbi_base;
+	int ret;
+
+	if (!pp->irq_domain)
+		return 0;
+	if (test_bit(0, pp->msi_irq_in_use) || irq_find_mapping(pp->irq_domain, 0))
+		return -EBUSY;
+
+	ret = shiba_wlan_msi_gate(msi);
 	/* free_irq() waits for our handler before the domain disappears. */
 	free_irq(pp->irq, msi);
 	dw_pcie_free_msi(pp);
@@ -220,7 +233,8 @@ static int shiba_wlan_msi_stop(struct shiba_wlan_msi *msi)
 		shiba_msi_restore(msi);
 		ret = -EIO;
 	}
-	if (!shiba_msi_ready(msi) || READ_ONCE(msi->event) ||
+	if (!shiba_msi_ready(msi) ||
+	    (!IS_ENABLED(CONFIG_SHIBA_WLAN_CLIENT) && READ_ONCE(msi->event)) ||
 	    readl(dbi + PCIE_MSI_ADDR_LO) != msi->old_lo ||
 	    readl(dbi + PCIE_MSI_ADDR_HI) != msi->old_hi ||
 	    readl(dbi + PCIE_MSI_INTR0_MASK) != msi->old_mask)

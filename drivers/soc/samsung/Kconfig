@@ -318,7 +318,7 @@ config SHIBA_WLAN_RELEASE_TEST
 config SHIBA_WLAN_HOST
 	bool "Shiba persistent Wi-Fi PCI host qualification"
 	depends on SHIBA_WLAN_RELEASE_TEST && !PCIEPORTBUS && !MODULES
-	depends on !WLAN && !SUSPEND && !PCI_LOCKLESS_CONFIG
+	depends on (!WLAN || SHIBA_BCM4398) && !SUSPEND && !PCI_LOCKLESS_CONFIG
 	help
 	  Replace the one-shot snapshot controls with a channel 1 host.
 	  Use driver_override and drivers_probe only on 13120000.pcie.
@@ -351,6 +351,24 @@ config SHIBA_WLAN_MSI_PREFLIGHT
 	  Test allocation and teardown of one masked MSI vector after the
 	  host DMA API test. Keep both bus masters disabled and never
 	  request a child interrupt handler. No firmware or WLAN driver.
+
+config SHIBA_WLAN_CLIENT
+	bool "Shiba BCM4398 guarded runtime client"
+	depends on SHIBA_WLAN_MSI && SHIBA_BCM4398 && HAS_DMA
+	depends on !SHIBA_WLAN_DMA_PREFLIGHT && !BRCMFMAC && !BRCMSMAC
+	help
+	  Allow the explicitly opted-in BCM4398 driver to claim the radio
+	  once. Until it does so, the host forbids all client writes.
+	  This experimental profile can enable DMA and one endpoint MSI.
+
+config SHIBA_WLAN_CLIENT_PREFLIGHT
+	bool "Exercise Shiba DHD attachment without firmware or endpoint DMA"
+	depends on SHIBA_WLAN_CLIENT
+	help
+	  Accept only the explicit preflight request. Exercise DHD's
+	  attach and MSI handlers and unwind before enabling endpoint
+	  bus mastering. Linux enables the upstream bridge during probe.
+	  Firmware loading and ordinary station activation are disabled.
 
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"

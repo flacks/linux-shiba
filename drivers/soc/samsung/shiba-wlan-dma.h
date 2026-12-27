@@ -54,6 +54,7 @@ static bool shiba_dma_idle(struct pci_dev *ep)
 	       cmd == PCI_COMMAND_MEMORY;
 }
 
+#ifdef CONFIG_SHIBA_WLAN_DMA_PREFLIGHT
 static int shiba_dma_width(dma_addr_t addr, unsigned int *bits)
 {
 	/* A zero DMA address cannot be distinguished from a DHD map error. */
@@ -215,5 +216,6 @@ static struct pci_driver shiba_dma_driver = {
 	.probe = shiba_dma_probe,
 };
 builtin_pci_driver(shiba_dma_driver);
+#endif /* CONFIG_SHIBA_WLAN_DMA_PREFLIGHT */
 
 #endif
