@@ -60,7 +60,10 @@ struct shiba_host {
 	unsigned int ram_stops;
 	unsigned int ram_prepares;
 #endif
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	unsigned int ram_restarted;
+	bool ram_failed;
+#elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)
 	bool ram_restarted;
 #endif
 #if defined(CONFIG_SHIBA_RAM_WLAN_RESOURCES) || defined(CONFIG_SHIBA_RAM_WLAN_ATTACH) || \
@@ -591,11 +594,19 @@ static bool shiba_host_active(struct shiba_host *h)
 }
 
 #ifdef CONFIG_SHIBA_RAM_WLAN_TEST
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+#define SHIBA_RAM_LINK_CYCLES 8U
+#endif
+
 /* No clock or MMIO access from .prepare. The shared UFS supplier may
  * enter device sleep as soon as the preparation pass completes.
  */
 static bool shiba_ram_host_off(struct shiba_host *h)
 {
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	if (h->ram_failed || h->ram_restarted >= SHIBA_RAM_LINK_CYCLES)
+		return false;
+#endif
 #if defined(CONFIG_SHIBA_RAM_WLAN_RESOURCES) || defined(CONFIG_SHIBA_RAM_WLAN_ATTACH) || \
 	defined(CONFIG_SHIBA_RAM_WLAN_RADIO)
 	/* Check after teardown, even on a skipped or failed preflight. */
@@ -685,7 +696,7 @@ static int shiba_host_train(struct device *dev, struct shiba_host *h)
 
 	ret = shiba_wlan_link_start(to_platform_device(dev), &h->link);
 	if (ret)
-		return ret;
+		goto out;
 #ifdef CONFIG_SHIBA_WLAN_MSI
 	/* PCI discovers the MSI domain when the host bridge is registered. */
 	ret = shiba_wlan_msi_start(to_platform_device(dev), &h->msi,
@@ -713,6 +724,11 @@ cleanup:
 	} else {
 		dev_info(dev, "BCM4398 online, PCI memory enabled, bus mastering disabled\n");
 	}
+out:
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	if (ret)
+		h->ram_failed = true;
+#endif
 	return ret;
 }
 
@@ -735,12 +751,20 @@ static int shiba_host_start(struct device *dev, struct shiba_host *h)
  */
 static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 {
-	if (h->ram_restarted || h->ram_stops != 1 || h->ram_prepares != 5 ||
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	if (h->ram_restarted >= SHIBA_RAM_LINK_CYCLES - 1)
+		return -EBUSY;
+#else
+	if (h->ram_restarted)
+		return -EBUSY;
+#endif
+	if (h->ram_stops != 1U + h->ram_restarted || h->ram_prepares != 5 ||
 	    !shiba_ram_wakes_ready() || pcie_aspm_support_enabled() ||
 	    !shiba_ram_host_idle(dev, h))
 		return -EBUSY;
 
-	h->ram_restarted = true;
+	/* Consume the attempt before clearing any previous proof or training. */
+	h->ram_restarted = h->ram_stops;
 #if defined(CONFIG_SHIBA_RAM_WLAN_ATTACH) || defined(CONFIG_SHIBA_RAM_WLAN_RADIO)
 	/* Only a verified stop can rearm the client. The old MSI handler
 	 * and PCI devices are gone. Require fresh evidence on the new bus.
@@ -799,6 +823,13 @@ static ssize_t link_store(struct device *dev, struct device_attribute *attr,
 #ifdef CONFIG_SHIBA_RAM_WLAN_TEST
 		if (!ret && !shiba_ram_host_off(h))
 			ret = -EBUSY;
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+		/* A retry may finish physical cleanup but cannot earn a pass. */
+		if (!ret && h->ram_stops != h->ram_restarted)
+			ret = -EBUSY;
+		if (ret)
+			h->ram_failed = true;
+#endif
 		if (!ret)
 			h->ram_stops++;
 #ifdef CONFIG_SHIBA_RAM_WLAN_RADIO
@@ -990,6 +1021,10 @@ int shiba_wlan_client_begin(struct pci_dev *ep)
 	    h->ram_attempts != h->ram_stops || h->ram_passes != h->ram_stops ||
 	    READ_ONCE(shiba_client_released))
 		goto unlock;
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	if (h->ram_failed || h->ram_restarted >= SHIBA_RAM_LINK_CYCLES)
+		goto unlock;
+#endif
 #ifdef CONFIG_SHIBA_RAM_WLAN_RADIO
 	if (h->master_attempted || h->radio_drained || h->radio_irq)
 		goto unlock;
@@ -1087,6 +1122,11 @@ static void shiba_client_check_release(struct shiba_host *h, struct pci_dev *ep)
 	    ctl != SHIBA_EP_OFF)
 		return;
 #if defined(CONFIG_SHIBA_RAM_WLAN_ATTACH) || defined(CONFIG_SHIBA_RAM_WLAN_RADIO)
+#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+	if (h->ram_failed || h->ram_stops != h->ram_restarted ||
+	    h->ram_restarted >= SHIBA_RAM_LINK_CYCLES)
+		return;
+#endif
 	if (h->ram_attempts != h->ram_stops + 1 || h->ram_passes != h->ram_stops)
 		return;
 	h->ram_passes++;

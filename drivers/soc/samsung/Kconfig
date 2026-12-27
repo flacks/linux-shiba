@@ -837,6 +837,15 @@ config SHIBA_RAM_WLAN_STATION
 	  Exercise association on each radio start. Disconnect the station
 	  and bring the interface down before each radio shutdown.
 
+config SHIBA_RAM_WLAN_REPEAT
+	bool "Repeat the Shiba RAM station test after wake"
+	depends on SHIBA_RAM_WLAN_STATION
+	help
+	  Allow seven post-wake PCIe starts instead of one. Each requires
+	  a complete station shutdown and a clean host stop on the previous
+	  enumeration. A failed stop or training attempt ends the test.
+	  Use only on a temporary RAM boot with an isolated access point.
+
 config SHIBA_RAM_WLAN_ATTACH
 	def_bool y
 	depends on !SHIBA_RAM_WLAN_RADIO
