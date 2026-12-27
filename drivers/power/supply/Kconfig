@@ -459,6 +459,15 @@ config BATTERY_MAX17042
 
 	  Driver can be build as a module (max17042_battery).
 
+config SHIBA_MAX77759_GAUGE
+	bool "Read-only Pixel 8 MAX77759 fuel gauge"
+	depends on BATTERY_MAX17042=y && SHIBA_HSI2C11_TRANSFERS
+	help
+	  Allow a shiba-max77759-ro I2C client on the Pixel 8 development
+	  kernel. Inspect the running gauge using the stock model and shunt.
+	  Create the client explicitly at address 0x36 on HSI2C11.
+	  Leave charge control, interrupts and alert settings alone.
+
 config BATTERY_MAX1720X
 	tristate "Maxim MAX17201/MAX17205 Fuel Gauge"
 	depends on I2C
