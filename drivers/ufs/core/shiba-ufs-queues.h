@@ -193,6 +193,9 @@ release:
 		     memcmp(initial, &drained, sizeof(drained))))
 		ret = -EBUSY;
 
+	if (!ret)
+		ret = shiba_ufs_retained_trial(hba);
+
 	/* SCSI rolls back its own failed call. Resume only our successes. */
 	while (quiesced)
 		scsi_device_resume(disks[--quiesced]);
