@@ -185,6 +185,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
 	  against the measured sequence and skip serial numbers.
+	  The VC test repeats those searches and samples the endpoint
+	  Virtual Channel capabilities used for save buffer sizing.
+	  Check the counts before reading up to five resource capability
+	  words. Do not touch control, status or arbitration tables.
 	  The separate PME test requires both measured D0 profiles.
 	  Disable and restore endpoint PME with two CFG0 halfword
 	  writes, keeping the wake status bit zero in both writes.

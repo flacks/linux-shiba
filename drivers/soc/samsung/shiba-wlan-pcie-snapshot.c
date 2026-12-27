@@ -2,6 +2,7 @@
 /* Shiba WLAN handoff observations and opt-in reset and PHY tests. */
 #define pr_fmt(fmt) "shiba-wlan-pcie: " fmt
 
+#include <linux/bitfield.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -194,6 +195,7 @@ static const struct file_operations shiba_wlan_common_clock_fops;
 static const struct file_operations shiba_wlan_retrain_fops;
 static const struct file_operations shiba_wlan_pci_read_fops;
 static const struct file_operations shiba_wlan_pci_ext_fops;
+static const struct file_operations shiba_wlan_pci_vc_fops;
 static const struct file_operations shiba_wlan_pme_fops;
 static const struct file_operations shiba_wlan_selector_fops;
 static const struct file_operations shiba_wlan_page_fops;
@@ -367,6 +369,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_pci_read_fops);
 		debugfs_create_file("shiba-wlan-pci-ext", 0200, NULL, NULL,
 				    &shiba_wlan_pci_ext_fops);
+		debugfs_create_file("shiba-wlan-pci-vc", 0200, NULL, NULL,
+				    &shiba_wlan_pci_vc_fops);
 		debugfs_create_file("shiba-wlan-pme", 0200, NULL, NULL,
 				    &shiba_wlan_pme_fops);
 		debugfs_create_file("shiba-wlan-selector", 0200, NULL, NULL,
@@ -717,6 +721,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_RETRAIN,
 	SHIBA_WLAN_PCI_READ,
 	SHIBA_WLAN_PCI_EXT,
+	SHIBA_WLAN_PCI_VC,
 	SHIBA_WLAN_PME,
 	SHIBA_WLAN_SELECTOR,
 	SHIBA_WLAN_PAGE,
@@ -766,7 +771,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_ROM || action == SHIBA_WLAN_ROM_SIZE ||
 	       action == SHIBA_WLAN_EXTCFG || action == SHIBA_WLAN_EXTCAPS ||
 	       action == SHIBA_WLAN_PCIE_CTL || action == SHIBA_WLAN_PCI_READ ||
-	       action == SHIBA_WLAN_PCI_EXT ||
+	       action == SHIBA_WLAN_PCI_EXT || action == SHIBA_WLAN_PCI_VC ||
 	       action == SHIBA_WLAN_SELECTOR || action == SHIBA_WLAN_PAGE ||
 	       action == SHIBA_WLAN_CHIPID || action == SHIBA_WLAN_EROM ||
 	       action == SHIBA_WLAN_RCB || action == SHIBA_WLAN_OOBR ||
@@ -859,6 +864,7 @@ struct shiba_phy_io {
 	bool l1ss_test;
 	bool pcie_ctl_test;
 	bool pci_ext_test;
+	bool pci_vc_test;
 	bool rcb_test;
 	bool ep_intx_test;
 	bool common_clock_test;
@@ -3222,7 +3228,15 @@ struct shiba_pci_walk {
 	const struct shiba_pci_field *next;
 	unsigned int left;
 	bool failed;
+	bool vc_sample;
 };
+
+/* The measured endpoint VC occupies [0x160, 0x1b0). Count complete
+ * resource records, including VC0, before following the count.
+ */
+#define SHIBA_VC_BASE	0x160
+#define SHIBA_VC_FIRST	(SHIBA_VC_BASE + PCI_VC_RES_CAP)
+#define SHIBA_VC_COUNT	((0x1b0 - SHIBA_VC_FIRST) / PCI_CAP_VC_PER_VC_SIZEOF)
 
 /* Private buses for the one-shot test. Never register or scan them.
  * The caller owns the live CFG0 route and checks it outside the PCI
@@ -3243,8 +3257,20 @@ struct shiba_pci_probe {
 	u32 root_ext;
 	u16 root_ctl[2];
 	u16 root_cap[2];
+	u32 vc_port[2];
+	u32 vc_res[SHIBA_VC_COUNT];
 	bool class_view;
 };
+
+static bool shiba_vc_offset(int where)
+{
+	if (where == SHIBA_VC_BASE + PCI_VC_PORT_CAP1 ||
+	    where == SHIBA_VC_BASE + PCI_VC_PORT_CAP2)
+		return true;
+	return where >= SHIBA_VC_FIRST &&
+	       where < SHIBA_VC_FIRST + SHIBA_VC_COUNT * PCI_CAP_VC_PER_VC_SIZEOF &&
+	       !((where - SHIBA_VC_FIRST) % PCI_CAP_VC_PER_VC_SIZEOF);
+}
 
 static void __iomem *shiba_pci_map(struct pci_bus *bus, unsigned int devfn, int where)
 {
@@ -3257,12 +3283,15 @@ static void __iomem *shiba_pci_map(struct pci_bus *bus, unsigned int devfn, int 
 	if (where >= PCI_CFG_SPACE_SIZE) {
 		struct shiba_pci_walk *walk = regs->pci->walk;
 
-		/* Only the fixed header walks can go beyond the size probe. */
+		/* Only bounded walks can go beyond the size probe. */
 		if ((where & 3) || where > (bus->number ? 0x300 : 0x170) ||
 		    (where > PCI_CFG_SPACE_SIZE && !regs->pci_ext_test))
 			return NULL;
 		if (!walk || walk->bus != bus || walk->failed || !walk->left ||
 		    walk->next->where != where || walk->next->size != sizeof(u32))
+			return NULL;
+		if (walk->vc_sample && (!regs->pci_vc_test || bus->number != 1 ||
+					!shiba_vc_offset(where)))
 			return NULL;
 	}
 	base = bus->number ? regs->cfg : regs->bridge;
@@ -3282,7 +3311,7 @@ static int shiba_pci_walk_read(struct shiba_pci_walk *walk, struct pci_bus *bus,
 	    where != walk->next->where || size != walk->next->size ||
 	    (readl(regs->elbi + SHIBA_RDLH_LINKUP) & 0x3f) != SHIBA_TRAIN_L0 ||
 	    pci_generic_config_read(bus, devfn, where, size, value) ||
-	    *value != walk->next->value) {
+	    (walk->vc_sample ? *value == ~0U : *value != walk->next->value)) {
 		walk->failed = true;
 		return PCIBIOS_DEVICE_NOT_FOUND;
 	}
@@ -3960,6 +3989,67 @@ static int shiba_pci_extended(struct shiba_phy_io *regs, unsigned int n)
 		ret = shiba_cfg_check(regs, true, true);
 		if (ret || walk.failed || walk.left || pos != want)
 			return ret ?: -EIO;
+	}
+	return 0;
+}
+
+/* Sample one endpoint capability dword twice. Check the route outside
+ * the PCI lock after each read, before using any returned count.
+ */
+static int shiba_pci_vc_pair(struct shiba_phy_io *regs, u16 where, u32 *sample)
+{
+	struct shiba_pci_probe *pci = regs->pci;
+	const struct shiba_pci_field field = { .where = where, .size = 4 };
+	struct shiba_pci_walk walk = { .bus = &pci->bus[1], .vc_sample = true };
+	unsigned int pass;
+
+	for (pass = 0; pass < 2; pass++) {
+		int ret, check;
+		u32 value;
+
+		walk.next = &field;
+		walk.left = 1;
+		pci->walk = &walk;
+		ret = pci_bus_read_config_dword(walk.bus, 0, where, &value);
+		pci->walk = NULL;
+		check = shiba_cfg_check(regs, true, true);
+		if (ret || check || walk.failed || walk.left)
+			return check ?: -EIO;
+		if (pass && *sample != value)
+			return -EAGAIN;
+		*sample = value;
+	}
+	return 0;
+}
+
+/* Match the reads used for save-buffer sizing only. Never follow table
+ * offsets or access control and status fields.
+ */
+static int shiba_pci_vc(struct shiba_phy_io *regs)
+{
+	struct shiba_pci_probe *pci = regs->pci;
+	unsigned int extra, low, i;
+	int ret;
+
+	ret = shiba_pci_vc_pair(regs, SHIBA_VC_BASE + PCI_VC_PORT_CAP1, &pci->vc_port[0]);
+	if (ret)
+		return ret;
+	extra = FIELD_GET(PCI_VC_CAP1_EVCC, pci->vc_port[0]);
+	low = FIELD_GET(PCI_VC_CAP1_LPEVCC, pci->vc_port[0]);
+	if (low > extra || extra >= ARRAY_SIZE(pci->vc_res))
+		return -EINVAL;
+	if (low) {
+		ret = shiba_pci_vc_pair(regs, SHIBA_VC_BASE + PCI_VC_PORT_CAP2,
+					&pci->vc_port[1]);
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i <= extra; i++) {
+		u16 pos = SHIBA_VC_FIRST + i * PCI_CAP_VC_PER_VC_SIZEOF;
+
+		ret = shiba_pci_vc_pair(regs, pos, &pci->vc_res[i]);
+		if (ret)
+			return ret;
 	}
 	return 0;
 }
@@ -5308,6 +5398,14 @@ static void shiba_cfg_report(const struct shiba_phy_io *regs, const struct shiba
 				regs->pci->root_cap[0], regs->pci->root_cap[1]);
 			if (regs->pci_ext_test)
 				pr_info("PCI ext aspm=off l1ss=160/240 rebar=000/220 dlf=170/000 reads=11/21 writes=0\n");
+			if (regs->pci_vc_test) {
+				const u32 *vc = regs->pci->vc_res;
+				const u32 *port = regs->pci->vc_port;
+
+				pr_info("PCI VC 164=%08x 168=%08x count=%u caps=%08x/%08x/%08x/%08x/%08x passes=2 writes=0\n",
+					port[0], port[1], (port[0] & PCI_VC_CAP1_EVCC) + 1,
+					vc[0], vc[1], vc[2], vc[3], vc[4]);
+			}
 		}
 	}
 	if (regs->selector_test)
@@ -5468,6 +5566,8 @@ static int shiba_cfg_access(struct shiba_phy_io *regs, struct shiba_train_trace 
 		ret = shiba_pci_extended(regs, 0);
 	if (!ret && regs->pci_ext_test)
 		ret = shiba_pci_extended(regs, 1);
+	if (!ret && regs->pci_vc_test)
+		ret = shiba_pci_vc(regs);
 	if (!ret && regs->pme_test)
 		ret = shiba_cfg_pme(regs);
 	if (!ret && regs->selector_test)
@@ -6479,7 +6579,8 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			regs.common_clock_test = regs.retrain_test ||
 						 request == SHIBA_WLAN_COMMON_CLOCK;
 			regs.pme_test = request == SHIBA_WLAN_PME;
-			regs.pci_ext_test = request == SHIBA_WLAN_PCI_EXT;
+			regs.pci_vc_test = request == SHIBA_WLAN_PCI_VC;
+			regs.pci_ext_test = request == SHIBA_WLAN_PCI_EXT || regs.pci_vc_test;
 			regs.pcie_ctl_test = regs.rcb_test || regs.ep_intx_test ||
 					     regs.common_clock_test || regs.pme_test ||
 					     request == SHIBA_WLAN_PCIE_CTL ||
@@ -6898,6 +6999,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_RETRAIN:
 	case SHIBA_WLAN_PCI_READ:
 	case SHIBA_WLAN_PCI_EXT:
+	case SHIBA_WLAN_PCI_VC:
 	case SHIBA_WLAN_PME:
 	case SHIBA_WLAN_SELECTOR:
 	case SHIBA_WLAN_PAGE:
@@ -7010,6 +7112,7 @@ restore_enable:
 			action == SHIBA_WLAN_RETRAIN ? "retrain " :
 			action == SHIBA_WLAN_PCI_READ ? "pci-read " :
 			action == SHIBA_WLAN_PCI_EXT ? "pci-ext " :
+			action == SHIBA_WLAN_PCI_VC ? "pci-vc " :
 			action == SHIBA_WLAN_PME ? "pme " :
 			action == SHIBA_WLAN_SELECTOR ? "selector " :
 			action == SHIBA_WLAN_PAGE ? "page " :
@@ -7626,16 +7729,27 @@ static int shiba_wlan_pci_read_set(void *unused, u64 value)
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_pci_read_fops, NULL, shiba_wlan_pci_read_set, "%llu\n");
 
-static int shiba_wlan_pci_ext_set(void *unused, u64 value)
+static int shiba_wlan_pci_trigger(enum shiba_wlan_action action, u64 value)
 {
 	/* Fail before claiming pins or powering the radio. The stub for
 	 * kernels without ASPM also returns false.
 	 */
 	if (!IS_ENABLED(CONFIG_PCIEASPM) || pcie_aspm_support_enabled())
 		return -EOPNOTSUPP;
-	return shiba_wlan_trigger(SHIBA_WLAN_PCI_EXT, value);
+	return shiba_wlan_trigger(action, value);
+}
+
+static int shiba_wlan_pci_ext_set(void *unused, u64 value)
+{
+	return shiba_wlan_pci_trigger(SHIBA_WLAN_PCI_EXT, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_pci_ext_fops, NULL, shiba_wlan_pci_ext_set, "%llu\n");
+
+static int shiba_wlan_pci_vc_set(void *unused, u64 value)
+{
+	return shiba_wlan_pci_trigger(SHIBA_WLAN_PCI_VC, value);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_pci_vc_fops, NULL, shiba_wlan_pci_vc_set, "%llu\n");
 
 static int shiba_wlan_pme_set(void *unused, u64 value)
 {
