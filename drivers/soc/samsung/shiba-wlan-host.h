@@ -262,6 +262,19 @@ static int shiba_host_identity(struct shiba_host *h)
 	return ret ?: (r->chipid == 0x60034398 ? 0 : -ENODEV);
 }
 
+/* Use only the existing observations. Do not resample live PCI state
+ * or expose register values in the station test's serial log.
+ */
+static int shiba_stop_error(const char *stage, int err)
+{
+#ifdef CONFIG_SHIBA_RAM_WLAN_STATION
+	pr_err("station stop failed stage=%s error=%d\n", stage, err);
+#else
+	(void)stage;
+#endif
+	return err;
+}
+
 static int shiba_host_close(struct shiba_host *h)
 {
 	struct shiba_phy_io *r = &h->link.regs;
@@ -273,11 +286,11 @@ static int shiba_host_close(struct shiba_host *h)
 		return 0;
 	ret = shiba_decode_close_bridge(r, &h->layout, &idle);
 	if (ret)
-		return ret;
+		return shiba_stop_error("bridge-close", ret);
 	idle = false;
 	ret = shiba_assign_check(r, t, h->bars, &idle, &h->layout);
 	if (ret)
-		return ret;
+		return shiba_stop_error("endpoint-check", ret);
 	if (!idle)
 		writew(0, r->cfg + PCI_COMMAND);
 	h->layout.endpoint_decode = false;
@@ -286,7 +299,7 @@ static int shiba_host_close(struct shiba_host *h)
 		r->decode_pending = false;
 	else
 		h->layout.endpoint_decode = true;
-	return ret;
+	return ret ? shiba_stop_error("endpoint-close", ret) : 0;
 }
 
 static int shiba_host_unmap(struct shiba_host *h)
@@ -302,6 +315,7 @@ static int shiba_host_unmap(struct shiba_host *h)
 	if (h->atu) {
 		err = shiba_atu_disable(r, &h->layout);
 		if (err) {
+			shiba_stop_error("atu-disable", err);
 			first = first ?: err;
 			err = shiba_atu_disable(r, &h->layout);
 		}
@@ -318,19 +332,19 @@ static int shiba_host_unmap(struct shiba_host *h)
 		ret = shiba_atu_undo(r, r->outbound + 0x200 + index * 4,
 				     shiba_window_value[i], shiba_cfg_idle[index]);
 		if (ret)
-			return ret;
+			return shiba_stop_error("atu-window", ret);
 		h->layout.windows[0][index] = shiba_cfg_idle[index];
 		h->staged--;
 	}
 	if (h->bridge) {
 		ret = shiba_atu_undo(r, r->bridge + PCI_MEMORY_BASE, SHIBA_BRIDGE_MEMORY, 0);
 		if (ret)
-			return ret;
+			return shiba_stop_error("bridge-window", ret);
 		h->layout.mem[0] = 0;
 		h->bridge = false;
 		ret = shiba_atu_pair(r, &h->layout);
 		if (ret)
-			return ret;
+			return shiba_stop_error("bridge-readback", ret);
 	}
 	r->layout_test = false;
 	while (h->bars) {
@@ -339,25 +353,25 @@ static int shiba_host_unmap(struct shiba_host *h)
 
 		ret = shiba_assign_check(r, t, h->bars, &idle, NULL);
 		if (ret)
-			return ret;
+			return shiba_stop_error("bar-check", ret);
 		if (!idle)
 			writel(t->header[4 + i], r->cfg + PCI_BASE_ADDRESS_0 + 4 * i);
 		ret = shiba_assign_check(r, t, h->bars - 1, NULL, NULL);
 		if (ret)
-			return ret;
+			return shiba_stop_error("bar-restore", ret);
 		h->bars--;
 	}
 	if (h->selector) {
 		ret = shiba_cfg_pair(r, t, t->selector);
 		if (ret || t->selector[1] != SHIBA_SPROM_RESET)
-			return ret ?: -EIO;
+			return shiba_stop_error("selector-check", ret ?: -EIO);
 		if (t->selector[0] != SHIBA_CHIPCOMMON)
-			return -EBUSY;
+			return shiba_stop_error("selector-busy", -EBUSY);
 		writel(SHIBA_BAR0_RESET, r->cfg + SHIBA_BAR0_WIN);
 		ret = shiba_cfg_pair(r, t, t->selector);
 		if (ret || t->selector[0] != SHIBA_BAR0_RESET ||
 		    t->selector[1] != SHIBA_SPROM_RESET)
-			return ret ?: -EIO;
+			return shiba_stop_error("selector-restore", ret ?: -EIO);
 		h->selector = false;
 	}
 	return first;
@@ -434,6 +448,8 @@ static int shiba_host_remove_bus(struct shiba_host *h)
 	}
 #ifdef CONFIG_SHIBA_WLAN_CLIENT
 	ret = shiba_runtime_restore(h);
+	if (ret)
+		shiba_stop_error("runtime", ret);
 	/* pci_stop_root_bus() waited for remove. With a master attempt,
 	 * quiesce either completed the DMA drain or quarantined the host
 	 * above. Require clean MSI and selector teardown as well.
@@ -453,10 +469,15 @@ static int shiba_host_remove_bus(struct shiba_host *h)
 		pci_stop_root_bus(h->root);
 	h->online = false;
 	if (shiba_config.depth && shiba_config_restore(shiba_config.changes[0].child))
-		ret = -EIO;
-	if (!ret && (shiba_root.failed || !shiba_config_verify(false, false) ||
-		     !shiba_config_verify(true, false)))
-		ret = -EIO;
+		ret = shiba_stop_error("config-restore", -EIO);
+	if (!ret) {
+		if (shiba_root.failed)
+			ret = shiba_stop_error("root-fault", -EIO);
+		else if (!shiba_config_verify(false, false))
+			ret = shiba_stop_error("root-verify", -EIO);
+		else if (!shiba_config_verify(true, false))
+			ret = shiba_stop_error("endpoint-verify", -EIO);
+	}
 	shiba_config.client_drained = false;
 	WRITE_ONCE(shiba_root.owner, NULL);
 	shiba_live_io = NULL;

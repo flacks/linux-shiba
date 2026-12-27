@@ -311,8 +311,13 @@ static int shiba_runtime_restore(struct shiba_host *h)
 		val = shiba_runtime_get(addr, size);
 		if (val != h->undo[i].old &&
 		    (val != h->undo[i].last ||
-		     !shiba_runtime_put(addr, size, h->undo[i].old)))
+		     !shiba_runtime_put(addr, size, h->undo[i].old))) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_STATION
+			pr_err("station runtime restore failed offset=%x changed=%u\n",
+			       off, val != h->undo[i].last);
+#endif
 			return -EIO;
+		}
 		h->undo[i].dirty = false;
 	}
 	return h->fault ? -EIO : 0;

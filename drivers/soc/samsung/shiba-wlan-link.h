@@ -459,6 +459,16 @@ static int shiba_link_train(struct shiba_wlan_link *link)
 	return ret;
 }
 
+static int shiba_link_failure(const char *stage, int err)
+{
+#ifdef CONFIG_SHIBA_RAM_WLAN_STATION
+	pr_err("station link stop failed stage=%s error=%d\n", stage, err);
+#else
+	(void)stage;
+#endif
+	return err;
+}
+
 /* A lost guard forbids further PHY programming. PERST, isolation and
  * radio cleanup still run. Do not clear the retained PMU bit.
  */
@@ -466,6 +476,7 @@ static int shiba_link_quiesce(struct shiba_wlan_link *link)
 {
 	struct shiba_phy_pll_trace *t = &link->trace;
 	struct shiba_phy_io *regs = &link->regs;
+	const char *stage = "cfg-check";
 	int ret = 0, err;
 
 	if (link->routed) {
@@ -473,31 +484,43 @@ static int shiba_link_quiesce(struct shiba_wlan_link *link)
 			ret = -EBUSY;
 		else
 			ret = shiba_cfg_check(regs, true, true);
-		if (!ret)
+		if (!ret) {
+			stage = "cfg-restore";
 			ret = shiba_cfg_restore(regs, shiba_cfg_order, ARRAY_SIZE(shiba_cfg_order));
+		}
 		if (ret)
 			regs->uncertain = true;
 		link->routed = false;
 	}
+	if (!ret)
+		stage = "release";
 	if (link->release)
 		ret = shiba_release_stop(regs, t, ret);
 	if (regs->uncertain)
-		return ret ?: -EIO;
+		return shiba_link_failure(stage, ret ?: -EIO);
+	if (!ret)
+		stage = "eq";
 	if (link->eq) {
 		err = shiba_eq_restore(regs, t);
 		ret = ret ?: err;
 	}
+	if (!ret)
+		stage = "l1";
 	if (link->exit)
 		ret = shiba_l1_stop(regs, true, ret);
+	if (!ret)
+		stage = "hold";
 	err = shiba_hold_release(regs);
 	if (!err)
 		err = shiba_hold_check(regs, false, SHIBA_L2_BASE, 0, &t->reverted);
 	ret = ret ?: err;
+	if (!ret)
+		stage = "pma";
 	err = shiba_pma_shutdown(regs, t, true);
 	if (err != -EHOSTDOWN || !t->down_clocks_restored)
-		return ret ?: err ?: -EIO;
+		return shiba_link_failure(stage, ret ?: err ?: -EIO);
 	t->gate_pending = false;
-	return ret;
+	return ret ? shiba_link_failure(stage, ret) : 0;
 }
 
 /* The PCI owner must close memory decoding and release its windows first. */
@@ -513,23 +536,41 @@ static int shiba_wlan_link_stop(struct shiba_wlan_link *link)
 		ret = shiba_link_quiesce(link);
 	if (link->bypass) {
 		err = shiba_phy_restore(regs->map, SHIBA_PHY_ISOLATED | regs->retained);
+		if (err)
+			shiba_link_failure("phy", err);
 		ret = ret ?: err;
 	}
 	if (link->mapped)
 		devres_release_group(port, regs);
 	if (link->mux) {
-		if (!ret)
+		if (!ret) {
 			ret = shiba_power_check(regs->map, regs->perst, regs->enable, true,
 						regs->retained, NULL);
-		if (!ret)
+			if (ret)
+				shiba_link_failure("power-check", ret);
+		}
+		if (!ret) {
 			ret = shiba_clkreq_check(regs->clkreq, true);
-		if (!ret)
+			if (ret)
+				shiba_link_failure("clkreq-check", ret);
+		}
+		if (!ret) {
 			ret = shiba_power_idle(port);
-		ret = shiba_clkreq_stop(regs->clkreq, ret);
+			if (ret)
+				shiba_link_failure("power-idle", ret);
+		}
+		err = shiba_clkreq_stop(regs->clkreq, ret);
+		if (err && !ret)
+			shiba_link_failure("clkreq", err);
+		ret = err;
 	}
-	if (link->radio)
-		ret = shiba_radio_stop(port, regs->map, regs->perst, regs->enable,
+	if (link->radio) {
+		err = shiba_radio_stop(port, regs->map, regs->perst, regs->enable,
 				       regs->clkreq, link->settled, regs->retained, NULL, ret);
+		if (err && !ret)
+			shiba_link_failure("radio", err);
+		ret = err;
+	}
 	if (!IS_ERR_OR_NULL(regs->clkreq))
 		gpiochip_free_own_desc(regs->clkreq);
 	if (!IS_ERR_OR_NULL(regs->perst))

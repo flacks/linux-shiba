@@ -308,8 +308,12 @@ static bool shiba_config_verify(bool child, bool claims)
 			want |= PCI_CLASS_BRIDGE_PCI_NORMAL << 8;
 		if (child && claims && off == 0x4c)
 			want &= ~PCI_PM_CTRL_PME_ENABLE;
-		if (!shiba_config_read(image, off, &word) || word != want)
+		if (!shiba_config_read(image, off, &word) || word != want) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_STATION
+			pr_err("station config verification failed bus=%u offset=%x\n", child, off);
+#endif
 			return false;
+		}
 	}
 	return true;
 }
