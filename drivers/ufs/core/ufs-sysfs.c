@@ -661,7 +661,28 @@ static DEVICE_ATTR_RW(dme_qos_notification);
 #include "shiba-storage-trial.h"
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_UFS_HIBERN8
+/* A resume callback error alone need not fail the write to /sys/power/state. */
+static ssize_t shiba_h8_cycles_show(struct device *dev, struct device_attribute *attr,
+				    char *buf)
+{
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+	int cycles = READ_ONCE(hba->shiba_h8.cycles);
+
+	if (cycles < 0 || hba->is_sys_suspended || !ufshcd_is_link_active(hba) ||
+	    hba->ufs_stats.event[UFS_EVT_HOST_RESET].cnt ||
+	    hba->ufs_stats.hibern8_exit_cnt != (u32)cycles)
+		return -EIO;
+
+	return sysfs_emit(buf, "%d\n", cycles);
+}
+static DEVICE_ATTR_RO(shiba_h8_cycles);
+#endif
+
 static struct attribute *ufs_sysfs_ufshcd_attrs[] = {
+#ifdef CONFIG_SHIBA_RAM_UFS_HIBERN8
+	&dev_attr_shiba_h8_cycles.attr,
+#endif
 #ifdef CONFIG_SHIBA_STORAGE_FIRST_TEST
 	&dev_attr_shiba_storage_first.attr,
 #endif

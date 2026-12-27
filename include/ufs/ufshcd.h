@@ -967,6 +967,7 @@ enum ufshcd_mcq_opr {
  * @dev: device handle
  * @ufs_device_wlun: WLUN that controls the entire UFS device.
  * @ufs_rpmb_wlun: RPMB WLUN SCSI device
+ * @shiba_h8: Manual Hibern8 completion evidence for the Shiba RAM test
  * @shiba_ready: Temporary Shiba RPMB LUN readiness probe ownership
  * @shiba_rpmb: Single-use Shiba read transport ownership and reset barrier
  * @hwmon_device: device instance registered with the hwmon core.
@@ -1118,6 +1119,12 @@ struct ufs_hba {
 	struct device *dev;
 	struct scsi_device *ufs_device_wlun;
 	struct scsi_device *ufs_rpmb_wlun;
+#ifdef CONFIG_SHIBA_RAM_UFS_HIBERN8
+	struct {
+		u32 irq;
+		int cycles;
+	} shiba_h8;
+#endif
 #if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)
 	struct {
 		spinlock_t lock;

@@ -786,9 +786,18 @@ config SHIBA_RAM_UFS_TEST
 	depends on SHIBA_RAM_S2IDLE_TEST && BLOCK && PINCTRL_ZUMA
 	select SHIBA_UFS_HANDOFF
 	help
-	  The only block-enabled RAM sleep profile. Retain the active UFS
-	  link, stock pin mux and fixed VCC across s2idle. Force read-only
-	  disks and the SCSI command filter without any write grants.
+	  Keep the stock pin mux and fixed VCC across s2idle. Force read-only
+	  disks and the SCSI command filter without any write grants. Leave the
+	  link active unless the explicit Hibern8 test is enabled.
+
+config SHIBA_RAM_UFS_HIBERN8
+	bool "Shiba RAM-only manual UFS Hibern8 test"
+	depends on SHIBA_RAM_UFS_TEST
+	help
+	  Put the link in Hibern8 during the five device suspend cycles of
+	  the serial-only Shiba test. Check the UIC completion interrupts
+	  and expose the number of verified exits to the RAM init program.
+	  The device remains powered. Leave off for the active link control.
 
 config SHIBA_WDT_CORE_HANDOFF
 	bool "Shiba normal watchdog core handoff"
