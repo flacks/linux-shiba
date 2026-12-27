@@ -109,7 +109,7 @@ static int shiba_link_power(struct shiba_wlan_link *link)
 	ret = shiba_wlan_check(to_platform_device(port), &val);
 	if (ret)
 		return ret;
-	if (val != SHIBA_PHY_ISOLATED)
+	if (val != (SHIBA_PHY_ISOLATED | regs->retained))
 		return -EBUSY;
 	regs->map = exynos_get_pmu_regmap_by_phandle(np, "samsung,syscon-phandle");
 	if (IS_ERR(regs->map))
@@ -135,10 +135,11 @@ static int shiba_link_power(struct shiba_wlan_link *link)
 	if (ret)
 		return ret;
 	link->radio = true;
-	ret = shiba_radio_start(regs->map, regs->perst, regs->enable, &link->settled);
+	ret = shiba_radio_start(regs->map, regs->perst, regs->enable, &link->settled,
+				regs->retained);
 	if (!ret)
 		ret = shiba_clkreq_start(regs->map, regs->perst, regs->enable,
-					 regs->clkreq, &link->mux);
+					 regs->clkreq, &link->mux, regs->retained);
 	if (!ret)
 		ret = shiba_wlan_clock_pair(port, &clocks, &elbi, true);
 	if (ret)
@@ -153,6 +154,217 @@ static int shiba_link_power(struct shiba_wlan_link *link)
 	return ret;
 }
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+/* After the first shutdown, lifting isolation alone leaves the PHY down.
+ * Only read SOC and UDBG here. Require two equal samples with reset low.
+ */
+static int shiba_restart_pair(const struct shiba_phy_io *regs, u32 level, u32 *word)
+{
+	struct shiba_pll_sample check;
+	u32 state;
+	int i, ret;
+
+	for (i = 0; i < 2; i++) {
+		udelay(10);
+		ret = shiba_phy_pins(regs);
+		if (!ret)
+			ret = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &state);
+		if (ret)
+			return ret;
+		if (regs->retained != BIT(10) ||
+		    (state != (SHIBA_PMA_DOWN_BYPASS | BIT(10)) &&
+		     state != (SHIBA_PHY_ACTIVE | BIT(10))) ||
+		    (i && state != *word))
+			return -EIO;
+		*word = state;
+		ret = shiba_pll_read(regs->soc, regs->udbg, &check);
+		if (ret || !shiba_pll_gated(&check) || check.level != level)
+			return ret ?: -EBUSY;
+	}
+	return 0;
+}
+
+/* Roll back a partial start only while the source is still the oscillator.
+ * Never read PHY or DBI here, including after a PLL lock timeout.
+ */
+static int shiba_restart_clocks(struct shiba_phy_io *regs, struct shiba_pll_sample *check,
+				bool restoring)
+{
+	u32 state;
+	int ret;
+
+	ret = shiba_phy_pins(regs);
+	if (!ret)
+		ret = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &state);
+	if (ret || regs->retained != BIT(10) ||
+	    (state != (SHIBA_PMA_DOWN_BYPASS | BIT(10)) &&
+	     (!restoring || state != (SHIBA_PHY_ACTIVE | BIT(10)))))
+		return ret ?: -EIO;
+	ret = shiba_pll_read(regs->soc, regs->udbg, check);
+	if (ret || check->source != SHIBA_SOURCE_TCXO ||
+	    (check->control & ~SHIBA_PLL_INIT) != SHIBA_PLL_CTRL_GATED)
+		return ret ?: -EIO;
+	return 0;
+}
+
+static int shiba_restart_restore(struct shiba_phy_io *regs)
+{
+	struct shiba_pll_sample check;
+	u32 word;
+	int ret, i, err = 0;
+
+	ret = shiba_restart_clocks(regs, &check, true);
+	if (ret)
+		return ret;
+	for (i = 0; check.level == SHIBA_LEVEL_ON && i < 2; i++) {
+		writel(SHIBA_LEVEL_OSC, regs->soc);
+		ret = shiba_restart_clocks(regs, &check, true);
+		if (ret)
+			return ret;
+		if (i)
+			err = -EAGAIN;
+	}
+	if (check.control & SHIBA_PLL_INIT) {
+		if (check.level != SHIBA_LEVEL_OSC)
+			return -EIO;
+		check.control = SHIBA_PLL_CTRL_GATED;
+		check.status = 0;
+		ret = shiba_pll_stop(regs->soc, regs->udbg, &check);
+		if (ret && ret != -EAGAIN)
+			return ret;
+		err = err ?: ret;
+	}
+	for (i = 0; check.level == SHIBA_LEVEL_OSC && i < 2; i++) {
+		ret = shiba_restart_pair(regs, SHIBA_LEVEL_OSC, &word);
+		if (ret)
+			return ret;
+		writel(0, regs->soc);
+		check.level = readl(regs->soc);
+		if (i)
+			err = -EAGAIN;
+	}
+	return shiba_restart_pair(regs, 0, &word) ?: err;
+}
+
+/* Reverse channel 1's own PMA power-down. With reset held and the
+ * external PLL locked, only these write-only steps may precede 0x401.
+ * Never touch channel 0 or change the PMU retention request.
+ */
+static int shiba_restart_wake(struct shiba_phy_io *regs)
+{
+	struct shiba_pll_sample check;
+	u32 state;
+	int i, ret;
+
+	for (i = 0; i < 2; i++) {
+		udelay(10);
+		ret = shiba_restart_clocks(regs, &check, false);
+		if (ret || check.level != SHIBA_LEVEL_ON ||
+		    !(check.control & SHIBA_PLL_INIT) || !(check.status & SHIBA_PLL_LOCK))
+			return ret ?: -EAGAIN;
+		ret = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &state);
+		if (ret || state != (SHIBA_PMA_DOWN_BYPASS | BIT(10)))
+			return ret ?: -EIO;
+	}
+
+	writel(0, regs->phy + 0x00c);
+	writel(0x55, regs->phy + 0x928);
+	writel(2, regs->phy + 0x580);
+	writel(0, regs->phy + 0x208);
+	writel(0, regs->phy + 0x1044);
+	writel(0, regs->phy + 0x1048);
+	writel(0, regs->phy + 0x104c);
+	writel(0, regs->phy + 0x1050);
+	writel(0, regs->phy + 0x185c);
+	udelay(10);
+	return 0;
+}
+
+static int shiba_restart_calibrate(struct shiba_wlan_link *link)
+{
+	struct shiba_phy_pll_trace *t = &link->trace;
+	struct shiba_phy_io *regs = &link->regs;
+	struct shiba_pll_sample before = {
+		.control = SHIBA_PLL_CTRL_GATED,
+		.level = SHIBA_LEVEL_ON,
+		.source = SHIBA_SOURCE_TCXO,
+	};
+	struct shiba_pll_sample running = {};
+	u32 state, cap, eq;
+	int ret, err, i;
+
+	ret = shiba_restart_pair(regs, 0, &state);
+	if (ret || state != (SHIBA_PMA_DOWN_BYPASS | BIT(10)))
+		return ret ?: -EAGAIN;
+	dev_info(link->port, "restart isolated bypass=%x\n", state);
+	writel(SHIBA_LEVEL_ON, regs->soc);
+	ret = shiba_restart_pair(regs, SHIBA_LEVEL_ON, &state);
+	if (ret || state != (SHIBA_PMA_DOWN_BYPASS | BIT(10))) {
+		ret = ret ?: -EAGAIN;
+		goto restore;
+	}
+	dev_info(link->port, "restart level pmu=%x\n", state);
+	ret = shiba_pll_enable(regs, &before, &running);
+	if (ret)
+		goto restore;
+
+	ret = shiba_restart_wake(regs);
+	if (ret)
+		goto restore;
+	dev_info(link->port, "restart PMA wake requested\n");
+
+	/* No PHY reads or controller accesses until both samples pass. */
+	for (i = 0; i < 2; i++) {
+		udelay(10);
+		ret = shiba_phy_pins(regs);
+		if (!ret)
+			ret = regmap_read(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, &state);
+		if (ret)
+			goto restore;
+		dev_info(link->port, "restart PMU sample=%d value=%x\n", i, state);
+		if (state != (SHIBA_PHY_ACTIVE | BIT(10))) {
+			ret = -EHOSTDOWN;
+			goto restore;
+		}
+	}
+	t->input = link->gates;
+	ret = shiba_phy_pll_pair(regs, &running, &t->locked, &t->input[1]);
+	if (ret || t->locked != shiba_precal_pll(regs) || t->input[1] != SHIBA_INPUT_CLOSED) {
+		dev_err(link->port, "restart PHY check=%d lock=%x gate=%x\n",
+			ret, t->locked, t->input[1]);
+		ret = ret ?: -EBUSY;
+		goto restore;
+	}
+	for (i = 0; i < 2; i++) {
+		ret = shiba_phy_active(regs);
+		if (!ret)
+			ret = shiba_dbi_cap_read(regs, &cap);
+		if (!ret)
+			ret = shiba_dbi_eq_read(regs, cap, &eq);
+		if (ret || (i && t->dbi_cap != cap) || eq != SHIBA_GEN3_IDLE) {
+			dev_err(link->port, "restart controller sample=%d error=%d\n", i, ret);
+			ret = ret ?: -EAGAIN;
+			goto restore;
+		}
+		t->dbi_cap = cap;
+	}
+	t->keep_calibrated = true;
+	ret = shiba_gate_cycle(regs, &running, t, SHIBA_WLAN_SEQUENCE);
+	dev_info(link->port, "restart PLL before=%x open=%x selected=%x reset=%x calibrated=%u\n",
+		 t->locked, t->open, t->selected, t->released, t->calibrated);
+	if (t->gate_pending || t->down_clocks_restored) {
+		if (ret)
+			return ret;
+		return t->calibrated && t->gate_pending ? 0 : -EIO;
+	}
+restore:
+	err = shiba_restart_restore(regs);
+	if (err)
+		dev_err(link->port, "restart clock restore failed (%d)\n", err);
+	return err ?: ret ?: -EIO;
+}
+#endif
+
 /* Two matching cold samples before the shared PLL and PMA sequence. */
 static int shiba_link_calibrate(struct shiba_wlan_link *link)
 {
@@ -162,7 +374,8 @@ static int shiba_link_calibrate(struct shiba_wlan_link *link)
 	u32 active, cap, eq, levels[3];
 	int ret, i;
 
-	ret = shiba_power_check(regs->map, regs->perst, regs->enable, true, false, NULL);
+	ret = shiba_power_check(regs->map, regs->perst, regs->enable, true,
+				regs->retained, NULL);
 	if (!ret)
 		ret = shiba_phy_pins(regs);
 	if (ret)
@@ -172,6 +385,10 @@ static int shiba_link_calibrate(struct shiba_wlan_link *link)
 				 ZUMA_PCIE_PHY_BYPASS, ZUMA_PCIE_PHY_BYPASS);
 	if (ret)
 		return ret;
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+	if (regs->retained)
+		return shiba_restart_calibrate(link);
+#endif
 	for (i = 0; i < 2; i++) {
 		struct shiba_pll_sample sample;
 
@@ -340,10 +557,15 @@ static int shiba_wlan_link_start(struct platform_device *pdev, struct shiba_wlan
 	link->port = &pdev->dev;
 	link->regs.retain_test = true;
 	ret = shiba_link_power(link);
-	if (!ret)
+	if (ret)
+		dev_err(&pdev->dev, "link power failed (%d)\n", ret);
+	else {
 		ret = shiba_link_calibrate(link);
-	if (!ret)
-		ret = shiba_link_train(link);
+		if (ret)
+			dev_err(&pdev->dev, "link calibration failed (%d)\n", ret);
+		else
+			ret = shiba_link_train(link);
+	}
 	if (!ret)
 		return 0;
 	err = shiba_wlan_link_stop(link);

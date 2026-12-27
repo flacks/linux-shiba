@@ -1372,9 +1372,9 @@ static int shiba_phy_pll_pair(const struct shiba_phy_io *regs,
 	return 0;
 }
 
-static int shiba_pll_start(const struct shiba_phy_io *regs,
-			   const struct shiba_pll_sample *before,
-			   struct shiba_pll_sample *running, struct shiba_phy_pll_trace *trace)
+static int shiba_pll_enable(const struct shiba_phy_io *regs,
+			    const struct shiba_pll_sample *before,
+			    struct shiba_pll_sample *running)
 {
 	void __iomem *udbg = regs->udbg;
 	u32 control, status = 0;
@@ -1395,13 +1395,21 @@ static int shiba_pll_start(const struct shiba_phy_io *regs,
 			ret = -EAGAIN;
 	}
 
-	if (!ret)
-		ret = shiba_phy_pll_pair(regs, running, &trace->locked,
-					 trace->input ? &trace->input[1] : NULL);
-
 	if (ret)
 		pr_err("PLL error=%d gate=%08x lock=%08x repeat=%08x\n",
 		       ret, control, status, running->status);
+	return ret;
+}
+
+static int shiba_pll_start(const struct shiba_phy_io *regs,
+			   const struct shiba_pll_sample *before,
+			   struct shiba_pll_sample *running, struct shiba_phy_pll_trace *trace)
+{
+	int ret = shiba_pll_enable(regs, before, running);
+
+	if (!ret)
+		ret = shiba_phy_pll_pair(regs, running, &trace->locked,
+					 trace->input ? &trace->input[1] : NULL);
 	return ret;
 }
 
@@ -1612,14 +1620,27 @@ static int shiba_gating_pair(const struct shiba_phy_io *regs, u32 *word)
 	return 0;
 }
 
+/* The previously calibrated PHY relocks on the channel 1 wake writes. */
+static u32 shiba_precal_pll(const struct shiba_phy_io *regs)
+{
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+	if (regs->retained == BIT(10))
+		return 3;
+#else
+	(void)regs;
+#endif
+	return 0;
+}
+
 static int shiba_controller_reset(const struct shiba_phy_io *regs,
 				  const struct shiba_pll_sample *selected,
 				  struct shiba_phy_pll_trace *trace)
 {
+	u32 expected = shiba_precal_pll(regs);
 	u32 gate, released;
 	int ret;
 
-	if (trace->open || trace->selected)
+	if (trace->open != expected || trace->selected != expected)
 		return -EBUSY;
 	ret = shiba_reset_check(regs);
 	if (ret)
@@ -1634,7 +1655,7 @@ static int shiba_controller_reset(const struct shiba_phy_io *regs,
 	ret = shiba_phy_pll_pair(regs, selected, &trace->selected, &gate);
 	if (ret)
 		return ret;
-	if (gate != SHIBA_INPUT_OPEN || trace->selected)
+	if (gate != SHIBA_INPUT_OPEN || trace->selected != expected)
 		return -EBUSY;
 
 	/* Zuma channel 1 power reset. Do not read ELBI during assertion. */
@@ -1662,7 +1683,7 @@ static int shiba_controller_reset(const struct shiba_phy_io *regs,
 	ret = shiba_phy_pll_pair(regs, selected, &trace->released, &gate);
 	if (ret)
 		return ret;
-	return gate == SHIBA_INPUT_OPEN && !trace->released ? 0 : -EIO;
+	return gate == SHIBA_INPUT_OPEN && trace->released == expected ? 0 : -EIO;
 }
 
 #include "shiba-wlan-pma.h"
@@ -1736,7 +1757,9 @@ static int shiba_phy_retain(struct shiba_phy_io *regs)
 		return ret;
 
 	/* One request. Even a reported error may leave bit 10 set. */
-	ret = regmap_update_bits(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1, BIT(10), BIT(10));
+	if (!regs->retained)
+		ret = regmap_update_bits(regs->map, ZUMA_PHY_CTRL_PCIE_GEN3A_1,
+					 BIT(10), BIT(10));
 	if (!shiba_retain_pair(regs)) {
 		/* A fresh pair can authorize rollback only. */
 		regs->uncertain = !shiba_retain_pair(regs);
@@ -1840,7 +1863,8 @@ static int shiba_gate_cycle(struct shiba_phy_io *regs,
 	if (!ret && regs->gating_test)
 		ret = shiba_gating_pair(regs, &trace->gating[1]);
 	if (!ret && shiba_pma_test(action)) {
-		ret = shiba_pma_state(regs, false, false);
+		/* A second power-up preserves the calibrated 0x0204 value. */
+		ret = shiba_pma_state(regs, false, !!regs->retained);
 		pma = !ret;
 		if (pma && regs->pcs) {
 			ret = shiba_pma_calibrate(regs, trace);
@@ -7330,7 +7354,7 @@ static int shiba_clkreq_input(struct gpio_desc *clkreq, int level)
 
 static int shiba_clkreq_start(struct regmap *map, struct gpio_desc *perst,
 			      struct gpio_desc *enable, struct gpio_desc *clkreq,
-			      bool *pending)
+			      bool *pending, bool retained)
 {
 	int i, ret;
 
@@ -7343,7 +7367,7 @@ static int shiba_clkreq_start(struct regmap *map, struct gpio_desc *perst,
 	for (i = 0; !ret && i <= 12; i++) {
 		if (i)
 			usleep_range(10000, 11000);
-		ret = shiba_power_check(map, perst, enable, true, false, NULL);
+		ret = shiba_power_check(map, perst, enable, true, retained, NULL);
 		if (!ret)
 			ret = shiba_clkreq_check(clkreq, true);
 	}
@@ -7372,7 +7396,7 @@ static int shiba_clkreq_cycle(struct device *port, struct regmap *map,
 			      struct gpio_desc *clkreq, enum shiba_wlan_action action)
 {
 	bool pending = false;
-	int ret = shiba_clkreq_start(map, perst, enable, clkreq, &pending);
+	int ret = shiba_clkreq_start(map, perst, enable, clkreq, &pending, false);
 
 	if (!ret && action != SHIBA_WLAN_OBSERVE) {
 		ret = shiba_wlan_phy_trial(port, perst, enable, clkreq, action);
@@ -7462,7 +7486,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 }
 
 static int shiba_radio_start(struct regmap *map, struct gpio_desc *perst,
-			     struct gpio_desc *enable, bool *settled)
+			     struct gpio_desc *enable, bool *settled, bool retained)
 {
 	int i, ret;
 
@@ -7475,18 +7499,18 @@ static int shiba_radio_start(struct regmap *map, struct gpio_desc *perst,
 	*settled = true;
 	ret = gpiod_direction_output_raw(perst, 0);
 	if (!ret)
-		ret = shiba_power_check(map, perst, enable, false, false, NULL);
+		ret = shiba_power_check(map, perst, enable, false, retained, NULL);
 	if (!ret) {
 		msleep(100);
-		ret = shiba_power_check(map, perst, enable, false, false, NULL);
+		ret = shiba_power_check(map, perst, enable, false, retained, NULL);
 	}
 	if (!ret)
 		ret = gpiod_direction_output_raw(enable, 1);
 	if (!ret)
-		ret = shiba_power_check(map, perst, enable, true, false, NULL);
+		ret = shiba_power_check(map, perst, enable, true, retained, NULL);
 	for (i = 0; !ret && i < 20; i++) {
 		usleep_range(10000, 11000);
-		ret = shiba_power_check(map, perst, enable, true, false, NULL);
+		ret = shiba_power_check(map, perst, enable, true, retained, NULL);
 	}
 	return ret;
 }
@@ -7544,7 +7568,7 @@ static int shiba_wlan_power_trial(struct device *port, struct gpio_desc *perst,
 			return ret;
 	}
 
-	ret = shiba_radio_start(map, perst, enable, &settled);
+	ret = shiba_radio_start(map, perst, enable, &settled, false);
 	if (!ret && clkreq)
 		ret = shiba_clkreq_cycle(port, map, perst, enable, clkreq, action);
 	ret = shiba_radio_stop(port, map, perst, enable, clkreq, settled,

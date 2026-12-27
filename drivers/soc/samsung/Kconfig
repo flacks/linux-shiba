@@ -30,8 +30,8 @@ config SHIBA_USB_HANDOFF
 
 config SHIBA_WLAN_PCIE_SNAPSHOT
 	bool "Shiba WLAN PCIe resource and isolation snapshot"
-	depends on SHIBA_USB_HANDOFF && PCI && PCI_MSI
-	depends on SHIBA_INHERITED_CLOCKS && SHIBA_UFS_HANDOFF && PM && DEBUG_FS
+	depends on (SHIBA_USB_HANDOFF && DEBUG_FS) || SHIBA_RAM_WLAN_TEST
+	depends on PCI && PCI_MSI && SHIBA_INHERITED_CLOCKS && SHIBA_UFS_HANDOFF && PM
 	depends on PINCTRL_SAMSUNG && GPIOLIB
 	help
 	  Check the inherited channel 1 platform resources and translated PCI
@@ -318,13 +318,14 @@ config SHIBA_WLAN_RELEASE_TEST
 config SHIBA_WLAN_HOST
 	bool "Shiba persistent Wi-Fi PCI host qualification"
 	depends on SHIBA_WLAN_RELEASE_TEST && !PCIEPORTBUS && !MODULES
-	depends on (!WLAN || SHIBA_BCM4398) && !SUSPEND && !PCI_LOCKLESS_CONFIG
+	depends on (!WLAN || SHIBA_BCM4398) && !PCI_LOCKLESS_CONFIG
+	depends on !SUSPEND || SHIBA_RAM_WLAN_TEST
 	help
 	  Replace the one-shot snapshot controls with a channel 1 host.
 	  Use driver_override and drivers_probe only on 13120000.pcie.
-	  The link starts only on explicit request and can be stopped
-	  once. The PMU retention bit needs a restart before another
-	  start. Keep bus mastering and MSI disabled in this profile.
+	  The link starts only on explicit request. Reboot before starting
+	  it again unless the RAM test explicitly enables a post-wake
+	  restart. Keep bus mastering and endpoint MSI disabled here.
 
 config SHIBA_WLAN_MSI
 	bool "Shiba channel 1 masked MSI receiver qualification"
@@ -338,7 +339,7 @@ config SHIBA_WLAN_MSI
 
 config SHIBA_WLAN_DMA_PREFLIGHT
 	bool "Shiba BCM4398 host DMA API qualification"
-	depends on SHIBA_WLAN_HOST && HAS_DMA
+	depends on SHIBA_WLAN_HOST && HAS_DMA && !SHIBA_RAM_WLAN_TEST
 	help
 	  Enable explicit driver_override binding of a one-shot DMA API
 	  test. Keep bus mastering disabled and the endpoint unaware of
@@ -764,13 +765,37 @@ config SHIBA_RAM_S2IDLE_TEST
 	  use this in a disposable serial test image. The timer depends on
 	  the running architectural clock and cannot wake firmware sleep.
 
+config SHIBA_RAM_WLAN_PROFILE
+	bool "Allow PCI for the firmware-free Shiba RAM sleep test"
+	depends on SHIBA_RAM_UFS_SUPPORTED && PCI && PCI_MSI && PCI_QUIRKS && PCIEASPM
+	depends on !PCIEPORTBUS && !PCI_LOCKLESS_CONFIG && !PCI_ENDPOINT
+	depends on !NET && !USB_SUPPORT && !MODULES && !CPU_IDLE && !DEBUG_FS
+	help
+	  Permit the PCI core alongside the read-only storage test. Leave
+	  networking, endpoint drivers and the debugfs test controls off.
+	  The Wi-Fi host also requires the device sleep profile.
+	  Leave disabled on any image that mounts a storage device.
+
+config SHIBA_RAM_WLAN_TEST
+	def_bool y
+	depends on SHIBA_RAM_WLAN_PROFILE && SHIBA_RAM_UFS_DEVICE_SLEEP
+
+config SHIBA_RAM_WLAN_RESTART
+	bool "Restart the Shiba PCIe host once after the RAM sleep test"
+	depends on SHIBA_RAM_WLAN_TEST && SHIBA_WLAN_MSI
+	help
+	  Permit one more link training attempt after three timed wakes
+	  in the read-only RAM profile. The second attempt requires the
+	  PHY isolation register to retain bit 10 from the first cycle.
+	  No endpoint driver or endpoint DMA is involved.
+
 config SHIBA_RAM_S2IDLE_SUPPORTED
 	def_bool y
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on INITRAMFS_FORCE && SYSFS
 	depends on SUSPEND_FREEZER && PM_SLEEP_DEBUG && !HIBERNATION
 	depends on (!BLOCK || SHIBA_RAM_UFS_SUPPORTED)
-	depends on !PCI && !NET && !USB_SUPPORT && !MODULES
+	depends on (!PCI || SHIBA_RAM_WLAN_PROFILE) && !NET && !USB_SUPPORT && !MODULES
 	depends on !CPU_IDLE && !PM_AUTOSLEEP
 
 config SHIBA_RAM_UFS_SUPPORTED

@@ -6,6 +6,10 @@
 #include <linux/stddef.h>
 #include <linux/types.h>
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+bool shiba_ram_wakes_ready(void);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_S2IDLE_TEST
 bool shiba_ram_s2idle_active(void);
 #else

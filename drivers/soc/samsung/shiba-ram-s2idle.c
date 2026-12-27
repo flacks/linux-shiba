@@ -32,6 +32,13 @@ bool shiba_ram_s2idle_active(void)
 		READ_ONCE(owner) == current;
 }
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+bool shiba_ram_wakes_ready(void)
+{
+	return READ_ONCE(wakes) == MAX_ATTEMPTS && !READ_ONCE(owner);
+}
+#endif
+
 /* Leave room for the five-second pm_test delays and a normal restart. */
 static bool ram_window_open(void)
 {

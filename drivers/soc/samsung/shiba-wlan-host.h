@@ -53,6 +53,13 @@ struct shiba_host {
 	bool selector;
 	bool online;
 	bool closing;
+#ifdef CONFIG_SHIBA_RAM_WLAN_TEST
+	unsigned int ram_stops;
+	unsigned int ram_prepares;
+#endif
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+	bool ram_restarted;
+#endif
 };
 
 /* The setup and stop paths use the same bounded config transactions as
@@ -548,6 +555,32 @@ static bool shiba_host_active(struct shiba_host *h)
 	return h->online;
 }
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_TEST
+/* No clock or MMIO access from .prepare. The shared UFS supplier may
+ * enter device sleep as soon as the preparation pass completes.
+ */
+static bool shiba_ram_host_off(struct shiba_host *h)
+{
+	return IS_ENABLED(CONFIG_SHIBA_WLAN_MSI) && !h->closing && !shiba_host_active(h) &&
+	       !h->root && !h->child && !h->reserved && !h->bridge && !h->atu && !h->selector &&
+	       !h->staged && !h->bars && !h->link.port && !h->link.ufs && !h->link.stop_error &&
+	       h->link.attempted && h->link.regs.retained == BIT(10) &&
+	       !h->link.regs.uncertain && !shiba_live_io && !shiba_root.owner &&
+	       !shiba_root.bus && !shiba_ep.bus && !shiba_config.depth &&
+	       !shiba_aperture.parent && !shiba_aperture.child;
+}
+
+static bool shiba_ram_host_idle(struct device *dev, struct shiba_host *h)
+{
+	u32 word;
+
+	return h->ram_stops && shiba_ram_host_off(h) &&
+	       !irq_find_matching_host(dev->of_node, DOMAIN_BUS_PCI_MSI) &&
+	       !shiba_wlan_check(to_platform_device(dev), &word) &&
+	       word == (SHIBA_PHY_ISOLATED | BIT(10));
+}
+#endif
+
 static int shiba_host_stop(struct shiba_host *h)
 {
 	int ret = 0, err;
@@ -584,17 +617,10 @@ static int shiba_host_stop(struct shiba_host *h)
 	return ret;
 }
 
-static int shiba_host_start(struct device *dev, struct shiba_host *h)
+static int shiba_host_train(struct device *dev, struct shiba_host *h)
 {
-	static atomic_t started = ATOMIC_INIT(0);
 	int ret, err;
 
-	if (h->closing)
-		return -ESHUTDOWN;
-	if (!IS_ENABLED(CONFIG_PCIEASPM) || pcie_aspm_support_enabled())
-		return -EOPNOTSUPP;
-	if (atomic_xchg(&started, 1))
-		return -EALREADY;
 	ret = shiba_wlan_link_start(to_platform_device(dev), &h->link);
 	if (ret)
 		return ret;
@@ -628,6 +654,43 @@ cleanup:
 	return ret;
 }
 
+static int shiba_host_start(struct device *dev, struct shiba_host *h)
+{
+	static atomic_t started = ATOMIC_INIT(0);
+
+	if (h->closing)
+		return -ESHUTDOWN;
+	if (!IS_ENABLED(CONFIG_PCIEASPM) || pcie_aspm_support_enabled())
+		return -EOPNOTSUPP;
+	if (atomic_xchg(&started, 1))
+		return -EALREADY;
+	return shiba_host_train(dev, h);
+}
+
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+/* The RAM init requests this only after the last post-wake storage read.
+ * Keep the cold-start latch consumed and never clear the PMU request.
+ */
+static int shiba_host_restart(struct device *dev, struct shiba_host *h)
+{
+	if (h->ram_restarted || h->ram_stops != 1 || h->ram_prepares != 5 ||
+	    !shiba_ram_wakes_ready() || pcie_aspm_support_enabled() ||
+	    !shiba_ram_host_idle(dev, h))
+		return -EBUSY;
+
+	h->ram_restarted = true;
+	pci_lock_rescan_remove();
+	memset(&shiba_root, 0, sizeof(shiba_root));
+	memset(&shiba_ep, 0, sizeof(shiba_ep));
+	memset(&shiba_config, 0, sizeof(shiba_config));
+	pci_unlock_rescan_remove();
+	memset(&h->layout, 0, sizeof(h->layout));
+	memset(&h->link, 0, sizeof(h->link));
+	h->link.regs.retained = BIT(10);
+	return shiba_host_train(dev, h);
+}
+#endif
+
 /* Serialize external controls with shutdown without taking the device
  * lock in a sysfs callback. A stop always leaves the one-shot consumed.
  */
@@ -640,9 +703,19 @@ static ssize_t link_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&h->lock);
 	if (sysfs_streq(buf, "start"))
 		ret = shiba_host_start(dev, h);
-	else if (sysfs_streq(buf, "stop") && shiba_host_active(h))
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+	else if (sysfs_streq(buf, "restart"))
+		ret = shiba_host_restart(dev, h);
+#endif
+	else if (sysfs_streq(buf, "stop") && shiba_host_active(h)) {
 		ret = shiba_host_stop(h);
-	else
+#ifdef CONFIG_SHIBA_RAM_WLAN_TEST
+		if (!ret && !shiba_ram_host_off(h))
+			ret = -EBUSY;
+		if (!ret)
+			h->ram_stops++;
+#endif
+	} else
 		return -EINVAL;
 	if (ret) {
 		dev_err(dev, "link transition failed (%d)\n", ret);
@@ -669,7 +742,23 @@ static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr, c
 }
 static DEVICE_ATTR_ADMIN_RO(chip_id);
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_TEST
+static ssize_t ram_idle_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct shiba_host *h = dev_get_drvdata(dev);
+
+	guard(mutex)(&h->lock);
+	if (!shiba_ram_host_idle(dev, h))
+		return -EIO;
+	return sysfs_emit(buf, "%u\n", h->ram_stops);
+}
+static DEVICE_ATTR_RO(ram_idle);
+#endif
+
 static struct attribute *shiba_host_attrs[] = {
+#ifdef CONFIG_SHIBA_RAM_WLAN_TEST
+	&dev_attr_ram_idle.attr,
+#endif
 	&dev_attr_link.attr,
 	&dev_attr_chip_id.attr,
 	NULL,
@@ -725,13 +814,21 @@ static int shiba_host_probe(struct platform_device *pdev)
 	return devm_register_reboot_notifier(dev, &h->reboot);
 }
 
-#ifdef CONFIG_SHIBA_WLAN_CLIENT
+#if defined(CONFIG_SHIBA_WLAN_CLIENT) || defined(CONFIG_SHIBA_RAM_WLAN_TEST)
 static int shiba_host_prepare(struct device *dev)
 {
 	struct shiba_host *h = dev_get_drvdata(dev);
 
 	guard(mutex)(&h->lock);
+#ifdef CONFIG_SHIBA_RAM_WLAN_TEST
+	if (!shiba_ram_s2idle_active() || h->ram_stops != 1 || h->ram_prepares >= 5 ||
+	    !shiba_ram_host_off(h))
+		return -EBUSY;
+	pr_info("shiba-ram-wlan: prepare=%u off\n", ++h->ram_prepares);
+	return 0;
+#else
 	return shiba_host_active(h) ? -EBUSY : 0;
+#endif
 }
 
 static const struct dev_pm_ops shiba_host_pm = {
@@ -745,7 +842,7 @@ static struct platform_driver shiba_host_driver = {
 	.shutdown = shiba_host_shutdown,
 	.driver = {
 		.name = "shiba-wlan-host",
-#ifdef CONFIG_SHIBA_WLAN_CLIENT
+#if defined(CONFIG_SHIBA_WLAN_CLIENT) || defined(CONFIG_SHIBA_RAM_WLAN_TEST)
 		.pm = &shiba_host_pm,
 #endif
 		.suppress_bind_attrs = true,

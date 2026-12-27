@@ -37,7 +37,7 @@
 /* maximum number of the memory resources */
 #define	SAMSUNG_PINCTRL_NUM_RESOURCES	2
 
-/* Keep GPIO and external interrupt users out of the Shiba RAM tests. */
+/* The RAM tests use restricted GPIO callbacks and no external interrupts. */
 static bool samsung_zuma_ram_test(struct device *dev)
 {
 	return IS_ENABLED(CONFIG_SHIBA_RAM_S2IDLE_TEST) &&
@@ -478,6 +478,9 @@ static const struct pinmux_ops samsung_pinmux_ops = {
 	.set_mux		= samsung_pinmux_set_mux,
 };
 
+static bool shiba_ram_wlan_pin(struct samsung_pin_bank *bank, u32 offset,
+			       enum pincfg_type type, bool set, u32 value);
+
 /* set or get the pin config settings for a specified pin */
 static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 				unsigned long *config, bool set)
@@ -488,14 +491,15 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 	void __iomem *reg_base;
 	enum pincfg_type cfg_type = PINCFG_UNPACK_TYPE(*config);
 	u32 data, width, pin_offset, mask, shift;
-	u32 cfg_value, cfg_reg;
+	u32 cfg_value = PINCFG_UNPACK_VALUE(*config), cfg_reg;
 	unsigned long flags;
 	int ret;
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
 	pin_to_reg_bank(drvdata, pin, &reg_base, &pin_offset, &bank);
 	if (samsung_zuma_ram_test(drvdata->dev) &&
-	    (!set || !shiba_ram_ufs_pin(bank, pin_offset, cfg_type, PINCFG_UNPACK_VALUE(*config))))
+	    (!set || !shiba_ram_ufs_pin(bank, pin_offset, cfg_type, cfg_value)) &&
+	    !shiba_ram_wlan_pin(bank, pin_offset, cfg_type, set, cfg_value))
 		return -EBUSY;
 	type = bank->type;
 
@@ -518,7 +522,6 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 	data = readl(reg_base + cfg_reg);
 
 	if (set) {
-		cfg_value = PINCFG_UNPACK_VALUE(*config);
 		data &= ~(mask << shift);
 		data |= (cfg_value << shift);
 		writel(data, reg_base + cfg_reg);
@@ -702,7 +705,7 @@ static int samsung_gpio_set_direction(struct gpio_chip *gc,
 		data |= PIN_CON_FUNC_OUTPUT << shift;
 	writel(data, reg);
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) && samsung_zuma_ram_test(bank->drvdata->dev) &&
-	    ((readl(reg) >> shift) & mask) != PIN_CON_FUNC_OUTPUT)
+	    ((readl(reg) >> shift) & mask) != (input ? PIN_CON_FUNC_INPUT : PIN_CON_FUNC_OUTPUT))
 		return -EIO;
 
 	return 0;
@@ -1246,6 +1249,67 @@ int shiba_clkreq_switch(struct gpio_desc *clkreq, bool active)
 }
 #endif
 
+static bool shiba_ram_wlan_bank(struct samsung_pin_bank *bank)
+{
+	return IS_ENABLED(CONFIG_SHIBA_RAM_WLAN_TEST) &&
+	       IS_ENABLED(CONFIG_SHIBA_RAM_UFS_DEVICE_SLEEP) &&
+	       !strcmp(dev_name(bank->drvdata->dev), "13040000.pinctrl") &&
+	       !strcmp(bank->name, "gph3") && bank->nr_pins == 6;
+}
+
+/* Keep generic mux selection disabled. Allow the five CLKREQ transitions
+ * and GPIO direction reads for PERST and WL_REG_ON only on channel 1.
+ */
+static bool shiba_ram_wlan_pin(struct samsung_pin_bank *bank, u32 offset,
+			       enum pincfg_type type, bool set, u32 value)
+{
+#ifdef CONFIG_SHIBA_WLAN_PHY_TEST
+	if (!shiba_ram_wlan_bank(bank))
+		return false;
+	if (!set && type == PINCFG_TYPE_FUNC && (offset == 0 || offset == 4))
+		return true;
+	for (int i = 0; i < ARRAY_SIZE(shiba_clkreq_fields); i++) {
+		const struct shiba_pin_change *f = &shiba_clkreq_fields[i];
+
+		if (offset == f->line && type == f->type)
+			return !set || value == f->idle || value == f->active;
+	}
+#endif
+	return false;
+}
+
+/* CLKREQ is claimed as-is. Only PERST can be toggled after direction
+ * setup, and PERST must first be driven low. Use raw GPIO levels.
+ */
+static int shiba_ram_wlan_request(struct gpio_chip *gc, unsigned int offset)
+{
+	if (offset != 0 && offset != 1 && offset != 4)
+		return -EPERM;
+	return gpiochip_generic_request(gc, offset);
+}
+
+static int shiba_ram_wlan_input(struct gpio_chip *gc, unsigned int offset)
+{
+	if (offset != 0 && offset != 4)
+		return -EPERM;
+	return samsung_gpio_direction_input(gc, offset);
+}
+
+static int shiba_ram_wlan_output(struct gpio_chip *gc, unsigned int offset, int value)
+{
+	if ((offset != 0 && offset != 4) || (value != 0 && value != 1) ||
+	    (offset == 0 && value != 0))
+		return -EPERM;
+	return samsung_gpio_direction_output(gc, offset, value);
+}
+
+static int shiba_ram_wlan_set(struct gpio_chip *gc, unsigned int offset, int value)
+{
+	if (offset != 0 || (value != 0 && value != 1))
+		return -EPERM;
+	return samsung_gpio_set(gc, offset, value);
+}
+
 static const struct gpio_chip samsung_gpiolib_chip = {
 	.request = gpiochip_generic_request,
 	.free = gpiochip_generic_free,
@@ -1315,6 +1379,12 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 			gc->direction_output = samsung_gpio_ram_high;
 			gc->set = samsung_gpio_ram_high;
 			gc->set_config = NULL;
+			if (shiba_ram_wlan_bank(bank)) {
+				gc->request = shiba_ram_wlan_request;
+				gc->direction_input = shiba_ram_wlan_input;
+				gc->direction_output = shiba_ram_wlan_output;
+				gc->set = shiba_ram_wlan_set;
+			}
 		}
 
 		/* Registration samples every line. Limit this trial to Shiba GPH3. */

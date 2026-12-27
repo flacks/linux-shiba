@@ -267,7 +267,7 @@ static int shiba_pma_state(const struct shiba_phy_io *regs, bool down, bool cali
 		}
 		if (s.reg_000c != (down ? 0xa : 0) || s.reg_0204 != (calibrated ? 3 : 0) ||
 		    s.reg_0208 != (down ? 0xff : 0) || s.reg_0580 != (down ? 0xa : 2) ||
-		    s.pll_status) {
+		    s.pll_status != (down ? 0 : shiba_precal_pll(regs))) {
 			pr_err("PMA down=%u sample=%d 000c=%x 0204=%x 0208=%x 0580=%x 0a80=%x\n",
 			       down, i, s.reg_000c, s.reg_0204, s.reg_0208, s.reg_0580,
 			       s.pll_status);
