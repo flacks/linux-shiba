@@ -754,16 +754,23 @@ config SHIBA_BOOT_WDT_HANDOFF_SECONDS
 
 config SHIBA_RAM_S2IDLE_TEST
 	bool "Shiba RAM-only suspend-to-idle timer test"
-	depends on SHIBA_BOOT_WDT_HANDOFF && INITRAMFS_FORCE && SYSFS
+	depends on SHIBA_RAM_S2IDLE_SUPPORTED
+	depends on SHIBA_BOOT_WDT_HANDOFF || (SHIBA_WDT_CORE_HANDOFF && WATCHDOG_SYSFS)
+	help
+	  Exercise suspend-to-idle in RAM with a two-second timer and
+	  the inherited watchdog on Pixel 8. Choose the bounded boot feeder
+	  or the normal watchdog core with PID 1 feeding between cycles.
+	  RAM init checks /sys/kernel/shiba_ram_wakes after each cycle. Only
+	  use this in a disposable serial test image. The timer depends on
+	  the running architectural clock and cannot wake firmware sleep.
+
+config SHIBA_RAM_S2IDLE_SUPPORTED
+	def_bool y
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on INITRAMFS_FORCE && SYSFS
 	depends on SUSPEND_FREEZER && PM_SLEEP_DEBUG && !HIBERNATION
 	depends on !BLOCK && !PCI && !NET && !USB_SUPPORT && !MODULES
 	depends on !CPU_IDLE && !PM_AUTOSLEEP
-	help
-	  Test the normal suspend-to-idle path with a two-second timer and
-	  the inherited watchdog on Pixel 8. The RAM init checks the timer
-	  result through /sys/kernel/shiba_ram_wakes after each cycle. Only
-	  use this in a disposable serial test image. The timer depends on
-	  the running architectural clock and cannot wake firmware sleep.
 
 config SHIBA_WDT_CORE_HANDOFF
 	bool "Shiba normal watchdog core handoff"
@@ -772,7 +779,8 @@ config SHIBA_WDT_CORE_HANDOFF
 	depends on WATCHDOG_HANDLE_BOOT_ENABLED && WATCHDOG_NOWAYOUT
 	depends on WATCHDOG_OPEN_TIMEOUT > 0
 	depends on COMMON_CLK
-	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU && !MODULES
+	depends on !CPU_IDLE && !MODULES
+	depends on (!PM_SLEEP && !HOTPLUG_CPU) || SHIBA_RAM_S2IDLE_SUPPORTED
 	depends on !SHIBA_BOOT_WDT_HANDOFF && !SHIBA_BOOT_WDT_DIAGNOSTICS
 	select OF_DYNAMIC
 	select EXYNOS_PMU

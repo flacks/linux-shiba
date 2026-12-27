@@ -6,6 +6,15 @@
 #include <linux/stddef.h>
 #include <linux/types.h>
 
+#ifdef CONFIG_SHIBA_RAM_S2IDLE_TEST
+bool shiba_ram_s2idle_active(void);
+#else
+static inline bool shiba_ram_s2idle_active(void)
+{
+	return false;
+}
+#endif
+
 #ifdef CONFIG_SHIBA_STOCK_SIMPLEFB
 void shiba_reserve_scanout(void);
 bool shiba_scanout_matches(u32 address);

@@ -6,6 +6,8 @@
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/of.h>
+#include <linux/sched.h>
+#include <linux/soc/samsung/shiba.h>
 #include <linux/soc/samsung/shiba-boot-wdt.h>
 #include <linux/suspend.h>
 #include <linux/timekeeping.h>
@@ -21,18 +23,31 @@ static bool armed;
 static bool entered;
 static u64 start_ns;
 static u64 fire_ns;
+static struct task_struct *owner;
+
+/* The core watchdog may stay live only in this synchronous, bounded test. */
+bool shiba_ram_s2idle_active(void)
+{
+	return pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+		READ_ONCE(owner) == current;
+}
 
 /* Leave room for the five-second pm_test delays and a normal restart. */
-static bool watchdog_ready(void)
+static bool ram_window_open(void)
 {
+#ifdef CONFIG_SHIBA_BOOT_WDT_HANDOFF
 	return shiba_boot_wdt_deadline_ns() >
 		ktime_get_boottime_ns() + 15ULL * NSEC_PER_SEC;
+#else
+	/* PID 1 owns the watchdog. Its PM callback checks the live counter. */
+	return ktime_get_boottime_seconds() < 45;
+#endif
 }
 
 static ssize_t shiba_ram_wakes_show(struct kobject *kobj,
 				   struct kobj_attribute *attr, char *buf)
 {
-	if (!watchdog_ready())
+	if (!ram_window_open())
 		return -EAGAIN;
 
 	return sysfs_emit(buf, "%u\n", READ_ONCE(wakes));
@@ -48,9 +63,10 @@ static void wake_timeout(struct timer_list *timer)
 
 static int ram_begin(void)
 {
-	if (!watchdog_ready() || attempts >= MAX_ATTEMPTS)
+	if (!ram_window_open() || attempts >= MAX_ATTEMPTS)
 		return -EBUSY;
 
+	WRITE_ONCE(owner, current);
 	return 0;
 }
 
@@ -74,6 +90,7 @@ static void ram_end(void)
 {
 	u64 ms;
 
+	WRITE_ONCE(owner, NULL);
 	if (!armed)
 		return;
 

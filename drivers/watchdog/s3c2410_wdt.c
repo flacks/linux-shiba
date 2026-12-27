@@ -31,6 +31,7 @@
 #include <linux/sched.h>
 #include <linux/timekeeping.h>
 #include <linux/soc/samsung/exynos-pmu.h>
+#include <linux/soc/samsung/shiba.h>
 
 #define S3C2410_WTCON		0x00
 #define S3C2410_WTDAT		0x04
@@ -1136,10 +1137,32 @@ static void s3c2410wdt_shutdown(struct platform_device *dev)
 	s3c2410wdt_stop(&wdt->wdt_device);
 }
 
+static int s3c2410wdt_zuma_sleep(struct s3c2410_wdt *wdt, bool resume)
+{
+	struct watchdog_device *wdd = &wdt->wdt_device;
+	unsigned int left;
+
+	/*
+	 * CL0 is already running and cannot be stopped. Only the RAM test
+	 * has a bounded idle wait and a userspace owner checking each cycle.
+	 */
+	if (!shiba_ram_s2idle_active() || !watchdog_active(wdd) ||
+	    !watchdog_hw_running(wdd) || wdd->timeout != 60)
+		return -EBUSY;
+
+	left = s3c2410wdt_zuma_timeleft(wdd);
+	dev_info(wdt->dev, "shiba-cl0: %s left=%u\n",
+		 resume ? "resume" : "suspend", left);
+	return left >= 45 && left <= 60 ? 0 : -ETIME;
+}
+
 static int s3c2410wdt_suspend(struct device *dev)
 {
 	int ret;
 	struct s3c2410_wdt *wdt = dev_get_drvdata(dev);
+
+	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF)
+		return s3c2410wdt_zuma_sleep(wdt, false);
 
 	/* Save watchdog state, and turn it off. */
 	wdt->wtcon_save = readl(wdt->reg_base + S3C2410_WTCON);
@@ -1159,6 +1182,9 @@ static int s3c2410wdt_resume(struct device *dev)
 {
 	int ret;
 	struct s3c2410_wdt *wdt = dev_get_drvdata(dev);
+
+	if (wdt->drv_data->quirks & QUIRK_ZUMA_BOOT_HANDOFF)
+		return s3c2410wdt_zuma_sleep(wdt, true);
 
 	/* Restore watchdog state. */
 	writel(wdt->wtdat_save, wdt->reg_base + S3C2410_WTDAT);

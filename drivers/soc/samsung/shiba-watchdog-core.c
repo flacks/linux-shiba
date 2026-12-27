@@ -41,12 +41,18 @@ static int __init shiba_watchdog_gate(struct device_node *wdt,
 		    !of_device_is_available(nodes[i]) ||
 		    of_node_check_flag(nodes[i], OF_POPULATED))
 			return -EINVAL;
+	/* Without the USB handoff the RAM image still sees the stock PMU. */
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_S2IDLE_TEST)) {
+		if (!of_device_is_compatible(pmu, "samsung,gs101-pmu"))
+			return -EINVAL;
+	} else if (!of_device_is_compatible(pmu, "google,zuma-pmu") ||
+		   of_device_is_compatible(pmu, "syscon")) {
+		return -EINVAL;
+	}
 	if (!clock->phandle || !pmu->phandle ||
 	    !of_device_is_compatible(wdt, "google,zuma-cl0-wdt") ||
 	    !of_device_is_compatible(cl1, "google,zuma-cl1-wdt") ||
 	    !of_device_is_compatible(clock, "samsung,zuma-clock") ||
-	    !of_device_is_compatible(pmu, "google,zuma-pmu") ||
-	    of_device_is_compatible(pmu, "syscon") ||
 	    of_property_read_u32(of_root, "#address-cells", &v) || v != 2 ||
 	    of_property_read_u32(of_root, "#size-cells", &v) || v != 1 ||
 	    of_property_read_u32(clock, "#clock-cells", &v) || v != 1 ||
@@ -124,6 +130,8 @@ static int __init shiba_watchdog_core_init(void)
 	clocks[3] = 1;
 	of_changeset_init(cs);
 	ret = of_changeset_update_prop_string(cs, wdt, "compatible", "google,zuma-wdt");
+	if (!ret && IS_ENABLED(CONFIG_SHIBA_RAM_S2IDLE_TEST))
+		ret = of_changeset_update_prop_string(cs, pmu, "compatible", "google,zuma-pmu");
 	if (!ret)
 		ret = shiba_watchdog_remove(wdt, "clock-names");
 	if (!ret)
