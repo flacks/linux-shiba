@@ -1855,6 +1855,54 @@ static int __init max17042_init(void)
 }
 module_init(max17042_init);
 
+#if IS_ENABLED(CONFIG_SHIBA_MAX77759_AUTO)
+/* The stock tree puts the gauge below a disabled controller node.
+ * Instantiate only the read-only client on the replacement adapter.
+ * A missing gauge must never prevent disk recovery or USB bring-up.
+ */
+static int __init shiba_fg_auto_init(void)
+{
+	const struct i2c_board_info info = {
+		I2C_BOARD_INFO("shiba-max77759-ro", 0x36),
+	};
+	struct device_node *bus __free(device_node) =
+		of_find_node_by_path("/usi@10cb00c0/i2c@10cb0000");
+	struct i2c_adapter *adapter;
+	struct i2c_client *client;
+	bool bound;
+
+	if (!of_machine_is_compatible("google,ZUMA SHIBA") || !bus)
+		return 0;
+	adapter = of_get_i2c_adapter_by_node(bus);
+	if (!adapter)
+		return 0;
+	if (strcmp(adapter->name, "zuma-hsi2c-adapter-only") ||
+	    adapter->dev.of_node != bus)
+		goto out;
+
+	client = i2c_new_client_device(adapter, &info);
+	if (IS_ERR(client)) {
+		dev_warn(&adapter->dev, "read-only gauge unavailable: %pe\n", client);
+		goto out;
+	}
+
+	/* The built-in driver probes synchronously. Registration alone
+	 * does not imply that the gauge passed its identity checks.
+	 */
+	device_lock(&client->dev);
+	bound = device_is_bound(&client->dev);
+	device_unlock(&client->dev);
+	if (!bound) {
+		dev_warn(&adapter->dev, "removing unbound read-only gauge\n");
+		i2c_unregister_device(client);
+	}
+out:
+	i2c_put_adapter(adapter);
+	return 0;
+}
+late_initcall_sync(shiba_fg_auto_init);
+#endif
+
 static void __exit max17042_exit(void)
 {
 	i2c_del_driver(&max17042_i2c_driver);

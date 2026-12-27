@@ -468,6 +468,15 @@ config SHIBA_MAX77759_GAUGE
 	  Create the client explicitly at address 0x36 on HSI2C11.
 	  Leave charge control, interrupts and alert settings alone.
 
+config SHIBA_MAX77759_AUTO
+	bool "Register the read-only Shiba fuel gauge at boot"
+	depends on SHIBA_MAX77759_GAUGE
+	help
+	  Try the built-in gauge once after the HSI2C11 adapter and
+	  MAX17042 driver initialize. Remove the client on probe failure.
+	  A missing or unsupported gauge leaves the rest of boot unchanged.
+	  Leave this off to use only the manual read-only client.
+
 config BATTERY_MAX1720X
 	tristate "Maxim MAX17201/MAX17205 Fuel Gauge"
 	depends on I2C
