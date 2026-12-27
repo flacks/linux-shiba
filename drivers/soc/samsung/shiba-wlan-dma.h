@@ -196,6 +196,14 @@ static int shiba_dma_probe(struct pci_dev *ep, const struct pci_device_id *id)
 	    shiba_dma_topology(&ep->dev, parent->of_node)) {
 		attempted = true;
 		ret = shiba_dma_preflight(ep);
+#ifdef CONFIG_SHIBA_WLAN_MSI_PREFLIGHT
+		if (!ret)
+			ret = shiba_msg_cycle(h, ep);
+		if (!ret && !shiba_dma_idle(ep))
+			ret = -EIO;
+		if (ret)
+			dev_err(&ep->dev, "masked vector preflight failed (%d)\n", ret);
+#endif
 	}
 	mutex_unlock(&h->lock);
 	return ret;

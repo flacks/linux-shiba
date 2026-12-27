@@ -344,6 +344,14 @@ config SHIBA_WLAN_DMA_PREFLIGHT
 	  test. Keep bus mastering disabled and the endpoint unaware of
 	  all buffers. Unbind the test driver before inspecting chip_id.
 
+config SHIBA_WLAN_MSI_PREFLIGHT
+	bool "Shiba BCM4398 masked MSI vector preflight"
+	depends on SHIBA_WLAN_MSI && SHIBA_WLAN_DMA_PREFLIGHT
+	help
+	  Test allocation and teardown of one masked MSI vector after the
+	  host DMA API test. Keep both bus masters disabled and never
+	  request a child interrupt handler. No firmware or WLAN driver.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y

@@ -17,6 +17,10 @@ struct shiba_host {
 	struct shiba_wlan_link link;
 #ifdef CONFIG_SHIBA_WLAN_MSI
 	struct shiba_wlan_msi msi;
+#ifdef CONFIG_SHIBA_WLAN_MSI_PREFLIGHT
+	struct task_struct *msg_owner;
+	bool msg_failed;
+#endif
 #endif
 	struct mutex lock;
 	struct notifier_block reboot;
@@ -47,6 +51,10 @@ static bool shiba_host_connected(struct shiba_phy_io *r)
 	       readl(r->outbound + 4) == BIT(31) &&
 	       readl(r->outbound + 0x204) == BIT(31);
 }
+
+#ifdef CONFIG_SHIBA_WLAN_MSI_PREFLIGHT
+#include "shiba-wlan-msi-preflight.h"
+#endif
 
 static int shiba_host_read(struct pci_bus *bus, unsigned int devfn, int pos,
 			   int size, u32 *val)
@@ -87,6 +95,12 @@ static int shiba_host_read(struct pci_bus *bus, unsigned int devfn, int pos,
 static int shiba_host_write(struct pci_bus *bus, unsigned int devfn, int pos,
 			    int size, u32 val)
 {
+#ifdef CONFIG_SHIBA_WLAN_MSI_PREFLIGHT
+	struct shiba_host *h = bus->sysdata;
+
+	if (bus == h->child && !devfn && READ_ONCE(h->msg_owner) == current)
+		return shiba_msg_write(h, pos, size, val);
+#endif
 	return PCIBIOS_SET_FAILED;
 }
 
