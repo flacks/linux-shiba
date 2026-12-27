@@ -315,6 +315,17 @@ config SHIBA_WLAN_RELEASE_TEST
 	  Use only on a temporary USB boot with a verified return image.
 	  Restart after any attempt, including an error.
 
+config SHIBA_WLAN_HOST
+	bool "Shiba persistent Wi-Fi PCI host qualification"
+	depends on SHIBA_WLAN_RELEASE_TEST && !PCIEPORTBUS && !MODULES
+	depends on !WLAN && !SUSPEND && !PCI_LOCKLESS_CONFIG
+	help
+	  Replace the one-shot snapshot controls with a channel 1 host.
+	  Use driver_override and drivers_probe only on 13120000.pcie.
+	  The link starts only on explicit request and can be stopped
+	  once. The PMU retention bit needs a restart before another
+	  start. Keep bus mastering and MSI disabled in this profile.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y

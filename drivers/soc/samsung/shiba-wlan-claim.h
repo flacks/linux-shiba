@@ -17,8 +17,8 @@ static int shiba_match_bars(struct shiba_phy_io *regs, struct pci_dev *dev);
  * and decode tests also cycle the bridge and translation window. Only
  * the ChipCommon test maps a BAR, privately and within the claims.
  */
-static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev,
-			      struct shiba_phy_io *regs)
+static int shiba_claim_window(struct pci_dev *port, struct pci_dev *dev,
+			      struct shiba_phy_io *regs, bool retain)
 {
 	static const struct {
 		int index;
@@ -77,6 +77,8 @@ static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev,
 		     pci_resource_n(dev, 0)->sibling != pci_resource_n(dev, 4) ||
 		     pci_resource_n(dev, 4)->sibling))
 		ret = -EIO;
+	if (!ret && retain)
+		return 0;
 	if (!ret)
 		ret = shiba_match_bars(regs, dev);
 
@@ -96,6 +98,12 @@ static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev,
 		*r = saved[i];
 	}
 	return shiba_aperture.child ? -EIO : ret;
+}
+
+static int shiba_claim_layout(struct pci_dev *port, struct pci_dev *dev,
+			      struct shiba_phy_io *regs)
+{
+	return shiba_claim_window(port, dev, regs, false);
 }
 
 #endif
