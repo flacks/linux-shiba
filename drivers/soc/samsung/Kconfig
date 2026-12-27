@@ -265,6 +265,11 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The bridge INTx test toggles only the interrupt disable bit
 	  in Command. Verify Status without writing it and keep I/O,
 	  memory decoding and bus mastering off.
+	  The root setup test holds retry visibility through INTx,
+	  the five sizing probes and SERR forwarding. Require the
+	  measured masks and disabled PME. Verify PMCSR without
+	  acknowledging events. Restore SERR and retry visibility in
+	  reverse order. This test also requires ASPM disabled at boot.
 	  Hold PERST low with Wi-Fi off throughout these tests.
 	  A separate timing test requests 26 MHz
 	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
