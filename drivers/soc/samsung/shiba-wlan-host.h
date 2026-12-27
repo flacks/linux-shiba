@@ -901,8 +901,8 @@ static DEVICE_ATTR_RO(ram_idle);
 
 #ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
 /*
- * Use the task freezer without enabling PM_SLEEP. No device callbacks,
- * CPU hotplug, wake source configuration or platform sleep entry here.
+ * Run the powered UFS callbacks directly while tasks are frozen.
+ * No PM_SLEEP, CPU hotplug, wake source changes or platform sleep.
  * The timeout applies separately to userspace, OOM and kernel work.
  */
 static int shiba_freeze_tasks(void)

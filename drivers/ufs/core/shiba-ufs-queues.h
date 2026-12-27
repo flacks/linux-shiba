@@ -3,9 +3,7 @@
 
 #define SHIBA_UFS_DISKS 4
 
-/* The development boot must have finished with the RPMB WLUN. Never
- * freeze its queue, the device WLUN or the SCSI host's pseudo device.
- */
+/* Never freeze the RPMB WLUN, boot WLUN or host pseudo device. */
 static bool shiba_ufs_host_ready(struct ufs_hba *hba)
 {
 	struct Scsi_Host *host = hba->host;
@@ -49,6 +47,20 @@ static int shiba_ufs_collect(struct Scsi_Host *host, struct scsi_device **disks)
 	return count == SHIBA_UFS_DISKS ? 0 : -ENODEV;
 }
 
+/* Caller holds the SCSI device lock. */
+static bool shiba_ufs_queue_state(struct scsi_device *sdev, int depth, bool pm_only)
+{
+	struct request_queue *q = sdev->request_queue;
+
+	return sdev->sdev_state == (pm_only ? SDEV_QUIESCE : SDEV_RUNNING) &&
+	       sdev->quiesced_by == (pm_only ? current : NULL) &&
+	       pm_runtime_active(&sdev->sdev_gendev) && !work_busy(&sdev->requeue_work) &&
+	       q && q->queuedata == sdev && q->tag_set == &sdev->host->tag_set &&
+	       queue_is_mq(q) && !blk_queue_dying(q) && !blk_queue_quiesced(q) &&
+	       blk_queue_pm_only(q) == pm_only && queue_rpm_status(q) == RPM_ACTIVE &&
+	       READ_ONCE(q->mq_freeze_depth) == depth;
+}
+
 /* Do not rely on sd probe order. Inspect the gendisk only with the
  * SCSI disk driver bound and the device locked.
  */
@@ -65,14 +77,7 @@ static bool shiba_ufs_queue_ready(struct scsi_device *sdev, unsigned int lun,
 		return false;
 	if (!dev->driver || strcmp(dev->driver->name, "sd") ||
 	    sdev->lun != lun || !sdev->is_visible ||
-	    sdev->sdev_state != (pm_only ? SDEV_QUIESCE : SDEV_RUNNING) ||
-	    sdev->quiesced_by != (pm_only ? current : NULL) ||
-	    !pm_runtime_active(dev) || work_busy(&sdev->requeue_work) ||
-	    !q || q->queuedata != sdev || q->tag_set != &sdev->host->tag_set ||
-	    !queue_is_mq(q) || !blk_queue_registered(q) || blk_queue_dying(q) ||
-	    blk_queue_quiesced(q) || blk_queue_pm_only(q) != pm_only ||
-	    queue_rpm_status(q) != RPM_ACTIVE ||
-	    READ_ONCE(q->mq_freeze_depth) != depth)
+	    !shiba_ufs_queue_state(sdev, depth, pm_only) || !blk_queue_registered(q))
 		goto out;
 
 	disk = q->disk;
@@ -87,25 +92,68 @@ out:
 }
 
 /* Probe admission without allocating a request or sending a command. */
+static bool shiba_ufs_probe_queue(struct request_queue *q, bool pm_only)
+{
+	int ret = blk_queue_enter(q, BLK_MQ_REQ_NOWAIT);
+
+	if (!ret)
+		blk_queue_exit(q);
+	if (ret != (pm_only ? -EAGAIN : 0))
+		return false;
+	if (blk_queue_enter(q, BLK_MQ_REQ_NOWAIT | BLK_MQ_REQ_PM))
+		return false;
+	blk_queue_exit(q);
+	return true;
+}
+
 static bool shiba_ufs_admission(struct scsi_device **disks, bool pm_only)
 {
-	int i, ret;
+	int i;
 
-	for (i = 0; i < SHIBA_UFS_DISKS; i++) {
-		struct request_queue *q = disks[i]->request_queue;
-
-		if (!shiba_ufs_queue_ready(disks[i], i, 0, pm_only))
+	for (i = 0; i < SHIBA_UFS_DISKS; i++)
+		if (!shiba_ufs_queue_ready(disks[i], i, 0, pm_only) ||
+		    !shiba_ufs_probe_queue(disks[i]->request_queue, pm_only))
 			return false;
-		ret = blk_queue_enter(q, BLK_MQ_REQ_NOWAIT);
-		if (!ret)
-			blk_queue_exit(q);
-		if (ret != (pm_only ? -EAGAIN : 0))
-			return false;
-		if (blk_queue_enter(q, BLK_MQ_REQ_NOWAIT | BLK_MQ_REQ_PM))
-			return false;
-		blk_queue_exit(q);
-	}
 	return true;
+}
+
+/* The device WLUN has a runtime PM queue but no registered disk. */
+static bool shiba_ufs_wlun_ready(struct scsi_device *wlun, int depth, bool pm_only)
+{
+	struct request_queue *q = wlun->request_queue;
+
+	return shiba_ufs_queue_state(wlun, depth, pm_only) &&
+	       q->dev == &wlun->sdev_gendev && !q->disk && !blk_queue_registered(q);
+}
+
+/*
+ * All four disks are already quiesced. Drain only the device WLUN,
+ * nesting the SCSI freeze as for the disks. Only the wait for queue
+ * users is timed. The caller holds both active references throughout.
+ */
+static int shiba_ufs_wlun_quiesce(struct scsi_device *wlun)
+{
+	struct request_queue *q = wlun->request_queue;
+	unsigned long deadline, now;
+	int ret;
+
+	if (!shiba_ufs_wlun_ready(wlun, 0, false))
+		return -EBUSY;
+
+	deadline = jiffies + msecs_to_jiffies(500);
+	blk_freeze_queue_start(q);
+	now = jiffies;
+	if (time_after_eq(now, deadline) ||
+	    !blk_mq_freeze_queue_wait_timeout(q, deadline - now) ||
+	    time_after_eq(jiffies, deadline))
+		ret = -ETIMEDOUT;
+	else if (!shiba_ufs_wlun_ready(wlun, 1, false))
+		ret = -EBUSY;
+	else
+		ret = scsi_device_quiesce(wlun);
+
+	blk_mq_unfreeze_queue_nomemrestore(q);
+	return ret;
 }
 
 static int shiba_ufs_drain(struct device *dev, const struct shiba_ufs_counts *initial)
