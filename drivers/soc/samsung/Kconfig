@@ -769,8 +769,26 @@ config SHIBA_RAM_S2IDLE_SUPPORTED
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on INITRAMFS_FORCE && SYSFS
 	depends on SUSPEND_FREEZER && PM_SLEEP_DEBUG && !HIBERNATION
-	depends on !BLOCK && !PCI && !NET && !USB_SUPPORT && !MODULES
+	depends on (!BLOCK || SHIBA_RAM_UFS_SUPPORTED)
+	depends on !PCI && !NET && !USB_SUPPORT && !MODULES
 	depends on !CPU_IDLE && !PM_AUTOSLEEP
+
+config SHIBA_RAM_UFS_SUPPORTED
+	def_bool y
+	depends on PM_SLEEP_DEBUG && INITRAMFS_FORCE
+	depends on BLOCK && WATCHDOG_SYSFS && PINCTRL_EXYNOS=y
+	depends on SCSI_UFS_EXYNOS=y && PHY_SAMSUNG_UFS=y && BLK_DEV_SD=y
+	depends on REGULATOR_FIXED_VOLTAGE=y && !SCSI_UFS_CRYPTO && !BLK_INLINE_ENCRYPTION
+	depends on !SCSI_UFS_BSG && !BLK_DEV_BSG && !CHR_DEV_SG && !SWAP && !RPMB
+
+config SHIBA_RAM_UFS_TEST
+	def_bool y
+	depends on SHIBA_RAM_S2IDLE_TEST && BLOCK && PINCTRL_ZUMA
+	select SHIBA_UFS_HANDOFF
+	help
+	  The only block-enabled RAM sleep profile. Retain the active UFS
+	  link, stock pin mux and fixed VCC across s2idle. Force read-only
+	  disks and the SCSI command filter without any write grants.
 
 config SHIBA_WDT_CORE_HANDOFF
 	bool "Shiba normal watchdog core handoff"

@@ -9,6 +9,7 @@
  *	Vinayak Holikatti <h.vinayak@samsung.com>
  */
 
+#include <linux/soc/samsung/shiba.h>
 #include <linux/soc/samsung/shiba-ufs.h>
 #include <linux/async.h>
 #include <linux/devfreq.h>
@@ -9849,8 +9850,10 @@ static int ufshcd_add_lus(struct ufs_hba *hba)
 	 * pointer and hence must only be started after the WLUN pointer has
 	 * been initialized by ufshcd_scsi_add_wlus().
 	 */
-	schedule_delayed_work(&hba->ufs_rtc_update_work,
-			      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
+	/* The RAM experiment needs no background writes to UFS attributes. */
+	if (!IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST))
+		schedule_delayed_work(&hba->ufs_rtc_update_work,
+				      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
 
 	ufs_bsg_probe(hba);
 	scsi_scan_host(hba->host);
@@ -11191,6 +11194,32 @@ static int ufshcd_wl_runtime_resume(struct device *dev)
 #endif
 
 #ifdef CONFIG_PM_SLEEP
+/*
+ * On Zuma even PM level zero invokes the vendor reset hook. Keep the
+ * controller and device active in the bounded RAM test, between SCSI
+ * quiesce and resume. The WLUN still holds host_sem over this interval.
+ */
+static int shiba_ufs_retained(struct ufs_hba *hba, const char *phase, bool suspended)
+{
+	if (!shiba_ram_s2idle_active() || !shiba_ufs_data_guard_active() ||
+	    !shiba_ufs_controller_matches(hba->dev) || !hba->ufs_device_wlun ||
+	    pm_runtime_suspended(hba->dev) ||
+	    pm_runtime_suspended(&hba->ufs_device_wlun->sdev_gendev))
+		return -EBUSY;
+
+	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
+		if (!hba->is_powered || hba->is_sys_suspended != suspended ||
+		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL ||
+		    !ufshcd_is_link_active(hba) || !ufshcd_is_ufs_dev_active(hba) ||
+		    ufshcd_is_ufs_dev_busy(hba) || hba->outstanding_reqs ||
+		    ufshcd_eh_in_progress(hba))
+			return -EBUSY;
+	}
+
+	pr_info("shiba-ram-ufs: %s active and idle\n", phase);
+	return 0;
+}
+
 static int ufshcd_wl_suspend(struct device *dev)
 {
 	struct scsi_device *sdev = to_scsi_device(dev);
@@ -11201,10 +11230,15 @@ static int ufshcd_wl_suspend(struct device *dev)
 	hba = shost_priv(sdev->host);
 	down(&hba->host_sem);
 
-	if (pm_runtime_suspended(dev))
-		goto out;
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST)) {
+		flush_work(&hba->eeh_work);
+		ret = shiba_ufs_retained(hba, "device suspend", false);
+	} else {
+		if (pm_runtime_suspended(dev))
+			goto out;
 
-	ret = __ufshcd_wl_suspend(hba, UFS_SYSTEM_PM);
+		ret = __ufshcd_wl_suspend(hba, UFS_SYSTEM_PM);
+	}
 	if (ret) {
 		dev_err(&sdev->sdev_gendev, "%s failed: %d\n", __func__,  ret);
 		up(&hba->host_sem);
@@ -11228,6 +11262,11 @@ static int ufshcd_wl_resume(struct device *dev)
 	ktime_t start = ktime_get();
 
 	hba = shost_priv(sdev->host);
+
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST)) {
+		ret = shiba_ufs_retained(hba, "device resume", true);
+		goto out;
+	}
 
 	if (pm_runtime_suspended(dev))
 		goto out;
@@ -11344,6 +11383,11 @@ int ufshcd_system_suspend(struct device *dev)
 	int ret = 0;
 	ktime_t start = ktime_get();
 
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST)) {
+		ret = shiba_ufs_retained(hba, "host suspend", true);
+		goto out;
+	}
+
 	if (pm_runtime_suspended(hba->dev))
 		goto out;
 
@@ -11370,6 +11414,11 @@ int ufshcd_system_resume(struct device *dev)
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	ktime_t start = ktime_get();
 	int ret = 0;
+
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST)) {
+		ret = shiba_ufs_retained(hba, "host resume", true);
+		goto out;
+	}
 
 	if (pm_runtime_suspended(hba->dev))
 		goto out;
@@ -12072,7 +12121,9 @@ static int ufshcd_wl_probe(struct scsi_device *sdev)
 
 	blk_pm_runtime_init(sdev->request_queue, dev);
 	pm_runtime_set_autosuspend_delay(dev, 0);
-	pm_runtime_allow(dev);
+	/* Keep the SCSI core's runtime PM prohibition for the entire RAM test. */
+	if (!IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST))
+		pm_runtime_allow(dev);
 
 	return  0;
 }

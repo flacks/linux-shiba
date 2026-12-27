@@ -37,7 +37,7 @@
 /* maximum number of the memory resources */
 #define	SAMSUNG_PINCTRL_NUM_RESOURCES	2
 
-/* Only exercise provider registration in the storage-free Shiba test. */
+/* Keep GPIO and external interrupt users out of the Shiba RAM tests. */
 static bool samsung_zuma_ram_test(struct device *dev)
 {
 	return IS_ENABLED(CONFIG_SHIBA_RAM_S2IDLE_TEST) &&
@@ -380,6 +380,30 @@ static void pin_to_reg_bank(struct samsung_pinctrl_drv_data *drvdata,
 		*bank = b;
 }
 
+/* Only the two stock HSI2 groups needed to start the UFS link. */
+static bool shiba_ram_ufs_pin(struct samsung_pin_bank *bank, u32 offset,
+			      enum pincfg_type type, u32 value)
+{
+	if (!IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) ||
+	    strcmp(dev_name(bank->drvdata->dev), "13060000.pinctrl") ||
+	    strcmp(bank->name, "gph5") || bank->nr_pins != 2 || offset > 1)
+		return false;
+
+	switch (type) {
+	case PINCFG_TYPE_FUNC:
+		return value == 2;
+	case PINCFG_TYPE_DRV:
+		return offset == 0 && value == 2;
+	case PINCFG_TYPE_PUD:
+	case PINCFG_TYPE_PUD_PDN:
+		return value == 0;
+	case PINCFG_TYPE_CON_PDN:
+		return value == 3;
+	default:
+		return false;
+	}
+}
+
 /* enable or disable a pinmux function */
 static int samsung_pinmux_setup(struct pinctrl_dev *pctldev, unsigned selector,
 				unsigned group)
@@ -388,19 +412,20 @@ static int samsung_pinmux_setup(struct pinctrl_dev *pctldev, unsigned selector,
 	const struct samsung_pin_bank_type *type;
 	struct samsung_pin_bank *bank;
 	void __iomem *reg;
-	u32 mask, shift, data, pin_offset;
+	u32 mask, shift, data, pin_offset, old;
 	unsigned long flags;
 	const struct samsung_pmx_func *func;
 	const struct samsung_pin_group *grp;
 	int ret;
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
-	if (samsung_zuma_ram_test(drvdata->dev))
-		return -EBUSY;
 	func = &drvdata->pmx_functions[selector];
 	grp = &drvdata->pin_groups[group];
 
 	pin_to_reg_bank(drvdata, grp->pins[0], &reg, &pin_offset, &bank);
+	if (samsung_zuma_ram_test(drvdata->dev) &&
+	    !shiba_ram_ufs_pin(bank, pin_offset, PINCFG_TYPE_FUNC, func->val))
+		return -EBUSY;
 	type = bank->type;
 	mask = (1 << type->fld_width[PINCFG_TYPE_FUNC]) - 1;
 	shift = pin_offset * type->fld_width[PINCFG_TYPE_FUNC];
@@ -419,15 +444,22 @@ static int samsung_pinmux_setup(struct pinctrl_dev *pctldev, unsigned selector,
 	raw_spin_lock_irqsave(&bank->slock, flags);
 
 	data = readl(reg + type->reg_offset[PINCFG_TYPE_FUNC]);
+	old = (data >> shift) & mask;
 	data &= ~(mask << shift);
 	data |= func->val << shift;
 	writel(data, reg + type->reg_offset[PINCFG_TYPE_FUNC]);
 
 	raw_spin_unlock_irqrestore(&bank->slock, flags);
 
+	if (samsung_zuma_ram_test(drvdata->dev)) {
+		data = (readl(reg + type->reg_offset[PINCFG_TYPE_FUNC]) >> shift) & mask;
+		pr_info("shiba-ram-ufs: gph5-%u mux=%u->%u\n", pin_offset, old, data);
+		if (data != func->val)
+			ret = -EIO;
+	}
 	clk_disable(drvdata->pclk);
 
-	return 0;
+	return ret;
 }
 
 /* enable a specified pinmux by writing to registers */
@@ -461,9 +493,10 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 	int ret;
 
 	drvdata = pinctrl_dev_get_drvdata(pctldev);
-	if (samsung_zuma_ram_test(drvdata->dev))
-		return -EBUSY;
 	pin_to_reg_bank(drvdata, pin, &reg_base, &pin_offset, &bank);
+	if (samsung_zuma_ram_test(drvdata->dev) &&
+	    (!set || !shiba_ram_ufs_pin(bank, pin_offset, cfg_type, PINCFG_UNPACK_VALUE(*config))))
+		return -EBUSY;
 	type = bank->type;
 
 	if (cfg_type >= PINCFG_TYPE_NUM || !type->fld_width[cfg_type])
@@ -668,6 +701,9 @@ static int samsung_gpio_set_direction(struct gpio_chip *gc,
 	if (!input)
 		data |= PIN_CON_FUNC_OUTPUT << shift;
 	writel(data, reg);
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) && samsung_zuma_ram_test(bank->drvdata->dev) &&
+	    ((readl(reg) >> shift) & mask) != PIN_CON_FUNC_OUTPUT)
+		return -EIO;
 
 	return 0;
 }
@@ -1223,9 +1259,36 @@ static const struct gpio_chip samsung_gpiolib_chip = {
 	.owner = THIS_MODULE,
 };
 
-static int samsung_gpio_no_request(struct gpio_chip *gc, unsigned int offset)
+static bool shiba_ram_vcc(struct gpio_chip *gc, unsigned int offset)
 {
-	return -EBUSY;
+	return IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) &&
+	       !strcmp(dev_name(gc->parent), "10840000.pinctrl") &&
+	       !strcmp(gc->label, "gpp0") && gc->ngpio == 5 && offset == 1;
+}
+
+static int samsung_gpio_ram_request(struct gpio_chip *gc, unsigned int offset)
+{
+	/* Fixed regulators treat -EBUSY as a shared line. */
+	if (!shiba_ram_vcc(gc, offset))
+		return -EPERM;
+	return gpiochip_generic_request(gc, offset);
+}
+
+static int samsung_gpio_ram_high(struct gpio_chip *gc, unsigned int offset, int value)
+{
+	int before, after, ret;
+
+	if (!shiba_ram_vcc(gc, offset) || value != 1)
+		return -EPERM;
+	before = samsung_gpio_get(gc, offset);
+	if (before < 0)
+		return before;
+	ret = samsung_gpio_direction_output(gc, offset, 1);
+	if (ret)
+		return ret;
+	after = samsung_gpio_get(gc, offset);
+	pr_info("shiba-ram-ufs: gpp0-1 enable=%d->%d\n", before, after);
+	return after == 1 ? 0 : -EIO;
 }
 
 /* register the gpiolib interface with the gpiolib subsystem */
@@ -1246,8 +1309,13 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 		gc->parent = &pdev->dev;
 		gc->fwnode = bank->fwnode;
 		gc->label = bank->name;
-		if (samsung_zuma_ram_test(&pdev->dev))
-			gc->request = samsung_gpio_no_request;
+		if (samsung_zuma_ram_test(&pdev->dev)) {
+			gc->request = samsung_gpio_ram_request;
+			gc->direction_input = NULL;
+			gc->direction_output = samsung_gpio_ram_high;
+			gc->set = samsung_gpio_ram_high;
+			gc->set_config = NULL;
+		}
 
 		/* Registration samples every line. Limit this trial to Shiba GPH3. */
 		if (IS_ENABLED(CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT) &&

@@ -308,7 +308,7 @@ static int __init shiba_ufs_handoff_init(void)
 	n.ref = of_find_node_by_path("/pinctrl@13060000/ufs-refclk-out");
 	ret = shiba_ufs_gate(&n);
 	if (ret)
-		panic("shiba-ufs-handoff: unsafe stock topology with fixed regulators enabled: %d", ret);
+		panic("shiba-ufs-handoff: unsafe stock topology: %d", ret);
 	for_each_of_allnodes(np) {
 		struct resource r;
 		unsigned int i;
@@ -343,6 +343,16 @@ static int __init shiba_ufs_handoff_init(void)
 	else
 		ret = of_changeset_add_prop_string(&shiba_ufs_changes, n.old,
 						   "status", "disabled");
+	/* Avoid fixed.c's initial output-low request and keep VCC enabled. */
+	if (!ret && IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST)) {
+		if (of_find_property(n.vcc, "gpios", NULL) ||
+		    of_find_property(n.vcc, "gpio-open-drain", NULL))
+			panic("shiba-ufs-handoff: unexpected VCC configuration");
+		ret = of_changeset_add_prop_bool(&shiba_ufs_changes, n.vcc, "regulator-boot-on");
+		if (!ret)
+			ret = of_changeset_add_prop_bool(&shiba_ufs_changes, n.vcc,
+							 "regulator-always-on");
+	}
 	if (!ret)
 		ret = shiba_ufs_add(&n, max_handle + 1);
 	if (ret) {
@@ -375,7 +385,7 @@ out:
 }
 
 /*
- * Link order places this after the USB early fixup.  Complete the changeset
+ * Link order places this after the early PMU fixup.  Complete the changeset
  * before driver_init registers the OF notifier: a core initcall creates only
  * the bus, then normal population skips its already-created device and children.
  */
