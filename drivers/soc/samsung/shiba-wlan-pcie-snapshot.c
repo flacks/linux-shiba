@@ -1623,7 +1623,7 @@ static int shiba_gating_pair(const struct shiba_phy_io *regs, u32 *word)
 /* The previously calibrated PHY relocks on the channel 1 wake writes. */
 static u32 shiba_precal_pll(const struct shiba_phy_io *regs)
 {
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+#if defined(CONFIG_SHIBA_RAM_WLAN_RESTART) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	if (regs->retained == BIT(10))
 		return 3;
 #else

@@ -154,7 +154,7 @@ static int shiba_link_power(struct shiba_wlan_link *link)
 	return ret;
 }
 
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+#if defined(CONFIG_SHIBA_RAM_WLAN_RESTART) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 /* After the first shutdown, lifting isolation alone leaves the PHY down.
  * Only read SOC and UDBG here. Require two equal samples with reset low.
  */
@@ -385,7 +385,7 @@ static int shiba_link_calibrate(struct shiba_wlan_link *link)
 				 ZUMA_PCIE_PHY_BYPASS, ZUMA_PCIE_PHY_BYPASS);
 	if (ret)
 		return ret;
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+#if defined(CONFIG_SHIBA_RAM_WLAN_RESTART) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	if (regs->retained)
 		return shiba_restart_calibrate(link);
 #endif
@@ -461,7 +461,7 @@ static int shiba_link_train(struct shiba_wlan_link *link)
 
 static int shiba_link_failure(const char *stage, int err)
 {
-#ifdef CONFIG_SHIBA_RAM_WLAN_STATION
+#if defined(CONFIG_SHIBA_RAM_WLAN_STATION) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	pr_err("station link stop failed stage=%s error=%d\n", stage, err);
 #else
 	(void)stage;

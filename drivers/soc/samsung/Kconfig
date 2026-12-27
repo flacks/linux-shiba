@@ -374,6 +374,22 @@ config SHIBA_WLAN_CLIENT_PREFLIGHT
 	  bus mastering. Linux enables the upstream bridge during probe.
 	  Firmware loading and ordinary station activation are disabled.
 
+config SHIBA_WLAN_AWAKE_TEST
+	bool "Repeat Shiba Wi-Fi radio and PCIe startup while awake"
+	depends on SHIBA_WLAN_CLIENT && !SHIBA_WLAN_CLIENT_PREFLIGHT
+	depends on SHIBA_USB_RECONNECT && SHIBA_BOOTLOADER_REBOOT
+	depends on SHIBA_UFS_ROOT_WRITE && !SHIBA_SLOT_CONFIRM
+	depends on !SUSPEND && !MODULES && PCIEASPM && !PCI_ENDPOINT
+	depends on INET && PACKET
+	help
+	  Test up to eight Wi-Fi station lifetimes from a temporary USB
+	  boot with the installed root mounted. Stop the station and
+	  release the BCM4398 driver before stopping the host. Each new
+	  enumeration requires a clean DMA drain, interrupt teardown,
+	  restored PCI configuration and an isolated PHY. A failed
+	  stop or training attempt ends the test. Keep suspend disabled.
+	  Use only with the matching restartable DHD client.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y

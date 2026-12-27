@@ -84,7 +84,7 @@ bool shiba_wlan_client_quiesce(struct pci_dev *ep, bool idle)
 
 	drained = shiba_endpoint_drain(ep);
 	if (drained && shiba_master_off(ep->bus->self, PCI_COMMAND_MEMORY) && idle) {
-#ifdef CONFIG_SHIBA_RAM_WLAN_RADIO
+#if defined(CONFIG_SHIBA_RAM_WLAN_RADIO) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 		h->radio_drained = true;
 #endif
 		return true;

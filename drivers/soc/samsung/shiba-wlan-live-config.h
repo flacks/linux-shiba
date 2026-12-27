@@ -25,7 +25,7 @@ static struct shiba_config_state {
 	unsigned int undos;
 	bool active;
 	bool pme;
-#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+#if defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	bool pme_child;
 #endif
 	bool client_drained;
@@ -48,7 +48,7 @@ static u32 shiba_ep_command_status(u32 word)
 static u32 shiba_config_pm(u32 word, bool child)
 {
 	if (word & PCI_PM_CTRL_PME_STATUS) {
-#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+#if defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 		if (!shiba_config.pme)
 			shiba_config.pme_child = child;
 #else
@@ -197,7 +197,7 @@ static int shiba_config_restore(bool child)
 		int attempt;
 
 		if (entry->child != child) {
-#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+#if defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 			pr_err("station config failed stage=wrong-owner bus=%u offset=%x\n",
 			       child, entry->pos);
 #endif
@@ -236,7 +236,7 @@ static int shiba_config_restore(bool child)
 				break;
 			reason = reason ?: (first == entry->target ? "dropped" : "changed");
 		}
-#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+#if defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 		/* Report the first failure only after the existing retry. */
 		if (reason)
 			pr_err("station config failed stage=%s bus=%u offset=%x\n",
@@ -249,7 +249,7 @@ static int shiba_config_restore(bool child)
 		image->words[index] = orig;
 		shiba_config.depth--;
 	}
-#ifdef CONFIG_SHIBA_RAM_WLAN_REPEAT
+#if defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	if (shiba_config.pme)
 		pr_err("station config failed stage=pme bus=%u\n", shiba_config.pme_child);
 #endif

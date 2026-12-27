@@ -309,7 +309,7 @@ static bool shiba_config_verify(bool child, bool claims)
 		if (child && claims && off == 0x4c)
 			want &= ~PCI_PM_CTRL_PME_ENABLE;
 		if (!shiba_config_read(image, off, &word) || word != want) {
-#ifdef CONFIG_SHIBA_RAM_WLAN_STATION
+#if defined(CONFIG_SHIBA_RAM_WLAN_STATION) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 			pr_err("station config verification failed bus=%u offset=%x\n", child, off);
 #endif
 			return false;
