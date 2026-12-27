@@ -25,6 +25,10 @@
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 #include <linux/soc/samsung/shiba.h>
 
+#ifdef CONFIG_SHIBA_WLAN_RELEASE_TEST
+#include "shiba-wlan-root-scan.h"
+#endif
+
 #define ZUMA_PCIE_PHY_BYPASS	BIT(0)
 
 static bool shiba_cell(struct device_node *np, const char *key, u32 want)
@@ -176,6 +180,7 @@ static const struct file_operations shiba_wlan_bridge_serr_fops;
 static const struct file_operations shiba_wlan_bridge_rrs_fops;
 static const struct file_operations shiba_wlan_bridge_intx_fops;
 static const struct file_operations shiba_wlan_root_setup_fops;
+static const struct file_operations shiba_wlan_root_scan_fops;
 static const struct file_operations shiba_wlan_port_timing_fops;
 static const struct file_operations shiba_wlan_link_state_fops;
 static const struct file_operations shiba_wlan_train_fops;
@@ -332,6 +337,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_bridge_intx_fops);
 		debugfs_create_file("shiba-wlan-root-setup", 0200, NULL, NULL,
 				    &shiba_wlan_root_setup_fops);
+		debugfs_create_file("shiba-wlan-root-scan", 0200, NULL, NULL,
+				    &shiba_wlan_root_scan_fops);
 		debugfs_create_file("shiba-wlan-port-timing", 0200, NULL, NULL,
 				    &shiba_wlan_port_timing_fops);
 		debugfs_create_file("shiba-wlan-link-state", 0200, NULL, NULL,
@@ -705,6 +712,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_BRIDGE_RRS,
 	SHIBA_WLAN_BRIDGE_INTX,
 	SHIBA_WLAN_ROOT_SETUP,
+	SHIBA_WLAN_ROOT_SCAN,
 	SHIBA_WLAN_PORT_TIMING,
 	SHIBA_WLAN_LINK_STATE,
 	SHIBA_WLAN_TRAIN,
@@ -1092,7 +1100,7 @@ static bool shiba_window_test(enum shiba_wlan_action action)
 	return action == SHIBA_WLAN_BRIDGE_MEM || action == SHIBA_WLAN_BRIDGE_SIZE ||
 	       action == SHIBA_WLAN_BRIDGE_SERR || action == SHIBA_WLAN_BRIDGE_RRS ||
 	       action == SHIBA_WLAN_BRIDGE_INTX || action == SHIBA_WLAN_ROOT_SETUP ||
-	       shiba_atu_test(action);
+	       action == SHIBA_WLAN_ROOT_SCAN || shiba_atu_test(action);
 }
 
 static bool shiba_bridge_test(enum shiba_wlan_action action)
@@ -1614,6 +1622,7 @@ static int shiba_cal_port_pair(const struct shiba_phy_io *regs,
 #ifdef CONFIG_SHIBA_WLAN_RELEASE_TEST
 static int shiba_atu_stage(struct shiba_phy_io *regs, bool toggle);
 static int shiba_bridge_mem(struct shiba_phy_io *regs);
+static int shiba_size_check(struct shiba_phy_io *regs, u32 *header);
 static int shiba_bridge_size(struct shiba_phy_io *regs, u32 *header, u32 *masks, bool setup);
 static int shiba_bridge_serr(struct shiba_phy_io *regs, u32 *header, u16 *serr, bool setup);
 static int shiba_bridge_rrs(struct shiba_phy_io *regs, u32 *header, bool setup);
@@ -1813,6 +1822,13 @@ static int shiba_gate_cycle(struct shiba_phy_io *regs,
 		sample = shiba_bridge_rrs(regs, trace->cal_bridge, action == SHIBA_WLAN_ROOT_SETUP);
 	if (pma && !ret && !sample && action == SHIBA_WLAN_BRIDGE_INTX)
 		sample = shiba_bridge_intx(regs, trace->cal_bridge);
+	if (pma && !ret && !sample && action == SHIBA_WLAN_ROOT_SCAN) {
+		sample = shiba_size_check(regs, trace->cal_bridge);
+		if (!sample)
+			sample = shiba_root_snapshot(regs->bridge);
+		if (!sample)
+			sample = shiba_size_check(regs, trace->cal_bridge);
+	}
 #endif
 	if (pma && !ret && !sample && action == SHIBA_WLAN_PORT_TIMING)
 		sample = shiba_timing_cycle(regs, trace);
@@ -6338,7 +6354,8 @@ static int shiba_phy_observe(struct shiba_phy_io *regs, enum shiba_wlan_action a
 			     action == SHIBA_WLAN_BRIDGE_SERR ||
 			     action == SHIBA_WLAN_BRIDGE_RRS ||
 			     action == SHIBA_WLAN_BRIDGE_INTX ||
-			     action == SHIBA_WLAN_ROOT_SETUP) &&
+			     action == SHIBA_WLAN_ROOT_SETUP ||
+			     action == SHIBA_WLAN_ROOT_SCAN) &&
 		    memcmp(bridge, shiba_size_idle, sizeof(bridge)))
 			ret = -EBUSY;
 #endif
@@ -7829,6 +7846,14 @@ static int shiba_wlan_root_setup_set(void *unused, u64 value)
 	return shiba_wlan_pci_trigger(SHIBA_WLAN_ROOT_SETUP, value);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_root_setup_fops, NULL, shiba_wlan_root_setup_set, "%llu\n");
+
+static int shiba_wlan_root_scan_set(void *unused, u64 value)
+{
+	int ret = shiba_wlan_pci_trigger(SHIBA_WLAN_ROOT_SCAN, value);
+
+	return ret ?: shiba_root_enumerate();
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_root_scan_fops, NULL, shiba_wlan_root_scan_set, "%llu\n");
 
 static int shiba_wlan_pme_set(void *unused, u64 value)
 {

@@ -270,6 +270,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  measured masks and disabled PME. Verify PMCSR without
 	  acknowledging events. Restore SERR and retry visibility in
 	  reverse order. This test also requires ASPM disabled at boot.
+	  The root scan test takes a paired local snapshot and runs
+	  single-device enumeration on a RAM copy after isolation.
+	  It does not bind drivers or expose hardware configuration
+	  writes. It also requires ASPM disabled at boot.
 	  Hold PERST low with Wi-Fi off throughout these tests.
 	  A separate timing test requests 26 MHz
 	  and L1 substate timing at DBI 0xb40 and 0xb44 under reset,
