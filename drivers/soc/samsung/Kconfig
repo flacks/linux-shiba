@@ -752,6 +752,19 @@ config SHIBA_BOOT_WDT_HANDOFF_SECONDS
 	  preserves the first-probe window; 600 allows a ten-minute RAM-only
 	  storage debug session. This never disables the inherited watchdog.
 
+config SHIBA_RAM_S2IDLE_TEST
+	bool "Shiba RAM-only suspend-to-idle timer test"
+	depends on SHIBA_BOOT_WDT_HANDOFF && INITRAMFS_FORCE && SYSFS
+	depends on SUSPEND_FREEZER && PM_SLEEP_DEBUG && !HIBERNATION
+	depends on !BLOCK && !PCI && !NET && !USB_SUPPORT && !MODULES
+	depends on !CPU_IDLE && !PM_AUTOSLEEP
+	help
+	  Test the normal suspend-to-idle path with a two-second timer and
+	  the inherited watchdog on Pixel 8. The RAM init checks the timer
+	  result through /sys/kernel/shiba_ram_wakes after each cycle. Only
+	  use this in a disposable serial test image. The timer depends on
+	  the running architectural clock and cannot wake firmware sleep.
+
 config SHIBA_WDT_CORE_HANDOFF
 	bool "Shiba normal watchdog core handoff"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
