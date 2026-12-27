@@ -354,7 +354,9 @@ config SHIBA_WLAN_MSI_PREFLIGHT
 	  request a child interrupt handler. No firmware or WLAN driver.
 
 config SHIBA_WLAN_CLIENT
-	bool "Shiba BCM4398 guarded runtime client"
+	bool "Shiba BCM4398 guarded runtime client" if !SHIBA_RAM_WLAN_TEST
+	default y if SHIBA_RAM_WLAN_ATTACH
+	depends on !SHIBA_RAM_WLAN_TEST || SHIBA_RAM_WLAN_ATTACH
 	depends on SHIBA_WLAN_MSI && SHIBA_BCM4398 && HAS_DMA
 	depends on !SHIBA_WLAN_DMA_PREFLIGHT && !BRCMFMAC && !BRCMSMAC
 	help
@@ -363,7 +365,8 @@ config SHIBA_WLAN_CLIENT
 	  This experimental profile can enable DMA and one endpoint MSI.
 
 config SHIBA_WLAN_CLIENT_PREFLIGHT
-	bool "Exercise Shiba DHD attachment without firmware or endpoint DMA"
+	bool "Exercise Shiba DHD attachment without firmware or endpoint DMA" if !SHIBA_RAM_WLAN_TEST
+	default y if SHIBA_RAM_WLAN_ATTACH
 	depends on SHIBA_WLAN_CLIENT
 	help
 	  Accept only the explicit preflight request. Exercise DHD's
@@ -769,10 +772,12 @@ config SHIBA_RAM_WLAN_PROFILE
 	bool "Allow PCI for the firmware-free Shiba RAM sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && PCI && PCI_MSI && PCI_QUIRKS && PCIEASPM
 	depends on !PCIEPORTBUS && !PCI_LOCKLESS_CONFIG && !PCI_ENDPOINT
-	depends on !NET && !USB_SUPPORT && !MODULES && !CPU_IDLE && !DEBUG_FS
+	depends on !USB_SUPPORT && !MODULES && !CPU_IDLE && !DEBUG_FS
+	depends on !NET || (SHIBA_BCM4398 && !INET && !IPV6 && !BRCMFMAC && !BRCMSMAC)
 	help
-	  Permit the PCI core alongside the read-only storage test. Leave
-	  networking, endpoint drivers and the debugfs test controls off.
+	  Permit the PCI core alongside the read-only storage test. Only
+	  the BCM4398 attachment test uses the wireless stack. Keep the
+	  debugfs test controls and network protocols disabled.
 	  The Wi-Fi host also requires the device sleep profile.
 	  Leave disabled on any image that mounts a storage device.
 
@@ -781,7 +786,8 @@ config SHIBA_RAM_WLAN_TEST
 	depends on SHIBA_RAM_WLAN_PROFILE && SHIBA_RAM_UFS_DEVICE_SLEEP
 
 config SHIBA_RAM_WLAN_RESTART
-	bool "Restart the Shiba PCIe host once after the RAM sleep test"
+	bool "Restart the Shiba PCIe host once after the RAM sleep test" if !NET
+	default y if NET
 	depends on SHIBA_RAM_WLAN_TEST && SHIBA_WLAN_MSI
 	help
 	  Permit one more link training attempt after three timed wakes
@@ -791,7 +797,7 @@ config SHIBA_RAM_WLAN_RESTART
 
 config SHIBA_RAM_WLAN_RESOURCES
 	bool "Check Shiba host DMA and a masked MSI vector on both link starts"
-	depends on SHIBA_RAM_WLAN_RESTART && HAS_DMA
+	depends on SHIBA_RAM_WLAN_RESTART && HAS_DMA && !NET
 	select SHIBA_WLAN_DMA_PREFLIGHT
 	select SHIBA_WLAN_MSI_PREFLIGHT
 	help
@@ -801,13 +807,21 @@ config SHIBA_RAM_WLAN_RESOURCES
 	  disabled on both functions. No endpoint IRQ handler, firmware
 	  or device DMA transfer is involved.
 
+config SHIBA_RAM_WLAN_ATTACH
+	def_bool y
+	depends on SHIBA_RAM_WLAN_RESTART && HAS_DMA && SHIBA_BCM4398
+	help
+	  Require one successful DHD preflight per enumeration. The
+	  driver exercises bus attach and MSI setup, then backs out of
+	  probe before firmware loading or endpoint bus mastering.
+
 config SHIBA_RAM_S2IDLE_SUPPORTED
 	def_bool y
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on INITRAMFS_FORCE && SYSFS
 	depends on SUSPEND_FREEZER && PM_SLEEP_DEBUG && !HIBERNATION
 	depends on (!BLOCK || SHIBA_RAM_UFS_SUPPORTED)
-	depends on (!PCI || SHIBA_RAM_WLAN_PROFILE) && !NET && !USB_SUPPORT && !MODULES
+	depends on (!(PCI || NET) || SHIBA_RAM_WLAN_PROFILE) && !USB_SUPPORT && !MODULES
 	depends on !CPU_IDLE && !PM_AUTOSLEEP
 
 config SHIBA_RAM_UFS_SUPPORTED

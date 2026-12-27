@@ -60,11 +60,16 @@ struct shiba_host {
 #ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
 	bool ram_restarted;
 #endif
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+#if defined(CONFIG_SHIBA_RAM_WLAN_RESOURCES) || defined(CONFIG_SHIBA_RAM_WLAN_ATTACH)
 	unsigned int ram_attempts;
 	unsigned int ram_passes;
 #endif
 };
+
+#ifdef CONFIG_SHIBA_WLAN_CLIENT_PREFLIGHT
+/* One soldered device and one synchronous activation per enumeration. */
+static bool shiba_client_released;
+#endif
 
 /* The setup and stop paths use the same bounded config transactions as
  * the live scanner. Only switch to these ops after both decoders agree.
@@ -434,6 +439,7 @@ static int shiba_host_remove_bus(struct shiba_host *h)
 				      h->master_attempted && h->draining;
 	pci_dev_put(h->client);
 	h->client = NULL;
+	h->client_driver = NULL;
 	if (shiba_host_unmap(h))
 		ret = -EIO;
 #else
@@ -565,10 +571,19 @@ static bool shiba_host_active(struct shiba_host *h)
  */
 static bool shiba_ram_host_off(struct shiba_host *h)
 {
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+#if defined(CONFIG_SHIBA_RAM_WLAN_RESOURCES) || defined(CONFIG_SHIBA_RAM_WLAN_ATTACH)
 	/* Check after teardown, even on a skipped or failed preflight. */
-	if (h->ram_passes != 1U + h->ram_restarted || h->ram_attempts != h->ram_passes ||
-	    h->msg_owner || h->msg_failed)
+	if (h->ram_passes != 1U + h->ram_restarted || h->ram_attempts != h->ram_passes)
+		return false;
+#endif
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+	if (h->msg_owner || h->msg_failed)
+		return false;
+#endif
+#ifdef CONFIG_SHIBA_RAM_WLAN_ATTACH
+	if (h->client || h->client_driver || h->fault || h->master_attempted || h->quarantined ||
+	    !h->draining || !h->attached || !READ_ONCE(shiba_client_released) ||
+	    h->msi.armed || h->msi.event)
 		return false;
 #endif
 	return IS_ENABLED(CONFIG_SHIBA_WLAN_MSI) && !h->closing && !shiba_host_active(h) &&
@@ -584,7 +599,7 @@ static bool shiba_ram_host_idle(struct device *dev, struct shiba_host *h)
 {
 	u32 word;
 
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESOURCES
+#if defined(CONFIG_SHIBA_RAM_WLAN_RESOURCES) || defined(CONFIG_SHIBA_RAM_WLAN_ATTACH)
 	if (h->ram_passes != h->ram_stops)
 		return false;
 #endif
@@ -693,6 +708,14 @@ static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 		return -EBUSY;
 
 	h->ram_restarted = true;
+#ifdef CONFIG_SHIBA_RAM_WLAN_ATTACH
+	/* Only a verified stop can rearm the preflight. Never carry a
+	 * successful attachment or release into a new enumeration.
+	 */
+	h->draining = false;
+	h->attached = false;
+	WRITE_ONCE(shiba_client_released, false);
+#endif
 	pci_lock_rescan_remove();
 	memset(&shiba_root, 0, sizeof(shiba_root));
 	memset(&shiba_ep, 0, sizeof(shiba_ep));
@@ -908,6 +931,13 @@ int shiba_wlan_client_begin(struct pci_dev *ep)
 	    ep->dev.coherent_dma_mask != SHIBA_DMA_MASK ||
 	    !shiba_dma_topology(&ep->dev, parent->of_node) || !shiba_dma_idle(ep))
 		goto unlock;
+#ifdef CONFIG_SHIBA_RAM_WLAN_ATTACH
+	if (h->ram_stops != (unsigned int)h->ram_restarted ||
+	    h->ram_attempts != h->ram_stops || h->ram_passes != h->ram_stops ||
+	    h->attached || READ_ONCE(shiba_client_released))
+		goto unlock;
+	h->ram_attempts++;
+#endif
 	ret = shiba_host_check(h, ep);
 	if (ret)
 		goto unlock;
@@ -937,11 +967,6 @@ void shiba_wlan_client_block_irq(struct pci_dev *ep)
 }
 
 #ifdef CONFIG_SHIBA_WLAN_CLIENT_PREFLIGHT
-/* Single device, single synchronous activation. No hardware references
- * escape from the driver callbacks to the initiating sysfs store.
- */
-static bool shiba_client_released;
-
 bool shiba_wlan_client_attached(struct pci_dev *ep)
 {
 	struct shiba_host *h = ep->bus->sysdata;
@@ -978,6 +1003,11 @@ static void shiba_client_check_release(struct shiba_host *h, struct pci_dev *ep)
 	    !shiba_dma_idle(ep) || pci_read_config_word(ep, SHIBA_EP_CTL, &ctl) ||
 	    ctl != SHIBA_EP_OFF)
 		return;
+#ifdef CONFIG_SHIBA_RAM_WLAN_ATTACH
+	if (h->ram_attempts != h->ram_stops + 1 || h->ram_passes != h->ram_stops)
+		return;
+	h->ram_passes++;
+#endif
 	WRITE_ONCE(shiba_client_released, true);
 }
 
