@@ -1123,6 +1123,10 @@ struct ufs_hba {
 	struct {
 		u32 irq;
 		int cycles;
+#ifdef CONFIG_SHIBA_RAM_UFS_DEVICE_SLEEP
+		int device_cycles;
+		u8 ssu;
+#endif
 	} shiba_h8;
 #endif
 #if IS_ENABLED(CONFIG_SHIBA_UFS_READY_TEST)

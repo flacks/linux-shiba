@@ -669,6 +669,10 @@ static ssize_t shiba_h8_cycles_show(struct device *dev, struct device_attribute 
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	int cycles = READ_ONCE(hba->shiba_h8.cycles);
 
+#ifdef CONFIG_SHIBA_RAM_UFS_DEVICE_SLEEP
+	if (cycles != READ_ONCE(hba->shiba_h8.device_cycles) || !ufshcd_is_ufs_dev_active(hba))
+		return -EIO;
+#endif
 	if (cycles < 0 || hba->is_sys_suspended || !ufshcd_is_link_active(hba) ||
 	    hba->ufs_stats.event[UFS_EVT_HOST_RESET].cnt ||
 	    hba->ufs_stats.hibern8_exit_cnt != (u32)cycles)
