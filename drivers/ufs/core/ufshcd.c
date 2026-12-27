@@ -361,7 +361,7 @@ int shiba_ufs_check_freeze(void)
 		pr_info("shiba-ufs: queue drain or release not verified\n");
 		return -EBUSY;
 	}
-	pr_info("shiba-ufs: queues drained=4 released=4\n");
+	pr_info("shiba-ufs: queues drained=4 quiesced=4 pm_only=4 resumed=4 released=4\n");
 
 	/* Observe background work with all queues open for a writeback interval. */
 	msleep(6000);
