@@ -2,12 +2,17 @@
 #ifndef SHIBA_WLAN_ROOT_SCAN_H
 #define SHIBA_WLAN_ROOT_SCAN_H
 
-/* One-shot scan of captured PCI functions. No register mapping,
- * parent device, firmware node or downstream path survives into PCI.
- * A bus reference held past removal must not refer to a stack object.
+/* Temporary PCI functions have no MMIO in their bus or device data.
+ * Only the scanner may consult a live route, and only until stop.
  */
+struct shiba_phy_io;
+static struct shiba_phy_io *shiba_live_io;
+static int shiba_live_read(struct shiba_phy_io *regs, bool child, u32 offset, u32 *value);
+
 struct shiba_root_image {
 	u32 words[PCI_CFG_SPACE_SIZE / sizeof(u32)];
+	u32 baseline[PCI_CFG_SPACE_SIZE / sizeof(u32)];
+	u32 overlay[PCI_CFG_SPACE_SIZE / sizeof(u32)];
 	struct pci_bus *bus;
 	struct task_struct *owner;
 	unsigned int reads;
@@ -161,6 +166,8 @@ shiba_scan_access(struct pci_bus *bus, unsigned int devfn, int pos, int size)
 static int shiba_root_read(struct pci_bus *bus, unsigned int devfn, int pos, int size, u32 *value)
 {
 	struct shiba_root_image *image = shiba_scan_access(bus, devfn, pos, size);
+	unsigned int index = pos / 4;
+	u32 word;
 
 	*value = ~0U;
 	if (!image)
@@ -169,7 +176,22 @@ static int shiba_root_read(struct pci_bus *bus, unsigned int devfn, int pos, int
 		shiba_root.failed = true;
 		return PCIBIOS_DEVICE_NOT_FOUND;
 	}
-	*value = (image->words[pos / 4] >> (8 * (pos & 3))) & (~0U >> (32 - 8 * size));
+	word = image->words[index];
+	if (shiba_live_io) {
+		u32 raw;
+
+		if (shiba_live_read(shiba_live_io, image == &shiba_ep, index * 4, &raw) ||
+		    raw != image->baseline[index]) {
+			shiba_root.failed = true;
+			pr_err("PCI scan lost live match bus %u offset %x\n", bus->number, pos);
+			return PCIBIOS_DEVICE_NOT_FOUND;
+		}
+		/* Supply live data except for the virtual bridge class
+		 * and words changed by the RAM-only write callbacks.
+		 */
+		word = (raw & ~image->overlay[index]) | (word & image->overlay[index]);
+	}
+	*value = (word >> (8 * (pos & 3))) & (~0U >> (32 - 8 * size));
 	return PCIBIOS_SUCCESSFUL;
 }
 
@@ -228,6 +250,7 @@ static int shiba_root_write(struct pci_bus *bus, unsigned int devfn, int pos, in
 	mask = size == 2 ? 0xffff : ~0U;
 	word = &image->words[pos / 4];
 	*word = (*word & ~(mask << shift)) | (requests[n].result << shift);
+	image->overlay[pos / 4] |= mask << shift;
 	image->writes++;
 	return PCIBIOS_SUCCESSFUL;
 }
@@ -283,10 +306,11 @@ static int shiba_scan_child(struct pci_bus *bus, struct pci_dev *port, int domai
 	return 0;
 }
 
-/* Run after unmapping DBI, restoring isolation and dropping the UFS
- * and port locks. Scan only function zero. Never enable driver binding.
+/* Scan only function zero. Never enable driver binding. The snapshot
+ * caller runs after isolation. The live caller takes the rescan lock
+ * before both device locks and keeps the route up through stop.
  */
-static int shiba_root_enumerate(void)
+static int shiba_scan_locked(struct shiba_phy_io *regs)
 {
 	struct pci_host_bridge *host;
 	struct pci_bus *bus;
@@ -295,15 +319,19 @@ static int shiba_root_enumerate(void)
 	LIST_HEAD(resources);
 	int domain, ret = -EIO;
 
-	if (!shiba_root.ready || paired != !!shiba_root.words[6])
+	if (!shiba_root.ready || paired != !!shiba_root.words[6] || (regs && !paired))
 		return -ENODATA;
 	shiba_root.ready = false;
 	shiba_ep.ready = false;
-	pci_lock_rescan_remove();
 	bus = pci_create_root_bus(NULL, 0, &shiba_root_ops, NULL, &resources);
-	if (!bus) {
-		ret = -ENODEV;
-		goto unlock;
+	if (!bus)
+		return -ENODEV;
+	if (regs) {
+		memcpy(shiba_root.baseline, shiba_root.words, sizeof(shiba_root.words));
+		shiba_root.baseline[2] = 1; /* Raw class and revision, checked at capture. */
+		shiba_root.overlay[2] = 0xffffff00;
+		memcpy(shiba_ep.baseline, shiba_ep.words, sizeof(shiba_ep.words));
+		shiba_live_io = regs;
 	}
 	host = to_pci_host_bridge(bus->bridge);
 	domain = pci_domain_nr(bus);
@@ -325,6 +353,7 @@ static int shiba_root_enumerate(void)
 	shiba_root.stopping = true;
 	pci_stop_root_bus(bus);
 	WRITE_ONCE(shiba_root.owner, NULL);
+	shiba_live_io = NULL;
 	pci_remove_root_bus(bus);
 	shiba_ep.bus = NULL;
 	shiba_root.bus = NULL;
@@ -337,13 +366,23 @@ static int shiba_root_enumerate(void)
 		pr_err("PCI scan failed reads=%u/%u writes=%u/%u rejected=%d\n",
 		       shiba_root.reads, shiba_ep.reads, shiba_root.writes, shiba_ep.writes,
 		       shiba_root.failed);
+	else if (regs)
+		return 0;
 	else if (paired)
 		pr_info("EP scan id=444414e4 class=02800003 cfg=256 reads=%u/%u setup=15/18 stop=ep/root buses=1/0 hw_writes=0 removed=1\n",
 			shiba_root.reads, shiba_ep.reads);
 	else
 		pr_info("Root scan id=a5a5144d class=06040001 cfg=256 reads=%u setup=15 stop=1 hw_writes=0 removed=1\n",
 			shiba_root.reads);
-unlock:
+	return ret;
+}
+
+static int shiba_root_enumerate(void)
+{
+	int ret;
+
+	pci_lock_rescan_remove();
+	ret = shiba_scan_locked(NULL);
 	pci_unlock_rescan_remove();
 	return ret;
 }

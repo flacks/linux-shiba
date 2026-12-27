@@ -186,6 +186,9 @@ config SHIBA_WLAN_RELEASE_TEST
 	  temporary buses with ASPM disabled at boot. Check sizing,
 	  stop and child-first removal. Do not bind drivers or forward
 	  configuration writes to hardware.
+	  The live scan test checks each PCI read against the same
+	  paired captures with the link active. Keep all PCI writes
+	  in RAM. Remove both buses before closing the CFG0 route.
 	  The PCI extended test additionally requires ASPM support
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
