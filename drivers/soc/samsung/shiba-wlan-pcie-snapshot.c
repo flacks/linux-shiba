@@ -181,6 +181,7 @@ static const struct file_operations shiba_wlan_bridge_rrs_fops;
 static const struct file_operations shiba_wlan_bridge_intx_fops;
 static const struct file_operations shiba_wlan_root_setup_fops;
 static const struct file_operations shiba_wlan_root_scan_fops;
+static const struct file_operations shiba_wlan_ep_scan_fops;
 static const struct file_operations shiba_wlan_port_timing_fops;
 static const struct file_operations shiba_wlan_link_state_fops;
 static const struct file_operations shiba_wlan_train_fops;
@@ -339,6 +340,8 @@ static int __init shiba_wlan_init(void)
 				    &shiba_wlan_root_setup_fops);
 		debugfs_create_file("shiba-wlan-root-scan", 0200, NULL, NULL,
 				    &shiba_wlan_root_scan_fops);
+		debugfs_create_file("shiba-wlan-ep-scan", 0200, NULL, NULL,
+				    &shiba_wlan_ep_scan_fops);
 		debugfs_create_file("shiba-wlan-port-timing", 0200, NULL, NULL,
 				    &shiba_wlan_port_timing_fops);
 		debugfs_create_file("shiba-wlan-link-state", 0200, NULL, NULL,
@@ -713,6 +716,7 @@ enum shiba_wlan_action {
 	SHIBA_WLAN_BRIDGE_INTX,
 	SHIBA_WLAN_ROOT_SETUP,
 	SHIBA_WLAN_ROOT_SCAN,
+	SHIBA_WLAN_EP_SCAN,
 	SHIBA_WLAN_PORT_TIMING,
 	SHIBA_WLAN_LINK_STATE,
 	SHIBA_WLAN_TRAIN,
@@ -783,6 +787,7 @@ static bool shiba_wlan_retains(enum shiba_wlan_action action)
 	       action == SHIBA_WLAN_ROM || action == SHIBA_WLAN_ROM_SIZE ||
 	       action == SHIBA_WLAN_EXTCFG || action == SHIBA_WLAN_EXTCAPS ||
 	       action == SHIBA_WLAN_PCIE_CTL || action == SHIBA_WLAN_PCI_READ ||
+	       action == SHIBA_WLAN_EP_SCAN ||
 	       action == SHIBA_WLAN_PCI_EXT || action == SHIBA_WLAN_PCI_VC ||
 	       action == SHIBA_WLAN_SELECTOR || action == SHIBA_WLAN_PAGE ||
 	       action == SHIBA_WLAN_CHIPID || action == SHIBA_WLAN_EROM ||
@@ -877,6 +882,7 @@ struct shiba_phy_io {
 	bool pcie_ctl_test;
 	bool pci_ext_test;
 	bool pci_vc_test;
+	bool ep_scan_test;
 	bool rcb_test;
 	bool ep_intx_test;
 	bool common_clock_test;
@@ -5580,6 +5586,26 @@ static void shiba_cfg_report(const struct shiba_phy_io *regs, const struct shiba
 	}
 }
 
+static int shiba_ep_read_word(void *ctx, u32 offset, u32 *value)
+{
+	return shiba_cfg_word(ctx, offset, value);
+}
+
+/* Never hand a live bus or mapping to device registration. */
+static int shiba_scan_capture(struct shiba_phy_io *regs)
+{
+	int ret;
+
+	ret = shiba_cfg_check(regs, true, true);
+	if (!ret)
+		ret = shiba_root_capture(regs->bridge, SHIBA_CFG_BUSES);
+	if (!ret)
+		ret = shiba_cfg_check(regs, true, true);
+	if (!ret)
+		ret = shiba_ep_snapshot(regs, shiba_ep_read_word);
+	return ret;
+}
+
 static int shiba_cfg_access(struct shiba_phy_io *regs, struct shiba_train_trace *t)
 {
 	static const u32 order[] = { 2, 4, 5, 0, 1 };
@@ -5648,6 +5674,8 @@ static int shiba_cfg_access(struct shiba_phy_io *regs, struct shiba_train_trace 
 		ret = shiba_pci_sizes(regs);
 	if (!ret && regs->pci && !regs->pme_test)
 		ret = shiba_pci_retry_controls(regs);
+	if (!ret && regs->ep_scan_test)
+		ret = shiba_scan_capture(regs);
 	if (!ret && regs->pci_ext_test)
 		ret = shiba_pci_extended(regs, 0);
 	if (!ret && regs->pci_ext_test)
@@ -6670,11 +6698,13 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 						 request == SHIBA_WLAN_COMMON_CLOCK;
 			regs.pme_test = request == SHIBA_WLAN_PME;
 			regs.pci_vc_test = request == SHIBA_WLAN_PCI_VC;
+			regs.ep_scan_test = request == SHIBA_WLAN_EP_SCAN;
 			regs.pci_ext_test = request == SHIBA_WLAN_PCI_EXT || regs.pci_vc_test;
 			regs.pcie_ctl_test = regs.rcb_test || regs.ep_intx_test ||
 					     regs.common_clock_test || regs.pme_test ||
 					     request == SHIBA_WLAN_PCIE_CTL ||
-					     request == SHIBA_WLAN_PCI_READ || regs.pci_ext_test;
+					     request == SHIBA_WLAN_PCI_READ || regs.ep_scan_test ||
+					     regs.pci_ext_test;
 			regs.caps_test = request == SHIBA_WLAN_CAPS || regs.rom_test ||
 					 regs.extcfg_test || regs.extcaps_test ||
 					 regs.pcie_ctl_test || regs.bars_test ||
@@ -6841,7 +6871,7 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			size = PCI_CAPABILITY_LIST + sizeof(u32);
 		if (regs.caps_test)
 			size = PCI_CFG_SPACE_SIZE;
-		if (regs.extcfg_test || request == SHIBA_WLAN_PCI_READ)
+		if (regs.extcfg_test || request == SHIBA_WLAN_PCI_READ || regs.ep_scan_test)
 			size = PCI_CFG_SPACE_SIZE + sizeof(u32);
 		if (regs.extcaps_test || regs.pci_ext_test)
 			size = PCI_CFG_SPACE_EXP_SIZE;
@@ -6865,7 +6895,8 @@ static int shiba_wlan_phy_trial(struct device *port, struct gpio_desc *perst,
 			goto unmap_cfg;
 	}
 #ifdef CONFIG_SHIBA_WLAN_RELEASE_TEST
-	if (request == SHIBA_WLAN_PCI_READ || regs.pci_ext_test || regs.pme_test) {
+	if (request == SHIBA_WLAN_PCI_READ || regs.ep_scan_test || regs.pci_ext_test ||
+	    regs.pme_test) {
 		unsigned int i;
 
 		regs.pci = kzalloc_obj(*regs.pci);
@@ -7088,6 +7119,7 @@ static enum shiba_wlan_action shiba_powered_action(enum shiba_wlan_action action
 	case SHIBA_WLAN_COMMON_CLOCK:
 	case SHIBA_WLAN_RETRAIN:
 	case SHIBA_WLAN_PCI_READ:
+	case SHIBA_WLAN_EP_SCAN:
 	case SHIBA_WLAN_PCI_EXT:
 	case SHIBA_WLAN_PCI_VC:
 	case SHIBA_WLAN_PME:
@@ -7201,6 +7233,7 @@ restore_enable:
 			action == SHIBA_WLAN_COMMON_CLOCK ? "common-clock " :
 			action == SHIBA_WLAN_RETRAIN ? "retrain " :
 			action == SHIBA_WLAN_PCI_READ ? "pci-read " :
+			action == SHIBA_WLAN_EP_SCAN ? "pci-read " :
 			action == SHIBA_WLAN_PCI_EXT ? "pci-ext " :
 			action == SHIBA_WLAN_PCI_VC ? "pci-vc " :
 			action == SHIBA_WLAN_PME ? "pme " :
@@ -7854,6 +7887,14 @@ static int shiba_wlan_root_scan_set(void *unused, u64 value)
 	return ret ?: shiba_root_enumerate();
 }
 DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_root_scan_fops, NULL, shiba_wlan_root_scan_set, "%llu\n");
+
+static int shiba_wlan_ep_scan_set(void *unused, u64 value)
+{
+	int ret = shiba_wlan_pci_trigger(SHIBA_WLAN_EP_SCAN, value);
+
+	return ret ?: shiba_root_enumerate();
+}
+DEFINE_DEBUGFS_ATTRIBUTE(shiba_wlan_ep_scan_fops, NULL, shiba_wlan_ep_scan_set, "%llu\n");
 
 static int shiba_wlan_pme_set(void *unused, u64 value)
 {

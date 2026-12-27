@@ -181,6 +181,11 @@ config SHIBA_WLAN_RELEASE_TEST
 	  both Command words to stay clear around each pair.
 	  No bus registration, scan, configuration writes through PCI
 	  or DMA.
+	  The endpoint scan test captures both functions during the PCI
+	  read test. After isolating the link, register their copies on
+	  temporary buses with ASPM disabled at boot. Check sizing,
+	  stop and child-first removal. Do not bind drivers or forward
+	  configuration writes to hardware.
 	  The PCI extended test additionally requires ASPM support
 	  disabled at boot. Find L1 PM Substates, Resizable BAR and
 	  Data Link Feature on both private buses. Verify each header
