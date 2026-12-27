@@ -190,6 +190,10 @@ config SHIBA_WLAN_RELEASE_TEST
 	  The extcaps test reads up to 16 extended headers twice with
 	  decoding off. Require the measured first header and aligned
 	  forward links within one function. Skip capability payloads.
+	  The L1SS test requires the measured endpoint list. Read
+	  up to 16 root extended headers twice below port logic.
+	  Skip serial numbers. Compare two reads of L1 PM Substates
+	  capabilities and controls at each end where present.
 	  The selector test checks the measured capabilities before
 	  reading BAR0 window and SPROM control twice via CFG0. It keeps
 	  decoding off and never writes endpoint configuration.
