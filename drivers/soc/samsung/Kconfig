@@ -326,6 +326,24 @@ config SHIBA_WLAN_HOST
 	  once. The PMU retention bit needs a restart before another
 	  start. Keep bus mastering and MSI disabled in this profile.
 
+config SHIBA_WLAN_MSI
+	bool "Shiba channel 1 masked MSI receiver qualification"
+	depends on SHIBA_WLAN_HOST && PCI_MSI
+	select PCIE_DW_HOST
+	help
+	  Test one masked DesignWare MSI receiver on the retained PCI bus.
+	  Keep both PCI functions unable to master the bus. No endpoint
+	  vectors are requested and there is no firmware or DMA transfer.
+	  Stop the host before rebooting the temporary USB image.
+
+config SHIBA_WLAN_DMA_PREFLIGHT
+	bool "Shiba BCM4398 host DMA API qualification"
+	depends on SHIBA_WLAN_HOST && HAS_DMA
+	help
+	  Enable explicit driver_override binding of a one-shot DMA API
+	  test. Keep bus mastering disabled and the endpoint unaware of
+	  all buffers. Unbind the test driver before inspecting chip_id.
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y

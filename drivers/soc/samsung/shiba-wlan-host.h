@@ -4,13 +4,20 @@
 
 #include <linux/reboot.h>
 
+#ifdef CONFIG_SHIBA_WLAN_MSI
+#include "shiba-wlan-msi.h"
+#endif
+
 /*
  * One fixed, soldered endpoint. Bring up the link only on request, after
  * the encrypted root is available. This first host profile supports
- * inspection with MEM enabled. There is no bus mastering or MSI yet.
+ * inspection with MEM enabled. No bus mastering or endpoint MSI.
  */
 struct shiba_host {
 	struct shiba_wlan_link link;
+#ifdef CONFIG_SHIBA_WLAN_MSI
+	struct shiba_wlan_msi msi;
+#endif
 	struct mutex lock;
 	struct notifier_block reboot;
 	struct pci_bus *root;
@@ -316,6 +323,10 @@ static int shiba_host_check(struct shiba_host *h)
 		    r->start != (shiba_bar_targets[i] & PCI_BASE_ADDRESS_MEM_MASK))
 			goto out;
 	}
+#ifdef CONFIG_SHIBA_WLAN_MSI
+	if (!shiba_wlan_msi_check(&h->msi, dev))
+		goto out;
+#endif
 	ret = shiba_host_identity(h);
 out:
 	pci_dev_put(dev);
@@ -436,6 +447,15 @@ static int shiba_host_enumerate(struct device *parent, struct shiba_host *h)
 	return shiba_host_check(h);
 }
 
+static bool shiba_host_active(struct shiba_host *h)
+{
+#ifdef CONFIG_SHIBA_WLAN_MSI
+	if (h->msi.pci.pp.irq_domain)
+		return true;
+#endif
+	return h->online;
+}
+
 static int shiba_host_stop(struct shiba_host *h)
 {
 	int ret = 0, err;
@@ -445,6 +465,19 @@ static int shiba_host_stop(struct shiba_host *h)
 		ret = shiba_host_remove_bus(h);
 		pci_unlock_rescan_remove();
 	}
+#ifdef CONFIG_SHIBA_WLAN_MSI
+	/* Device removal releases vectors before domain teardown. Keep
+	 * DBI and ELBI mapped through the last interrupt synchronization.
+	 */
+	if (h->msi.pci.pp.irq_domain) {
+		err = shiba_wlan_msi_stop(&h->msi);
+		if (h->msi.pci.pp.irq_domain)
+			return err ?: -EBUSY;
+		if (!err)
+			dev_info(h->link.port, "MSI receiver stopped hwirq=471 mapped=0 restored=1\n");
+		ret = ret ?: err;
+	}
+#endif
 	err = shiba_wlan_link_stop(&h->link);
 	if (err)
 		return err;
@@ -471,6 +504,13 @@ static int shiba_host_start(struct device *dev, struct shiba_host *h)
 	ret = shiba_wlan_link_start(to_platform_device(dev), &h->link);
 	if (ret)
 		return ret;
+#ifdef CONFIG_SHIBA_WLAN_MSI
+	/* PCI discovers the MSI domain when the host bridge is registered. */
+	ret = shiba_wlan_msi_start(to_platform_device(dev), &h->msi,
+				   h->link.regs.bridge, h->link.regs.elbi);
+	if (ret)
+		goto cleanup;
+#endif
 	pci_lock_rescan_remove();
 	ret = shiba_host_enumerate(dev, h);
 	if (ret && h->root) {
@@ -479,6 +519,11 @@ static int shiba_host_start(struct device *dev, struct shiba_host *h)
 			dev_err(dev, "PCI cleanup failed (%d)\n", err);
 	}
 	pci_unlock_rescan_remove();
+#ifdef CONFIG_SHIBA_WLAN_MSI
+	if (!ret)
+		dev_info(dev, "MSI receiver ready hwirq=471 target=60ffe000 domains=4 masked=1 mapped=0\n");
+cleanup:
+#endif
 	if (ret) {
 		err = shiba_host_stop(h);
 		if (err)
@@ -501,7 +546,7 @@ static ssize_t link_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&h->lock);
 	if (sysfs_streq(buf, "start"))
 		ret = shiba_host_start(dev, h);
-	else if (sysfs_streq(buf, "stop") && h->online)
+	else if (sysfs_streq(buf, "stop") && shiba_host_active(h))
 		ret = shiba_host_stop(h);
 	else
 		return -EINVAL;
@@ -544,7 +589,7 @@ static void shiba_host_shutdown(struct platform_device *pdev)
 
 	guard(mutex)(&h->lock);
 	h->closing = true;
-	if (h->online) {
+	if (shiba_host_active(h)) {
 		ret = shiba_host_stop(h);
 		if (ret)
 			dev_err(&pdev->dev, "channel 1 shutdown failed (%d)\n", ret);
@@ -561,7 +606,7 @@ static int shiba_host_reboot(struct notifier_block *nb, unsigned long event, voi
 
 	guard(mutex)(&h->lock);
 	h->closing = true;
-	if (h->online && shiba_host_stop(h))
+	if (shiba_host_active(h) && shiba_host_stop(h))
 		pr_err("PCI host cleanup failed before reboot\n");
 	return NOTIFY_DONE;
 }
@@ -602,5 +647,9 @@ static struct platform_driver shiba_host_driver = {
  * OF match would apply pin and PM defaults before probe on channel 0.
  */
 builtin_platform_driver(shiba_host_driver);
+
+#ifdef CONFIG_SHIBA_WLAN_DMA_PREFLIGHT
+#include "shiba-wlan-dma.h"
+#endif
 
 #endif
