@@ -768,16 +768,28 @@ config SHIBA_RAM_S2IDLE_TEST
 	  use this in a disposable serial test image. The timer depends on
 	  the running architectural clock and cannot wake firmware sleep.
 
+config SHIBA_RAM_WLAN_STATION_PROFILE
+	bool "Allow an isolated IPv4 station in the Shiba RAM sleep test"
+	depends on SHIBA_RAM_UFS_SUPPORTED && SHIBA_BCM4398
+	depends on !USB_SUPPORT && !MODULES && !CPU_IDLE && !DEBUG_FS
+	depends on INET && PACKET && UNIX && !IPV6
+	help
+	  Permit IPv4 and packet sockets for a disposable station test
+	  against an isolated access point. Require the same read-only
+	  storage and PCIe shutdown checks as the radio test. Keep this
+	  disabled for firmware-only tests and installed kernels.
+
 config SHIBA_RAM_WLAN_PROFILE
 	bool "Allow PCI for the Shiba RAM sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && PCI && PCI_MSI && PCI_QUIRKS && PCIEASPM
 	depends on !PCIEPORTBUS && !PCI_LOCKLESS_CONFIG && !PCI_ENDPOINT
 	depends on !USB_SUPPORT && !MODULES && !CPU_IDLE && !DEBUG_FS
-	depends on !NET || (SHIBA_BCM4398 && !INET && !IPV6 && !BRCMFMAC && !BRCMSMAC)
+	depends on !NET || (SHIBA_BCM4398 && !IPV6 && !BRCMFMAC && !BRCMSMAC)
+	depends on (!INET && !PACKET && !UNIX) || SHIBA_RAM_WLAN_STATION_PROFILE
 	help
 	  Permit the PCI core alongside the read-only storage test. Only
 	  the BCM4398 client tests use the wireless stack. Keep the
-	  debugfs test controls and network protocols disabled.
+	  debugfs test controls off. Only the station profile allows IP.
 	  The Wi-Fi host also requires the device sleep profile.
 	  Leave disabled on any image that mounts a storage device.
 
@@ -808,14 +820,22 @@ config SHIBA_RAM_WLAN_RESOURCES
 	  or device DMA transfer is involved.
 
 config SHIBA_RAM_WLAN_RADIO
-	bool "Start and stop BCM4398 firmware on both Shiba RAM link starts"
+	bool "Test BCM4398 firmware on both RAM link starts" if !SHIBA_RAM_WLAN_STATION_PROFILE
+	default y if SHIBA_RAM_WLAN_STATION_PROFILE
 	depends on SHIBA_RAM_WLAN_RESTART && HAS_DMA && SHIBA_BCM4398
-	depends on !PACKET
 	help
 	  Replace the attachment preflight with a real firmware start and
 	  stop before sleep and again after wake. Require child MSI delivery,
 	  a verified DMA drain and full PCIe teardown on each enumeration.
-	  Keep the station down. Supply firmware privately in the initramfs.
+	  Leave the interface down unless running the station test.
+	  Supply firmware privately in the initramfs.
+
+config SHIBA_RAM_WLAN_STATION
+	def_bool y
+	depends on SHIBA_RAM_WLAN_STATION_PROFILE && SHIBA_RAM_WLAN_RADIO
+	help
+	  Exercise association on each radio start. Disconnect the station
+	  and bring the interface down before each radio shutdown.
 
 config SHIBA_RAM_WLAN_ATTACH
 	def_bool y
