@@ -92,6 +92,7 @@
 #include <linux/user_namespace.h>
 #include <linux/indirect_call_wrapper.h>
 #include <linux/textsearch.h>
+#include <linux/shiba_skb_path.h>
 
 #include "dev.h"
 #include "devmem.h"
@@ -634,9 +635,17 @@ static void *kmalloc_reserve(unsigned int *size, gfp_t flags, int node,
 	 * Try a regular allocation, when that fails and we're not entitled
 	 * to the reserves, fail.
 	 */
-	obj = kmalloc_node_track_caller(obj_size,
-					flags | __GFP_NOMEMALLOC | __GFP_NOWARN,
-					node);
+#ifdef SHIBA_SKB_PATH
+	/* Only __alloc_skb() passes the header. Leave reserve retries alone. */
+	if (skb && obj_size == SZ_2K)
+		obj = alloc_hooks(shiba_skb_head_noprof(flags | __GFP_NOMEMALLOC |
+						      __GFP_NOWARN, node, _RET_IP_,
+						      __kmalloc_token(obj_size)));
+	else
+#endif
+		obj = kmalloc_node_track_caller(obj_size,
+						flags | __GFP_NOMEMALLOC | __GFP_NOWARN,
+						node);
 	if (likely(obj))
 		goto out;
 

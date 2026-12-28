@@ -20,6 +20,7 @@
 #include <linux/swab.h>
 #include <linux/bitops.h>
 #include <linux/slab.h>
+#include <linux/shiba_skb_path.h>
 #include "slab.h"
 #include <linux/vmalloc.h>
 #include <linux/proc_fs.h>
@@ -219,12 +220,22 @@ DEFINE_STATIC_KEY_MAYBE(CONFIG_MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT,
 			slab_obj_ext_has_codetag_key);
 #endif
 
+#ifdef SHIBA_SKB_PATH
+enum shiba_path {
+	SHIBA_DIRECT, SHIBA_EMPTY, SHIBA_FALLBACK, SHIBA_OTHER,
+	SHIBA_MISS, SHIBA_BAD, SHIBA_PATHS
+};
+#endif
+
 /* Structure holding extra parameters for slab allocations */
 struct slab_alloc_context {
 	unsigned long caller_addr;
 	size_t orig_size;
 	unsigned int alloc_flags;
 	struct list_lru *lru;
+#ifdef SHIBA_SKB_PATH
+	enum shiba_path *shiba;
+#endif
 };
 
 /* Structure holding parameters for get_partial_node_bulk() */
@@ -4824,7 +4835,8 @@ barn_put:
 }
 
 static __fastpath_inline
-void *alloc_from_pcs(struct kmem_cache *s, gfp_t gfp, unsigned int alloc_flags, int node)
+void *alloc_from_pcs(struct kmem_cache *s, gfp_t gfp,
+		     const struct slab_alloc_context *ac, int node)
 {
 	struct slub_percpu_sheaves *pcs;
 	bool node_requested;
@@ -4846,8 +4858,12 @@ void *alloc_from_pcs(struct kmem_cache *s, gfp_t gfp, unsigned int alloc_flags, 
 
 	pcs = this_cpu_ptr(s->cpu_sheaves);
 
+#ifdef SHIBA_SKB_PATH
+	if (ac->shiba)
+		*ac->shiba = pcs->main->size ? SHIBA_DIRECT : SHIBA_EMPTY;
+#endif
 	if (unlikely(pcs->main->size == 0)) {
-		pcs = __pcs_replace_empty_main(s, pcs, gfp, alloc_flags);
+		pcs = __pcs_replace_empty_main(s, pcs, gfp, ac->alloc_flags);
 		if (unlikely(!pcs))
 			return NULL;
 	}
@@ -4981,10 +4997,15 @@ static __fastpath_inline void *slab_alloc_node(struct kmem_cache *s,
 
 	node = apply_strict_numa_policy(node);
 
-	object = alloc_from_pcs(s, gfpflags, ac->alloc_flags, node);
+	object = alloc_from_pcs(s, gfpflags, ac, node);
 
-	if (unlikely(!object))
+	if (unlikely(!object)) {
+#ifdef SHIBA_SKB_PATH
+		if (ac->shiba)
+			*ac->shiba = SHIBA_FALLBACK;
+#endif
 		object = ___slab_alloc(s, gfpflags, node, ac);
+	}
 
 	maybe_wipe_obj_freeptr(s, object);
 
@@ -5481,7 +5502,7 @@ retry:
 		 */
 		return NULL;
 
-	ret = alloc_from_pcs(s, gfp_flags, ac->alloc_flags, node);
+	ret = alloc_from_pcs(s, gfp_flags, ac, node);
 	if (ret)
 		goto success;
 
@@ -5546,6 +5567,10 @@ void *__kmalloc_node_track_caller_noprof(DECL_KMALLOC_PARAMS(size, b, token), gf
 				 PASS_TOKEN_PARAM(token), &ac);
 }
 EXPORT_SYMBOL(__kmalloc_node_track_caller_noprof);
+
+#ifdef SHIBA_SKB_PATH
+#include "shiba-skb-path.h"
+#endif
 
 void *__kmalloc_cache_noprof(struct kmem_cache *s, gfp_t gfpflags, size_t size)
 {
