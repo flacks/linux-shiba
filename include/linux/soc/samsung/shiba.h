@@ -6,7 +6,9 @@
 #include <linux/stddef.h>
 #include <linux/types.h>
 
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+#ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
+bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
+#elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)
 bool shiba_ram_wakes_ready(void);
 #endif
 

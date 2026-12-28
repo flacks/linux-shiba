@@ -884,6 +884,17 @@ config SHIBA_RAM_WLAN_COMPARE
 	  sleep and record skb allocation paths in /proc/shiba_skb_path.
 	  Use only with the matching RAM init and an isolated access point.
 
+config SHIBA_RAM_WLAN_INTERLEAVE
+	bool "Restart the Shiba RAM station between timed wakes"
+	depends on SHIBA_RAM_WLAN_REPEAT && !SHIBA_RAM_WLAN_COMPARE
+	help
+	  Stop the station before the suspend controls. Require a fresh
+	  radio start and clean shutdown after each of the first two timer
+	  wakes before allowing the next suspend. After the third wake,
+	  finish the remaining starts under the original eight-cycle cap.
+	  Allow 70 seconds from boot for the six suspend stages. Use only
+	  with the matching RAM init and an isolated access point.
+
 config SHIBA_RAM_WLAN_SPARE
 	bool "Check SLUB spare sheaves during the Shiba RAM Wi-Fi comparison"
 	depends on SHIBA_RAM_WLAN_COMPARE && !KASAN && !KFENCE

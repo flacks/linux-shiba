@@ -32,7 +32,22 @@ bool shiba_ram_s2idle_active(void)
 		READ_ONCE(owner) == current;
 }
 
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+#ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
+bool shiba_ram_wakes_ready(unsigned int expected, bool preparing)
+{
+	/* Count only completed timer wakes. A failed attempt cannot be
+	 * retried as if it were the previous successful stage.
+	 */
+	if (expected > MAX_ATTEMPTS || READ_ONCE(attempts) != expected ||
+	    READ_ONCE(wakes) != expected || READ_ONCE(armed))
+		return false;
+
+	if (preparing)
+		return shiba_ram_s2idle_active();
+
+	return READ_ONCE(pm_suspend_target_state) == PM_SUSPEND_ON && !READ_ONCE(owner);
+}
+#elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)
 bool shiba_ram_wakes_ready(void)
 {
 #ifdef CONFIG_SHIBA_RAM_WLAN_COMPARE
@@ -49,6 +64,11 @@ static bool ram_window_open(void)
 #ifdef CONFIG_SHIBA_BOOT_WDT_HANDOFF
 	return shiba_boot_wdt_deadline_ns() >
 		ktime_get_boottime_ns() + 15ULL * NSEC_PER_SEC;
+#elif defined(CONFIG_SHIBA_RAM_WLAN_INTERLEAVE)
+	/* Two extra station lifetimes precede the last suspend. PID 1
+	 * reloads the core watchdog separately before every stage.
+	 */
+	return ktime_get_boottime_seconds() < 70;
 #else
 	/* PID 1 owns the watchdog. Its PM callback checks the live counter. */
 	return ktime_get_boottime_seconds() < 45;

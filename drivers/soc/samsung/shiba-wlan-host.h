@@ -769,6 +769,11 @@ static int shiba_host_start(struct device *dev, struct shiba_host *h)
  */
 static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 {
+#ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
+	/* Restart after wakes 1 and 2, then finish the batch after wake 3. */
+	unsigned int expected = h->ram_stops < 3 ? h->ram_stops : 3;
+#endif
+
 #if defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	if (h->ram_restarted >= SHIBA_RAM_LINK_CYCLES - 1)
 		return -EBUSY;
@@ -780,6 +785,10 @@ static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 		return -EBUSY;
 #if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 	if (h->thawed != h->ram_stops)
+		return -EBUSY;
+#elif defined(CONFIG_SHIBA_RAM_WLAN_INTERLEAVE)
+	/* The devices and platform controls each account for one prepare. */
+	if (h->ram_prepares != 2 + expected || !shiba_ram_wakes_ready(expected, false))
 		return -EBUSY;
 #elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)
 	if (h->ram_prepares != 5 || !shiba_ram_wakes_ready())
@@ -1047,8 +1056,20 @@ static int shiba_host_prepare(struct device *dev)
 
 	guard(mutex)(&h->lock);
 #ifdef CONFIG_SHIBA_RAM_WLAN_TEST
-	if (!shiba_ram_s2idle_active() || h->ram_stops != 1 || h->ram_prepares >= 5 ||
-	    !shiba_ram_host_off(h))
+#ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
+	/* The first stop covers both device controls and the first wake.
+	 * Subsequent prepares each need a new, fully drained enumeration.
+	 */
+	unsigned int expected = h->ram_prepares < 3 ? 0 : h->ram_prepares - 2;
+
+	if (h->ram_prepares >= 5 || h->ram_stops != 1 + expected ||
+	    h->ram_restarted != expected || !shiba_ram_wakes_ready(expected, true))
+		return -EBUSY;
+#else
+	if (!shiba_ram_s2idle_active() || h->ram_stops != 1 || h->ram_prepares >= 5)
+		return -EBUSY;
+#endif
+	if (!shiba_ram_host_off(h))
 		return -EBUSY;
 	pr_info("shiba-ram-wlan: prepare=%u off\n", ++h->ram_prepares);
 	return 0;
