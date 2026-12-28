@@ -884,6 +884,15 @@ config SHIBA_RAM_WLAN_COMPARE
 	  sleep and record skb allocation paths in /proc/shiba_skb_path.
 	  Use only with the matching RAM init and an isolated access point.
 
+config SHIBA_RAM_WLAN_SPARE
+	bool "Check SLUB spare sheaves during the Shiba RAM Wi-Fi comparison"
+	depends on SHIBA_RAM_WLAN_COMPARE && !KASAN && !KFENCE
+	help
+	  Remember each per-CPU spare sheaf when installed and compare
+	  it before removal, including the full-spare flush path. This
+	  changes per-CPU memory use and timing. The root-only proc
+	  reader reports counts without addresses. For RAM diagnosis only.
+
 config SHIBA_RAM_WLAN_ATTACH
 	def_bool y
 	depends on !SHIBA_RAM_WLAN_RADIO

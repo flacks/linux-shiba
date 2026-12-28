@@ -461,7 +461,16 @@ struct slub_percpu_sheaves {
 	struct slab_sheaf *main; /* never NULL when unlocked */
 	struct slab_sheaf *spare; /* empty or full, may be NULL */
 	struct slab_sheaf *rcu_free; /* for batching kfree_rcu() */
+#ifdef CONFIG_SHIBA_RAM_WLAN_SPARE
+	struct {
+		struct slab_sheaf *owner;
+		unsigned int size;
+		void *objects[60];
+	} shadow;
+#endif
 };
+
+#include "shiba-spare.h"
 
 /*
  * The slab lists for all objects.
@@ -3064,6 +3073,8 @@ static void pcs_flush_all(struct kmem_cache *s)
 	local_lock(&s->cpu_sheaves->lock);
 	pcs = this_cpu_ptr(s->cpu_sheaves);
 
+	if (pcs->spare)
+		shiba_spare_check(s, pcs, false);
 	spare = pcs->spare;
 	pcs->spare = NULL;
 
@@ -3092,6 +3103,7 @@ static void __pcs_flush_all_cpu(struct kmem_cache *s, unsigned int cpu)
 	/* The cpu is not executing anymore so we don't need pcs->lock */
 	sheaf_flush_unused(s, pcs->main);
 	if (pcs->spare) {
+		shiba_spare_check(s, pcs, false);
 		sheaf_flush_unused(s, pcs->spare);
 		free_empty_sheaf(s, pcs->spare);
 		pcs->spare = NULL;
@@ -4745,7 +4757,9 @@ __pcs_replace_empty_main(struct kmem_cache *s, struct slub_percpu_sheaves *pcs,
 	}
 
 	if (pcs->spare && pcs->spare->size > 0) {
+		shiba_spare_check(s, pcs, false);
 		swap(pcs->main, pcs->spare);
+		shiba_spare_save(s, pcs);
 		return pcs;
 	}
 
@@ -4769,6 +4783,7 @@ __pcs_replace_empty_main(struct kmem_cache *s, struct slub_percpu_sheaves *pcs,
 
 	if (allow_spin) {
 		if (pcs->spare) {
+			shiba_spare_check(s, pcs, false);
 			empty = pcs->spare;
 			pcs->spare = NULL;
 		} else {
@@ -4814,22 +4829,27 @@ __pcs_replace_empty_main(struct kmem_cache *s, struct slub_percpu_sheaves *pcs,
 	 */
 
 	if (pcs->main->size == 0) {
-		if (!pcs->spare)
+		if (!pcs->spare) {
 			pcs->spare = pcs->main;
-		else
+			shiba_spare_save(s, pcs);
+		} else {
 			barn_put_empty_sheaf(barn, pcs->main);
+		}
 		pcs->main = full;
 		return pcs;
 	}
 
 	if (!pcs->spare) {
 		pcs->spare = full;
+		shiba_spare_save(s, pcs);
 		return pcs;
 	}
 
 	if (pcs->spare->size == 0) {
+		shiba_spare_check(s, pcs, false);
 		barn_put_empty_sheaf(barn, pcs->spare);
 		pcs->spare = full;
+		shiba_spare_save(s, pcs);
 		return pcs;
 	}
 
@@ -4923,7 +4943,9 @@ next_batch:
 		}
 
 		if (pcs->spare && pcs->spare->size > 0) {
+			shiba_spare_check(s, pcs, false);
 			swap(pcs->main, pcs->spare);
+			shiba_spare_save(s, pcs);
 			goto do_alloc;
 		}
 
@@ -5247,6 +5269,7 @@ kmem_cache_prefill_sheaf(struct kmem_cache *s, gfp_t gfp, unsigned int size)
 	pcs = this_cpu_ptr(s->cpu_sheaves);
 
 	if (pcs->spare) {
+		shiba_spare_check(s, pcs, false);
 		sheaf = pcs->spare;
 		pcs->spare = NULL;
 		stat(s, SHEAF_PREFILL_FAST);
@@ -5312,6 +5335,7 @@ void kmem_cache_return_sheaf(struct kmem_cache *s, gfp_t gfp,
 
 	if (!pcs->spare) {
 		pcs->spare = sheaf;
+		shiba_spare_save(s, pcs);
 		sheaf = NULL;
 		stat(s, SHEAF_RETURN_FAST);
 	}
@@ -5956,6 +5980,7 @@ static void __pcs_install_empty_sheaf(struct kmem_cache *s,
 	/* This is what we expect to find if nobody interrupted us. */
 	if (likely(!pcs->spare)) {
 		pcs->spare = pcs->main;
+		shiba_spare_save(s, pcs);
 		pcs->main = empty;
 		return;
 	}
@@ -5971,7 +5996,9 @@ static void __pcs_install_empty_sheaf(struct kmem_cache *s,
 
 	/* Also unlikely for the same reason */
 	if (pcs->spare->size < s->sheaf_capacity) {
+		shiba_spare_check(s, pcs, false);
 		swap(pcs->main, pcs->spare);
+		shiba_spare_save(s, pcs);
 		barn_put_empty_sheaf(barn, empty);
 		return;
 	}
@@ -6022,6 +6049,7 @@ restart:
 		empty = barn_get_empty_sheaf(barn, allow_spin);
 		if (empty) {
 			pcs->spare = pcs->main;
+			shiba_spare_save(s, pcs);
 			pcs->main = empty;
 			return pcs;
 		}
@@ -6029,7 +6057,9 @@ restart:
 	}
 
 	if (pcs->spare->size < s->sheaf_capacity) {
+		shiba_spare_check(s, pcs, false);
 		swap(pcs->main, pcs->spare);
+		shiba_spare_save(s, pcs);
 		return pcs;
 	}
 
@@ -6048,6 +6078,7 @@ restart:
 
 		stat(s, BARN_PUT_FAIL);
 
+		shiba_spare_check(s, pcs, true);
 		pcs->spare = NULL;
 		local_unlock(&s->cpu_sheaves->lock);
 
@@ -6243,6 +6274,7 @@ bool __kfree_rcu_sheaf(struct kmem_cache *s, void *obj, unsigned int free_flags)
 		}
 
 		if (pcs->spare && pcs->spare->size == 0) {
+			shiba_spare_check(s, pcs, false);
 			pcs->rcu_free = pcs->spare;
 			pcs->spare = NULL;
 			goto do_free;
@@ -6424,12 +6456,15 @@ static unsigned int __free_to_pcs_batch(struct kmem_cache *s, size_t size, void 
 			goto no_empty;
 
 		pcs->spare = pcs->main;
+		shiba_spare_save(s, pcs);
 		pcs->main = empty;
 		goto do_free;
 	}
 
 	if (pcs->spare->size < s->sheaf_capacity) {
+		shiba_spare_check(s, pcs, false);
 		swap(pcs->main, pcs->spare);
+		shiba_spare_save(s, pcs);
 		goto do_free;
 	}
 
