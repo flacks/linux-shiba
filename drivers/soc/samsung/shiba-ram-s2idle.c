@@ -35,7 +35,11 @@ bool shiba_ram_s2idle_active(void)
 #ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
 bool shiba_ram_wakes_ready(void)
 {
+#ifdef CONFIG_SHIBA_RAM_WLAN_COMPARE
+	return !READ_ONCE(wakes) && !READ_ONCE(owner);
+#else
 	return READ_ONCE(wakes) == MAX_ATTEMPTS && !READ_ONCE(owner);
+#endif
 }
 #endif
 
@@ -54,7 +58,8 @@ static bool ram_window_open(void)
 static ssize_t shiba_ram_wakes_show(struct kobject *kobj,
 				   struct kobj_attribute *attr, char *buf)
 {
-	if (!ram_window_open())
+	/* The freezer comparison checks for zero wakes throughout the run. */
+	if (!IS_ENABLED(CONFIG_SHIBA_RAM_WLAN_COMPARE) && !ram_window_open())
 		return -EAGAIN;
 
 	return sysfs_emit(buf, "%u\n", READ_ONCE(wakes));
@@ -70,7 +75,9 @@ static void wake_timeout(struct timer_list *timer)
 
 static int ram_begin(void)
 {
-	if (!ram_window_open() || attempts >= MAX_ATTEMPTS)
+	/* The comparison never enters device PM, even on a stray suspend. */
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_WLAN_COMPARE) ||
+	    !ram_window_open() || attempts >= MAX_ATTEMPTS)
 		return -EBUSY;
 
 	WRITE_ONCE(owner, current);
