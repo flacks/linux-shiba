@@ -38,19 +38,23 @@ config PINCTRL_ZUMA
 	  pin groups and allows the VCC enable GPIO to be driven high.
 
 config SHIBA_RAM_SIDE_KEYS
-	bool "Shiba RAM-only side key input test"
+	bool "Shiba RAM-only side key test"
 	depends on PINCTRL_ZUMA && SHIBA_RAM_S2IDLE_TEST && SHIBA_WDT_CORE_HANDOFF
 	depends on KEYBOARD_GPIO=y && INPUT_EVDEV=y
-	depends on !BLOCK && !NET && !PCI && !REGULATOR && !GPIO_CDEV && !GPIO_SYSFS
+	depends on !NET && !PCI && !GPIO_CDEV && !GPIO_SYSFS
+	depends on (!BLOCK && !REGULATOR) || SHIBA_RAM_UFS_DEVICE_SLEEP
 	help
 	  Test the stock Power and volume keys with the serial RAM image.
 	  Allow only the three ALIVE GPIO inputs and their runtime interrupts.
-	  Reject suspend unless the Power wake test is selected. No wake mask
-	  or pad retention is programmed. Leave off in regular sleep profiles.
+	  With storage, require the read-only UFS device sleep and Hibern8
+	  profile and always run the Power wake test. Without storage,
+	  reject suspend unless the Power wake test is selected below.
+	  No wake mask or pad retention is programmed.
 
 config SHIBA_RAM_KEY_WAKE
-	bool "Shiba RAM-only Power wake from suspend-to-idle"
+	bool "Shiba RAM-only Power wake from suspend-to-idle" if !BLOCK
 	depends on SHIBA_RAM_SIDE_KEYS
+	default y if SHIBA_RAM_UFS_DEVICE_SLEEP
 	help
 	  Allow one timer control followed by one Power wake attempt. Keep
 	  the inherited ALIVE interrupt route. The second attempt has a
