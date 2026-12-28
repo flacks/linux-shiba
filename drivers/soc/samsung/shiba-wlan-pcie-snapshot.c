@@ -1358,14 +1358,31 @@ static int shiba_phy_pll_pair(const struct shiba_phy_io *regs,
 		if (check.control != expected->control || check.level != expected->level ||
 		    check.source != expected->source ||
 		    ((check.status ^ expected->status) & SHIBA_PLL_LOCK) ||
-		    (!(expected->control & SHIBA_PLL_INIT) && !shiba_pll_idle(&check)))
+		    (!(expected->control & SHIBA_PLL_INIT) && !shiba_pll_idle(&check))) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+			pr_err("PLL sample=%d control=%x/%x level=%x/%x source=%x/%x lock=%x/%x\n",
+			       i, check.control, expected->control, check.level, expected->level,
+			       check.source, expected->source, !!(check.status & SHIBA_PLL_LOCK),
+			       !!(expected->status & SHIBA_PLL_LOCK));
+#endif
 			return -EAGAIN;
+		}
 	}
-	if (sample[0] != sample[1])
+	if (sample[0] != sample[1]) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+		pr_err("PHY PLL split source=%x status=%x/%x\n",
+		       expected->source, sample[0], sample[1]);
+#endif
 		return -EAGAIN;
+	}
 	if (input) {
-		if (gate[0] != gate[1])
+		if (gate[0] != gate[1]) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+			pr_err("PHY input split source=%x gate=%x/%x\n",
+			       expected->source, gate[0], gate[1]);
+#endif
 			return -EAGAIN;
+		}
 		*input = gate[0];
 	}
 	*word = sample[0];
@@ -1825,6 +1842,38 @@ static int shiba_hold_sequence(struct shiba_phy_io *regs, struct shiba_phy_pll_t
 	return shiba_l1_stop(regs, pending, ret);
 }
 
+static int shiba_select_pll(const struct shiba_phy_io *regs, struct shiba_pll_sample *check,
+			    struct shiba_phy_pll_trace *trace, u32 *gate)
+{
+	int ret;
+
+	writel(SHIBA_SOURCE_MID, regs->soc + 4);
+	if (readl(regs->soc + 4) != SHIBA_SOURCE_MID)
+		return -EIO;
+	writel(SHIBA_SOURCE_PLL, regs->soc + 4);
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+	/*
+	 * The retained PHY already reports lock before switching from TCXO.
+	 * Flush the selector write and allow one sampling interval before
+	 * testing the new source. Still require two matching observations.
+	 */
+	if (regs->retained == BIT(10)) {
+		u32 source = readl(regs->soc + 4);
+
+		if (source != SHIBA_SOURCE_PLL) {
+			pr_err("restart PLL selector readback=%x\n", source);
+			return -EIO;
+		}
+		udelay(10);
+	}
+#endif
+	check->source = SHIBA_SOURCE_PLL;
+	ret = shiba_phy_pll_pair(regs, check, &trace->selected, gate);
+	if (!ret && *gate != SHIBA_INPUT_OPEN)
+		ret = -EIO;
+	return ret;
+}
+
 static int shiba_gate_cycle(struct shiba_phy_io *regs,
 			    const struct shiba_pll_sample *running,
 			    struct shiba_phy_pll_trace *trace, enum shiba_wlan_action action)
@@ -1844,16 +1893,11 @@ static int shiba_gate_cycle(struct shiba_phy_io *regs,
 		ret = -EIO;
 	if (!ret && action != SHIBA_WLAN_GATE) {
 		switched = true;
-		writel(SHIBA_SOURCE_MID, regs->soc + 4);
-		if (readl(regs->soc + 4) != SHIBA_SOURCE_MID) {
-			ret = -EIO;
-		} else {
-			writel(SHIBA_SOURCE_PLL, regs->soc + 4);
-			check.source = SHIBA_SOURCE_PLL;
-			ret = shiba_phy_pll_pair(regs, &check, &trace->selected, &gate);
-			if (!ret && gate != SHIBA_INPUT_OPEN)
-				ret = -EIO;
-		}
+		ret = shiba_select_pll(regs, &check, trace, &gate);
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+		if (ret)
+			pr_err("PLL source selection failed (%d)\n", ret);
+#endif
 	}
 
 	if (!ret && shiba_reset_test(action))
@@ -1886,6 +1930,9 @@ static int shiba_gate_cycle(struct shiba_phy_io *regs,
 
 	/* Restore the source and close the input while the PHY is still live. */
 	if (!shiba_gate_restore(regs, switched)) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+		pr_err("PHY gate restore retry, previous result=%d\n", ret);
+#endif
 		if (!shiba_gate_restore(regs, switched)) {
 			if (l2_pending && shiba_hold_release(regs))
 				pr_err("L2 gating restore unconfirmed\n");
