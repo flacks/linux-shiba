@@ -875,6 +875,15 @@ config SHIBA_RAM_WLAN_REPEAT
 	  before unbind. A later event still fails the test.
 	  Use only on a temporary RAM boot with an isolated access point.
 
+config SHIBA_RAM_WLAN_COMPARE
+	bool "Compare Shiba RAM Wi-Fi restarts across task freezes"
+	depends on SHIBA_RAM_WLAN_REPEAT && !SLUB_DEBUG && PROC_FS
+	help
+	  Replace the suspend cycles with a six-second task freeze
+	  between station lifetimes. Keep UFS powered, reject device
+	  sleep and record skb allocation paths in /proc/shiba_skb_path.
+	  Use only with the matching RAM init and an isolated access point.
+
 config SHIBA_RAM_WLAN_ATTACH
 	def_bool y
 	depends on !SHIBA_RAM_WLAN_RADIO

@@ -2,8 +2,9 @@
 #ifndef SHIBA_WLAN_HOST_H
 #define SHIBA_WLAN_HOST_H
 
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 #include <linux/capability.h>
+#include <linux/delay.h>
 #include <linux/freezer.h>
 #include <linux/soc/samsung/shiba-ufs.h>
 #include <linux/suspend.h>
@@ -65,7 +66,7 @@ struct shiba_host {
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	unsigned int ram_stops;
 #endif
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 	unsigned int thawed;
 #endif
 #ifdef CONFIG_SHIBA_RAM_WLAN_TEST
@@ -655,6 +656,10 @@ static bool shiba_ram_host_idle(struct device *dev, struct shiba_host *h)
 {
 	u32 word;
 
+#ifdef CONFIG_SHIBA_RAM_WLAN_COMPARE
+	if (h->ram_prepares || !shiba_ram_wakes_ready())
+		return false;
+#endif
 #if defined(CONFIG_SHIBA_RAM_WLAN_RESOURCES) || defined(CONFIG_SHIBA_RAM_WLAN_ATTACH) || \
 	defined(CONFIG_SHIBA_RAM_WLAN_RADIO) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	if (h->ram_passes != h->ram_stops)
@@ -759,8 +764,8 @@ static int shiba_host_start(struct device *dev, struct shiba_host *h)
 }
 
 #if defined(CONFIG_SHIBA_RAM_WLAN_RESTART) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
-/* Both tests consume the cold-start latch and keep the PMU request.
- * Only the RAM test crosses a suspend boundary before restarting.
+/* All tests consume the cold-start latch and keep the PMU request.
+ * Require a completed thaw or the regular RAM suspend sequence.
  */
 static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 {
@@ -773,11 +778,10 @@ static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 #endif
 	if (h->ram_stops != 1U + h->ram_restarted)
 		return -EBUSY;
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 	if (h->thawed != h->ram_stops)
 		return -EBUSY;
-#endif
-#ifdef CONFIG_SHIBA_RAM_WLAN_RESTART
+#elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)
 	if (h->ram_prepares != 5 || !shiba_ram_wakes_ready())
 		return -EBUSY;
 #endif
@@ -899,10 +903,10 @@ static ssize_t ram_idle_show(struct device *dev, struct device_attribute *attr, 
 static DEVICE_ATTR_RO(ram_idle);
 #endif
 
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 /*
- * Run the powered UFS callbacks directly while tasks are frozen.
- * No PM_SLEEP, CPU hotplug, wake source changes or platform sleep.
+ * The installed-root test runs the powered UFS callbacks directly.
+ * The RAM comparison only holds the freezer. Neither enters system sleep.
  * The timeout applies separately to userspace, OOM and kernel work.
  */
 static int shiba_freeze_tasks(void)
@@ -918,8 +922,13 @@ static int shiba_freeze_tasks(void)
 		return ret; /* Already thawed by freeze_processes(). */
 
 	ret = freeze_kernel_threads();
-	if (!ret)
+	if (!ret) {
+#ifdef CONFIG_SHIBA_RAM_WLAN_COMPARE
+		msleep(6000);
+#else
 		ret = shiba_ufs_check_freeze();
+#endif
+	}
 	/* On error freeze_kernel_threads() only thaws kernel work. */
 	thaw_processes();
 	return ret;
@@ -970,7 +979,7 @@ static DEVICE_ATTR_WO(freezer_test);
 #endif
 
 static struct attribute *shiba_host_attrs[] = {
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 	&dev_attr_freezer_test.attr,
 #endif
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
