@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Shiba RAM-only s2idle test. No ownership of a physical wake source. */
+/* Shiba RAM-only s2idle tests with a bounded timer on every attempt. */
 #define pr_fmt(fmt) "shiba-ram-sleep: " fmt
 
 #include <linux/init.h>
+#include <linux/irq.h>
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/of.h>
@@ -64,6 +65,11 @@ static bool ram_window_open(void)
 #ifdef CONFIG_SHIBA_BOOT_WDT_HANDOFF
 	return shiba_boot_wdt_deadline_ns() >
 		ktime_get_boottime_ns() + 15ULL * NSEC_PER_SEC;
+#elif defined(CONFIG_SHIBA_RAM_SIDE_KEYS)
+	/* PID 1 keeps CL0 fed while waiting for a person to start the
+	 * key test. Allow time to read the results after its fallback.
+	 */
+	return ktime_get_boottime_seconds() < 230;
 #elif defined(CONFIG_SHIBA_RAM_WLAN_INTERLEAVE)
 	/* Two extra station lifetimes precede the last suspend. PID 1
 	 * reloads the core watchdog separately before every stage.
@@ -86,6 +92,72 @@ static ssize_t shiba_ram_wakes_show(struct kobject *kobj,
 }
 static struct kobj_attribute wakes_attr = __ATTR_RO(shiba_ram_wakes);
 
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+#define POWER_MS	22000
+
+static unsigned int key_irq;
+static unsigned int matched_irq;
+static bool key_enabled;
+static u64 edge_ns;
+
+/* The callback runs under the child descriptor lock. The IRQ core
+ * keeps chained parents live during s2idle, so no PMU writes are needed.
+ */
+int shiba_ram_key_set_wake(unsigned int irq, bool on)
+{
+	if (!irq)
+		return -EINVAL;
+	if (on) {
+		if (!shiba_ram_s2idle_active() || key_irq || attempts != 1 || wakes != 1)
+			return -EBUSY;
+		WRITE_ONCE(key_irq, irq);
+	} else if (!key_enabled || irq != key_irq) {
+		return -EINVAL;
+	}
+	WRITE_ONCE(key_enabled, on);
+	return 0;
+}
+
+bool shiba_ram_key_resume(void)
+{
+	return shiba_ram_s2idle_active() && armed && attempts == 2;
+}
+
+/* Observe the Power parent before generic_handle_domain_irq() clears
+ * IRQD_WAKEUP_ARMED. Reject early presses and interrupts during resume.
+ */
+void shiba_ram_key_edge(unsigned int irq)
+{
+	struct irq_data *data;
+
+	if (!irq || !READ_ONCE(key_enabled) || irq != READ_ONCE(key_irq) ||
+	    READ_ONCE(s2idle_state) != S2IDLE_STATE_ENTER)
+		return;
+	data = irq_get_irq_data(irq);
+	if (data && irqd_is_wakeup_armed(data))
+		cmpxchg(&edge_ns, 0ULL, ktime_get_boottime_ns());
+}
+
+static int ram_key_prepare_late(void)
+{
+	struct irq_data *data;
+
+	if (!attempts)
+		return 0;
+	if (!key_enabled || !key_irq)
+		return -ENXIO;
+	data = irq_get_irq_data(key_irq);
+	return data && irqd_is_wakeup_armed(data) ? 0 : -EBUSY;
+}
+
+static ssize_t shiba_ram_key_irq_show(struct kobject *kobj,
+				      struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(matched_irq));
+}
+static struct kobj_attribute key_irq_attr = __ATTR_RO(shiba_ram_key_irq);
+#endif
+
 static void wake_timeout(struct timer_list *timer)
 {
 	WRITE_ONCE(fire_ns, ktime_get_boottime_ns());
@@ -95,6 +167,19 @@ static void wake_timeout(struct timer_list *timer)
 
 static int ram_begin(void)
 {
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	/* Only PID 1 can run the control and the subsequent Power trial.
+	 * The human start signal is awaited between these two attempts.
+	 */
+	if (current->pid != 1 || attempts >= 2 || attempts != wakes ||
+	    key_irq || ktime_get_boottime_seconds() >= (attempts ? 200 : 12))
+		return -EBUSY;
+#else
+	/* The side key profile qualifies runtime IRQs while awake only. */
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_SIDE_KEYS))
+		return -EBUSY;
+#endif
+
 	/* The comparison never enters device PM, even on a stray suspend. */
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_WLAN_COMPARE) ||
 	    !ram_window_open() || attempts >= MAX_ATTEMPTS)
@@ -109,6 +194,8 @@ static int ram_begin(void)
  */
 static void ram_check(void)
 {
+	unsigned int timeout = WAKE_MS;
+
 	if (armed)
 		return;
 
@@ -116,12 +203,17 @@ static void ram_check(void)
 	attempts++;
 	entered = false;
 	fire_ns = 0;
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	if (attempts == 2)
+		timeout = POWER_MS;
+#endif
 	start_ns = ktime_get_boottime_ns();
-	mod_timer(&wake_timer, jiffies + msecs_to_jiffies(WAKE_MS));
+	mod_timer(&wake_timer, jiffies + msecs_to_jiffies(timeout));
 }
 
 static void ram_end(void)
 {
+	bool timer_wake;
 	u64 ms;
 
 	WRITE_ONCE(owner, NULL);
@@ -131,7 +223,26 @@ static void ram_end(void)
 	timer_delete_sync(&wake_timer);
 	armed = false;
 	ms = fire_ns >= start_ns ? div_u64(fire_ns - start_ns, NSEC_PER_MSEC) : 0;
-	if (entered && ms >= WAKE_MS - 100 && ms < WAKE_MS + 500)
+	timer_wake = entered && ms >= WAKE_MS - 100 && ms < WAKE_MS + 500;
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	timer_wake = timer_wake && attempts == 1 && !pm_wakeup_irq();
+	if (attempts == 2) {
+		unsigned int wake_irq = pm_wakeup_irq();
+		u64 edge = READ_ONCE(edge_ns);
+
+		entered = edge && edge >= start_ns;
+		if (entered)
+			ms = div_u64(edge - start_ns, NSEC_PER_MSEC);
+		if (entered && !fire_ns && !key_enabled && ms < POWER_MS &&
+		    key_irq && wake_irq == key_irq) {
+			WRITE_ONCE(matched_irq, key_irq);
+			WRITE_ONCE(wakes, 2);
+		}
+		pr_info("power irq=%u wake_irq=%u idle=%u fallback=%u\n",
+			key_irq, wake_irq, entered, !!fire_ns);
+	}
+#endif
+	if (timer_wake)
 		WRITE_ONCE(wakes, wakes + 1);
 
 	pr_info("attempt=%u entered=%u elapsed_ms=%llu wakes=%u\n",
@@ -140,17 +251,29 @@ static void ram_end(void)
 
 static const struct platform_s2idle_ops ram_ops = {
 	.begin = ram_begin,
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	.prepare_late = ram_key_prepare_late,
+#endif
 	.check = ram_check,
 	.end = ram_end,
 };
 
 static int __init shiba_ram_sleep_init(void)
 {
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	int ret;
+#endif
+
 	if (!of_machine_is_compatible("google,ZUMA SHIBA"))
 		return -ENODEV;
 
 	timer_setup(&wake_timer, wake_timeout, 0);
 	s2idle_set_ops(&ram_ops);
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	ret = sysfs_create_file(kernel_kobj, &key_irq_attr.attr);
+	if (ret)
+		return ret;
+#endif
 	return sysfs_create_file(kernel_kobj, &wakes_attr.attr);
 }
 late_initcall(shiba_ram_sleep_init);

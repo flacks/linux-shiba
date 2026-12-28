@@ -13,6 +13,8 @@
 #ifndef __PINCTRL_SAMSUNG_H
 #define __PINCTRL_SAMSUNG_H
 
+#include <linux/device.h>
+#include <linux/of.h>
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/pinctrl/pinmux.h>
 #include <linux/pinctrl/pinconf.h>
@@ -342,6 +344,25 @@ struct samsung_pinctrl_drv_data {
 	void (*suspend)(struct samsung_pin_bank *bank);
 	void (*resume)(struct samsung_pin_bank *bank);
 };
+
+/* Only ALIVE has the three per-pin IRQs used by Shiba's gpio-keys. */
+static inline bool shiba_ram_keys_ctrl(struct device *dev)
+{
+	return IS_ENABLED(CONFIG_SHIBA_RAM_SIDE_KEYS) &&
+	       !strcmp(dev_name(dev), "154d0000.pinctrl") &&
+	       of_device_is_compatible(dev->of_node, "google,zuma-pinctrl");
+}
+
+static inline u32 shiba_ram_key_mask(struct samsung_pin_bank *bank)
+{
+	if (!shiba_ram_keys_ctrl(bank->drvdata->dev) || bank->eint_type != EINT_TYPE_WKUP)
+		return 0;
+	if (!strcmp(bank->name, "gpa4") && bank->nr_pins == 2)
+		return BIT(0) | BIT(1);
+	if (!strcmp(bank->name, "gpa6") && bank->nr_pins == 6)
+		return BIT(2);
+	return 0;
+}
 
 /**
  * struct samsung_pinctrl_of_match_data: OF match device specific configuration data.

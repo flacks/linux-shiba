@@ -6,6 +6,12 @@
 #include <linux/stddef.h>
 #include <linux/types.h>
 
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+int shiba_ram_key_set_wake(unsigned int irq, bool on);
+void shiba_ram_key_edge(unsigned int irq);
+bool shiba_ram_key_resume(void);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
 bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
 #elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)

@@ -28,6 +28,7 @@
 #include <linux/err.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/soc/samsung/exynos-regs-pmu.h>
+#include <linux/soc/samsung/shiba.h>
 
 #include "pinctrl-samsung.h"
 #include "pinctrl-exynos.h"
@@ -320,6 +321,10 @@ static int exynos_eint_irq_map(struct irq_domain *h, unsigned int virq,
 					irq_hw_number_t hw)
 {
 	struct samsung_pin_bank *b = h->host_data;
+
+	if (shiba_ram_keys_ctrl(b->drvdata->dev) &&
+	    (hw >= b->nr_pins || !(shiba_ram_key_mask(b) & BIT(hw))))
+		return -EPERM;
 
 	irq_set_chip_data(virq, b);
 	irq_set_chip_and_handler(virq, &b->irq_chip->chip,
@@ -674,10 +679,28 @@ static const struct exynos_irq_chip gs101_wkup_irq_chip __initconst = {
 };
 
 #ifdef CONFIG_PINCTRL_ZUMA
-/* Runtime IRQs only: no wake-mask callback or PMU register writes. */
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+static int zuma_ram_key_wake(struct irq_data *irqd, unsigned int on)
+{
+	struct samsung_pin_bank *bank = irq_data_get_irq_chip_data(irqd);
+
+	if (irqd->hwirq || !(shiba_ram_key_mask(bank) & BIT(0)) ||
+	    strcmp(bank->name, "gpa4"))
+		return -EINVAL;
+
+	return shiba_ram_key_set_wake(irqd->irq, on);
+}
+#endif
+
+/* The isolated s2idle test uses IRQ core bookkeeping only. Never
+ * program the generic Exynos wake masks on Zuma.
+ */
 static const struct exynos_irq_chip zuma_irq_chip __initconst = {
 	.chip = {
 		.name = "zuma_irq_chip",
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+		.irq_set_wake = zuma_ram_key_wake,
+#endif
 		.irq_unmask = exynos_irq_unmask,
 		.irq_mask = exynos_irq_mask,
 		.irq_ack = exynos_irq_ack,
@@ -725,6 +748,11 @@ static void exynos_irq_eint0_15(struct irq_desc *desc)
 
 	chained_irq_enter(chip, desc);
 
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	/* Sample before the child IRQ can take the CPUs out of idle. */
+	if (!eintd->irq && !strcmp(bank->name, "gpa4"))
+		shiba_ram_key_edge(irq_find_mapping(bank->irq_domain, 0));
+#endif
 	generic_handle_domain_irq(bank->irq_domain, eintd->irq);
 
 	chained_irq_exit(chip, desc);
@@ -817,6 +845,14 @@ static int __init exynos_eint_wkup_init_match(struct samsung_pinctrl_drv_data *d
 		if (bank->eint_type != EINT_TYPE_WKUP)
 			continue;
 
+		/* The RAM key test needs only the three dedicated parents.
+		 * Never fall back to a shared demultiplexer for a missing route.
+		 */
+		if (shiba_ram_keys_ctrl(dev) &&
+		    (!shiba_ram_key_mask(bank) ||
+		     !fwnode_property_present(bank->fwnode, "interrupts")))
+			continue;
+
 		bank->irq_chip = devm_kmemdup(dev, irq_chip, sizeof(*irq_chip),
 					      GFP_KERNEL);
 		if (!bank->irq_chip)
@@ -846,6 +882,8 @@ static int __init exynos_eint_wkup_init_match(struct samsung_pinctrl_drv_data *d
 			return -ENOMEM;
 
 		for (idx = 0; idx < bank->nr_pins; ++idx) {
+			if (shiba_ram_keys_ctrl(dev) && !(shiba_ram_key_mask(bank) & BIT(idx)))
+				continue;
 			irq = irq_of_parse_and_map(to_of_node(bank->fwnode), idx);
 			if (!irq) {
 				dev_err(dev, "irq number for eint-%s-%d not found\n",

@@ -37,7 +37,7 @@
 /* maximum number of the memory resources */
 #define	SAMSUNG_PINCTRL_NUM_RESOURCES	2
 
-/* The RAM tests use restricted GPIO callbacks and no external interrupts. */
+/* RAM tests restrict GPIO callbacks and normally skip external interrupts. */
 static bool samsung_zuma_ram_test(struct device *dev)
 {
 	return IS_ENABLED(CONFIG_SHIBA_RAM_S2IDLE_TEST) &&
@@ -196,6 +196,17 @@ static int samsung_dt_subnode_to_map(struct samsung_pinctrl_drv_data *drvdata,
 	struct property *prop;
 	const char *group;
 	bool has_func = false;
+
+	/* Keep inherited pad settings. gpio-keys requests input, then the
+	 * IRQ chip selects EINT. No general pinmux or pinconf grant is needed.
+	 */
+	if (shiba_ram_keys_ctrl(drvdata->dev) &&
+	    of_property_count_strings(np, "samsung,pins") == 1 &&
+	    !of_property_read_string(np, "samsung,pins", &group) &&
+	    ((of_node_name_eq(np, "key-power") && !strcmp(group, "gpa4-0")) ||
+	     (of_node_name_eq(np, "key-voldown") && !strcmp(group, "gpa4-1")) ||
+	     (of_node_name_eq(np, "key-volup") && !strcmp(group, "gpa6-2"))))
+		return 0;
 
 	ret = of_property_read_u32(np, "samsung,pin-function", &val);
 	if (!ret)
@@ -1330,12 +1341,25 @@ static bool shiba_ram_vcc(struct gpio_chip *gc, unsigned int offset)
 	       !strcmp(gc->label, "gpp0") && gc->ngpio == 5 && offset == 1;
 }
 
+static bool shiba_ram_key(struct gpio_chip *gc, unsigned int offset)
+{
+	return IS_ENABLED(CONFIG_SHIBA_RAM_SIDE_KEYS) && offset < gc->ngpio &&
+	       (shiba_ram_key_mask(gpiochip_get_data(gc)) & BIT(offset));
+}
+
 static int samsung_gpio_ram_request(struct gpio_chip *gc, unsigned int offset)
 {
 	/* Fixed regulators treat -EBUSY as a shared line. */
-	if (!shiba_ram_vcc(gc, offset))
+	if (!shiba_ram_vcc(gc, offset) && !shiba_ram_key(gc, offset))
 		return -EPERM;
 	return gpiochip_generic_request(gc, offset);
+}
+
+static int samsung_gpio_ram_key_input(struct gpio_chip *gc, unsigned int offset)
+{
+	if (!shiba_ram_key(gc, offset))
+		return -EPERM;
+	return samsung_gpio_direction_input(gc, offset);
 }
 
 static int samsung_gpio_ram_high(struct gpio_chip *gc, unsigned int offset, int value)
@@ -1379,6 +1403,8 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 			gc->direction_output = samsung_gpio_ram_high;
 			gc->set = samsung_gpio_ram_high;
 			gc->set_config = NULL;
+			if (shiba_ram_key_mask(bank))
+				gc->direction_input = samsung_gpio_ram_key_input;
 			if (shiba_ram_wlan_bank(bank)) {
 				gc->request = shiba_ram_wlan_request;
 				gc->direction_input = shiba_ram_wlan_input;
@@ -1610,7 +1636,7 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 
 	if (!providers_only && ctrl->eint_gpio_init)
 		ctrl->eint_gpio_init(drvdata);
-	if (!providers_only && ctrl->eint_wkup_init)
+	if ((!providers_only || shiba_ram_keys_ctrl(dev)) && ctrl->eint_wkup_init)
 		ctrl->eint_wkup_init(drvdata);
 
 	if (ctrl->pud_value_init)

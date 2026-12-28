@@ -33,8 +33,29 @@ config PINCTRL_ZUMA
 	  This bring-up driver preserves firmware interrupt filtering and does
 	  not implement wake masks or pad retention. Only the isolated Shiba
 	  timer test may enable system sleep. It registers the providers
-	  without interrupts. Only its storage profile uses the two UFS
+	  without interrupts unless the side key test below is selected.
+	  Only its storage profile uses the two UFS
 	  pin groups and allows the VCC enable GPIO to be driven high.
+
+config SHIBA_RAM_SIDE_KEYS
+	bool "Shiba RAM-only side key input test"
+	depends on PINCTRL_ZUMA && SHIBA_RAM_S2IDLE_TEST && SHIBA_WDT_CORE_HANDOFF
+	depends on KEYBOARD_GPIO=y && INPUT_EVDEV=y
+	depends on !BLOCK && !NET && !PCI && !REGULATOR && !GPIO_CDEV && !GPIO_SYSFS
+	help
+	  Test the stock Power and volume keys with the serial RAM image.
+	  Allow only the three ALIVE GPIO inputs and their runtime interrupts.
+	  Reject suspend unless the Power wake test is selected. No wake mask
+	  or pad retention is programmed. Leave off in regular sleep profiles.
+
+config SHIBA_RAM_KEY_WAKE
+	bool "Shiba RAM-only Power wake from suspend-to-idle"
+	depends on SHIBA_RAM_SIDE_KEYS
+	help
+	  Allow one timer control followed by one Power wake attempt. Keep
+	  the inherited ALIVE interrupt route. The second attempt has a
+	  22-second fallback timer and counts only a matching wake IRQ.
+	  Use only with the matching serial RAM init and its live watchdog.
 
 config PINCTRL_S3C64XX
 	bool "Samsung S3C64XX SoC pinctrl driver"

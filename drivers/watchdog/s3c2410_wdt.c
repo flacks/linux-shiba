@@ -1153,6 +1153,15 @@ static int s3c2410wdt_zuma_sleep(struct s3c2410_wdt *wdt, bool resume)
 	left = s3c2410wdt_zuma_timeleft(wdd);
 	dev_info(wdt->dev, "shiba-cl0: %s left=%u\n",
 		 resume ? "resume" : "suspend", left);
+#ifdef CONFIG_SHIBA_RAM_KEY_WAKE
+	/* Require a fresh PID 1 feed before each freeze. Only the Power
+	 * attempt can spend 22 seconds waiting for an external interrupt.
+	 */
+	if (!resume)
+		return left >= 55 && left <= 60 ? 0 : -ETIME;
+	if (shiba_ram_key_resume())
+		return left >= 30 && left <= 60 ? 0 : -ETIME;
+#endif
 	return left >= 45 && left <= 60 ? 0 : -ETIME;
 }
 

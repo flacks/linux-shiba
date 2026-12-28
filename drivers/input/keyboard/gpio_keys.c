@@ -823,6 +823,19 @@ gpio_keys_get_devtree_pdata(struct device *dev)
 		fwnode_property_read_u32(child, "wakeup-event-action",
 					 &button->wakeup_event_action);
 
+		/* Retain both runtime edges. Only Power may arm the existing
+		 * GPIO interrupt in the isolated Shiba s2idle test.
+		 */
+		if (IS_ENABLED(CONFIG_SHIBA_RAM_KEY_WAKE) &&
+		    of_machine_is_compatible("google,ZUMA SHIBA") &&
+		    of_node_name_eq(dev->of_node, "gpio_keys")) {
+			if (button->wakeirq)
+				return ERR_PTR(-EINVAL);
+			if (button->code != KEY_POWER)
+				button->wakeup = 0;
+			button->wakeup_event_action = EV_ACT_ANY;
+		}
+
 		button->can_disable =
 			fwnode_property_read_bool(child, "linux,can-disable");
 
