@@ -43,8 +43,8 @@ obj-$(CONFIG_SHIBA_PMIC_LDO19_REWRITE) += shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_USB_RECONNECT) += shiba-tcpm.o
 obj-$(CONFIG_SHIBA_USB_HANDOFF) += shiba-usb-handoff.o
 obj-$(CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT) += shiba-wlan-pcie-snapshot.o
-# UFS needs the secure PMU fixup before platform population. In the RAM
-# storage profile the watchdog provides it, otherwise USB runs first.
+# UFS needs the secure PMU fixup before platform population. USB runs
+# first when present. On serial-only boots the watchdog provides it.
 ifdef CONFIG_SHIBA_RAM_UFS_TEST
 obj-$(CONFIG_SHIBA_WDT_CORE_HANDOFF) += shiba-watchdog-core.o
 obj-$(CONFIG_SHIBA_UFS_HANDOFF) += shiba-ufs-handoff.o

@@ -1233,6 +1233,10 @@ struct dwc3 {
 
 	struct usb_gadget	*gadget;
 	struct usb_gadget_driver *gadget_driver;
+#ifdef CONFIG_SHIBA_RAM_USB_UDC
+	unsigned int		shiba_cycles;
+	bool			shiba_suspended;
+#endif
 
 	const struct dwc3_glue_ops	*glue_ops;
 

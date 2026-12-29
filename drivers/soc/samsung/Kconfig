@@ -10,7 +10,9 @@ if SOC_SAMSUNG
 config SHIBA_USB_HANDOFF
 	bool "Shiba inherited-state USB peripheral experiment"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
-	depends on !PM_SLEEP && !CPU_IDLE && !HOTPLUG_CPU
+	depends on !CPU_IDLE
+	depends on (!PM_SLEEP && !HOTPLUG_CPU) || (SHIBA_RAM_USB_UDC && \
+		   SHIBA_RAM_UFS_DEVICE_SLEEP && SHIBA_WDT_CORE_HANDOFF)
 	depends on (SHIBA_BOOT_WDT_HANDOFF || SHIBA_WDT_CORE_HANDOFF) && !MODULES
 	# The handoff drivers do their own register work and never use the ACPM
 	# mailbox or its protocol; coexistence is required for PMIC regulators.
@@ -1057,13 +1059,26 @@ config SHIBA_RAM_WLAN_ATTACH
 	  driver exercises bus attach and MSI setup, then backs out of
 	  probe before firmware loading or endpoint bus mastering.
 
+config SHIBA_RAM_USB_UDC
+	bool "Allow an idle DWC3 peripheral in the Shiba RAM sleep test"
+	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !NET && !PCI
+	depends on USB_SUPPORT && USB_GADGET=y && !USB && USB_DWC3_GADGET=y
+	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y
+	depends on !USB_CONFIGFS && !USB_LIBCOMPOSITE && !USB_ROLE_SWITCH && !TYPEC
+	help
+	  Exercise DWC3 system PM with no function driver attached. Keep
+	  the high-speed USB device controller in peripheral mode while
+	  checking the read-only UFS device and the serial watchdog.
+	  Only for the isolated RAM init with the USB handoff enabled.
+
 config SHIBA_RAM_S2IDLE_SUPPORTED
 	def_bool y
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on INITRAMFS_FORCE && SYSFS
 	depends on SUSPEND_FREEZER && PM_SLEEP_DEBUG && !HIBERNATION
 	depends on (!BLOCK || SHIBA_RAM_UFS_SUPPORTED)
-	depends on (!(PCI || NET) || SHIBA_RAM_WLAN_PROFILE) && !USB_SUPPORT && !MODULES
+	depends on (!(PCI || NET) || SHIBA_RAM_WLAN_PROFILE) && !MODULES
+	depends on !USB_SUPPORT || SHIBA_RAM_USB_UDC
 	depends on !CPU_IDLE && !PM_AUTOSLEEP
 
 config SHIBA_RAM_UFS_SUPPORTED

@@ -43,6 +43,9 @@
 #include "io.h"
 
 #include "debug.h"
+#ifdef CONFIG_SHIBA_RAM_USB_UDC
+#include "shiba-ram.h"
+#endif
 #include "../host/xhci-ext-caps.h"
 
 #define DWC3_DEFAULT_AUTOSUSPEND_DELAY	5000 /* ms */
@@ -2491,6 +2494,13 @@ static int dwc3_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_SHIBA_RAM_USB_UDC
+	if (!dwc3_shiba_idle(dwc)) {
+		dwc3_core_remove(dwc);
+		return dev_err_probe(&pdev->dev, -EINVAL, "unexpected RAM test UDC state\n");
+	}
+	pr_info("shiba-ram-usb: ready\n");
+#endif
 	if (IS_ENABLED(CONFIG_SHIBA_USB_RECONNECT) &&
 	    of_device_is_compatible(pdev->dev.of_node, "google,shiba-dwc3-handoff") &&
 	    device_property_read_bool(&pdev->dev, "usb-role-switch")) {
@@ -2895,12 +2905,20 @@ EXPORT_SYMBOL_GPL(dwc3_pm_prepare);
 
 static int dwc3_plat_suspend(struct device *dev)
 {
+#ifdef CONFIG_SHIBA_RAM_USB_UDC
+	return dwc3_shiba_suspend(dev_get_drvdata(dev));
+#else
 	return dwc3_pm_suspend(dev_get_drvdata(dev));
+#endif
 }
 
 static int dwc3_plat_resume(struct device *dev)
 {
+#ifdef CONFIG_SHIBA_RAM_USB_UDC
+	return dwc3_shiba_resume(dev_get_drvdata(dev));
+#else
 	return dwc3_pm_resume(dev_get_drvdata(dev));
+#endif
 }
 
 static void dwc3_plat_complete(struct device *dev)
