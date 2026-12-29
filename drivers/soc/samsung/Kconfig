@@ -11,7 +11,8 @@ config SHIBA_USB_HANDOFF
 	bool "Shiba inherited-state USB peripheral experiment"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
 	depends on !CPU_IDLE
-	depends on (!PM_SLEEP && !HOTPLUG_CPU) || (SHIBA_RAM_USB_UDC && \
+	depends on ((!PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST) && !HOTPLUG_CPU) || \
+		   (SHIBA_RAM_USB_UDC && \
 		   SHIBA_RAM_UFS_DEVICE_SLEEP && SHIBA_WDT_CORE_HANDOFF)
 	depends on (SHIBA_BOOT_WDT_HANDOFF || SHIBA_WDT_CORE_HANDOFF) && !MODULES
 	# The handoff drivers do their own register work and never use the ACPM
@@ -408,7 +409,7 @@ config SHIBA_PHOSH_FREEZER_TEST
 	depends on SHIBA_WLAN_CLIENT && !SHIBA_WLAN_CLIENT_PREFLIGHT && !SHIBA_WLAN_AWAKE_TEST
 	depends on SHIBA_DEVELOPMENT_UNLOCK && SHIBA_UFS_ROOT_WRITE && !SHIBA_SLOT_CONFIRM
 	depends on SHIBA_USB_RECONNECT && SHIBA_BOOTLOADER_REBOOT && !MODULES
-	depends on PM && !PM_SLEEP && !HOTPLUG_CPU && !CGROUP_FREEZER
+	depends on PM && (!PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST) && !HOTPLUG_CPU && !CGROUP_FREEZER
 	select FREEZER
 	help
 	  Test the userspace and kernel freezers once on a temporary USB
@@ -609,7 +610,7 @@ config SHIBA_HSI0_CLOCK_SNAPSHOT
 config SHIBA_HSI2C11_ADAPTER
 	bool "Shiba HSI2C11 adapter-only qualification"
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
-	depends on !PM_SLEEP || SHIBA_RAM_USB_TCPM
+	depends on !PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST || SHIBA_RAM_USB_TCPM
 	depends on SHIBA_PERIC1_INHERITED_CLOCKS && I2C_EXYNOS5=y
 	depends on !I2C_CHARDEV && !SHIBA_HSI2C11_SNAPSHOT
 	select OF_DYNAMIC
@@ -709,7 +710,7 @@ config SHIBA_DISPLAY_HANDOFF_PROBE
 	bool "Read-only Shiba display handoff probe" if !SHIBA_RAM_DISPLAY
 	default y if SHIBA_RAM_DISPLAY
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
-	depends on !PM_SLEEP || SHIBA_RAM_DISPLAY
+	depends on !PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST || SHIBA_RAM_DISPLAY
 	depends on !FB
 	help
 	  Read two allowlisted samples of the inherited DPP0 scanout address,
@@ -881,7 +882,7 @@ config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST
 	default y if SHIBA_RAM_SPI_HOST
 	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
-	depends on !PM_SLEEP || SHIBA_RAM_SPI_HOST
+	depends on !PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST || SHIBA_RAM_SPI_HOST
 	depends on SPI_S3C64XX=y
 	select OF_DYNAMIC
 	select EXYNOS_USI
@@ -1215,7 +1216,8 @@ config SHIBA_WDT_CORE_HANDOFF
 	depends on WATCHDOG_OPEN_TIMEOUT > 0
 	depends on COMMON_CLK
 	depends on !CPU_IDLE && !MODULES
-	depends on (!PM_SLEEP && !HOTPLUG_CPU) || SHIBA_RAM_S2IDLE_SUPPORTED
+	depends on ((!PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST) && !HOTPLUG_CPU) || \
+		   SHIBA_RAM_S2IDLE_SUPPORTED
 	depends on !SHIBA_BOOT_WDT_HANDOFF && !SHIBA_BOOT_WDT_DIAGNOSTICS
 	select OF_DYNAMIC
 	select EXYNOS_PMU
@@ -1239,7 +1241,7 @@ config SHIBA_WDT_DIAGNOSTICS
 
 config SHIBA_UFS_TEST_SUPPORTED
 	def_bool y
-	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && (!PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST)
 	depends on SHIBA_USB_HANDOFF
 	depends on SHIBA_BOOT_WDT_HANDOFF || SHIBA_WDT_CORE_HANDOFF
 	depends on SCSI_UFS_EXYNOS=y && PHY_SAMSUNG_UFS=y && BLK_DEV_SD=y

@@ -949,6 +949,14 @@ static int gpio_keys_probe(struct platform_device *pdev)
 		return error;
 	}
 
+	/* The temporary DPM test has no Zuma wake IRQ implementation. */
+	if (wakeup && IS_ENABLED(CONFIG_SHIBA_PHOSH_PREPARE_TEST) &&
+	    of_machine_is_compatible("google,ZUMA SHIBA") &&
+	    of_node_name_eq(dev->of_node, "gpio_keys")) {
+		dev_info(dev, "Shiba side keys active without system wake\n");
+		wakeup = 0;
+	}
+
 	device_init_wakeup(dev, wakeup);
 
 	return 0;

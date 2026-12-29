@@ -31,6 +31,7 @@
 #include <linux/sysctl.h>
 #include <linux/async.h>
 #include <linux/suspend.h>
+#include <linux/freezer.h>
 #include <trace/events/power.h>
 #include <linux/cpufreq.h>
 #include <linux/devfreq.h>
@@ -64,6 +65,15 @@ static LIST_HEAD(dpm_noirq_list);
 
 static DEFINE_MUTEX(dpm_list_mtx);
 static pm_message_t pm_transition;
+
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+/* Only one transition can run under system_transition_mutex. */
+static struct {
+	unsigned long deadline;
+	unsigned int prepared, completed;
+	unsigned int prepare_calls, complete_calls;
+} shiba_dpm;
+#endif
 
 static DEFINE_MUTEX(async_wip_mtx);
 static int async_error;
@@ -1308,6 +1318,9 @@ static void device_complete(struct device *dev, pm_message_t state)
 
 	if (callback) {
 		pm_dev_dbg(dev, state, info);
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+		shiba_dpm.complete_calls++;
+#endif
 		callback(dev);
 	}
 
@@ -1345,6 +1358,9 @@ void dpm_complete(pm_message_t state)
 
 		trace_device_pm_callback_start(dev, "", state.event);
 		device_complete(dev, state);
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+		shiba_dpm.completed++;
+#endif
 		trace_device_pm_callback_end(dev, 0);
 
 		put_device(dev);
@@ -2220,7 +2236,15 @@ static int device_prepare(struct device *dev, pm_message_t state)
 	if (dev->power.syscore)
 		return 0;
 
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+	if (!device_trylock(dev)) {
+		pm_runtime_unblock(dev);
+		pm_runtime_put(dev);
+		return -EBUSY;
+	}
+#else
 	device_lock(dev);
+#endif
 
 	dev->power.wakeup_path = false;
 	dev->power.out_band_wakeup = false;
@@ -2240,8 +2264,12 @@ static int device_prepare(struct device *dev, pm_message_t state)
 	if (!callback && dev->driver && dev->driver->pm)
 		callback = dev->driver->pm->prepare;
 
-	if (callback)
+	if (callback) {
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+		shiba_dpm.prepare_calls++;
+#endif
 		ret = callback(dev);
+	}
 
 unlock:
 	device_unlock(dev);
@@ -2307,6 +2335,12 @@ int dpm_prepare(pm_message_t state)
 	while (!list_empty(&dpm_list) && !error) {
 		struct device *dev = to_device(dpm_list.next);
 
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+		if (time_after_eq(jiffies, shiba_dpm.deadline)) {
+			error = -ETIMEDOUT;
+			break;
+		}
+#endif
 		get_device(dev);
 
 		mutex_unlock(&dpm_list_mtx);
@@ -2318,10 +2352,13 @@ int dpm_prepare(pm_message_t state)
 		mutex_lock(&dpm_list_mtx);
 
 		if (!error) {
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+			shiba_dpm.prepared++;
+#endif
 			dev->power.is_prepared = true;
 			if (!list_empty(&dev->power.entry))
 				list_move_tail(&dev->power.entry, &dpm_prepared_list);
-		} else if (error == -EAGAIN) {
+		} else if (error == -EAGAIN && !IS_ENABLED(CONFIG_SHIBA_PHOSH_PREPARE_TEST)) {
 			error = 0;
 		} else {
 			dev_info(dev, "not prepared for power transition: code %d\n",
@@ -2338,6 +2375,48 @@ int dpm_prepare(pm_message_t state)
 	trace_suspend_resume(TPS("dpm_prepare"), state.event, false);
 	return error;
 }
+
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+#if !defined(CONFIG_SHIBA_PHOSH_SCSI_TEST) || defined(CONFIG_SUSPEND) || \
+	defined(CONFIG_HIBERNATE_CALLBACKS) || defined(CONFIG_HOTPLUG_CPU)
+#error "Shiba device preparation requires the isolated handheld SCSI test"
+#endif
+
+/*
+ * Check the live UFS driver's reference across the PM core transition.
+ * No driver or queue locks may be held when blocking probes. The deadline
+ * limits the walk between callbacks, not the duration of a callback.
+ */
+int shiba_dpm_rehearse(struct device *host, const bool *held)
+{
+	int ret;
+
+	lockdep_assert_held(&system_transition_mutex);
+	if (!pm_freezing || !pm_nosig_freezing || !mutex_is_locked(&system_transition_mutex) ||
+	    READ_ONCE(*held) || host->power.is_prepared)
+		return -EBUSY;
+
+	memset(&shiba_dpm, 0, sizeof(shiba_dpm));
+	shiba_dpm.deadline = jiffies + msecs_to_jiffies(2000);
+	ret = dpm_prepare(PMSG_SUSPEND);
+	if (!ret && (!host->power.is_prepared || !READ_ONCE(*held)))
+		ret = -EIO;
+
+	/* Restore probing, thermal control and every partial success. */
+	dpm_complete(PMSG_RESUME);
+	if (ret)
+		return ret;
+	if (host->power.is_prepared || READ_ONCE(*held) ||
+	    shiba_dpm.prepared != shiba_dpm.completed || !shiba_dpm.prepare_calls ||
+	    !shiba_dpm.complete_calls || time_after_eq(jiffies, shiba_dpm.deadline))
+		return -EIO;
+
+	pr_info("shiba-dpm: prepared=%u completed=%u prepare_calls=%u complete_calls=%u\n",
+		shiba_dpm.prepared, shiba_dpm.completed,
+		shiba_dpm.prepare_calls, shiba_dpm.complete_calls);
+	return 0;
+}
+#endif
 
 /**
  * dpm_suspend_start - Prepare devices for PM transition and suspend them.

@@ -828,6 +828,9 @@ extern int dpm_suspend_noirq(pm_message_t state);
 extern int dpm_suspend_late(pm_message_t state);
 extern int dpm_suspend(pm_message_t state);
 extern int dpm_prepare(pm_message_t state);
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+int shiba_dpm_rehearse(struct device *host, const bool *held);
+#endif
 
 extern void __suspend_report_result(const char *function, struct device *dev, void *fn, int ret);
 

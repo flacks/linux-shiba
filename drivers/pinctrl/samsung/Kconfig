@@ -26,8 +26,8 @@ config PINCTRL_EXYNOS_ARM64
 config PINCTRL_ZUMA
 	bool "Google Zuma runtime pinctrl bring-up support"
 	depends on PINCTRL_EXYNOS_ARM64
-	depends on !PM_SLEEP || (SHIBA_RAM_S2IDLE_TEST && SHIBA_WDT_CORE_HANDOFF)
-	depends on !PM_SLEEP || !REGULATOR_FIXED_VOLTAGE || SHIBA_RAM_UFS_SUPPORTED
+	depends on !PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST || (SHIBA_RAM_S2IDLE_TEST && SHIBA_WDT_CORE_HANDOFF)
+	depends on !PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST || !REGULATOR_FIXED_VOLTAGE || SHIBA_RAM_UFS_SUPPORTED
 	help
 	  Enable pinmux, GPIO and runtime external interrupts on Google Zuma.
 	  This bring-up driver preserves firmware interrupt filtering and does

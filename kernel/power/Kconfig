@@ -137,16 +137,26 @@ config PM_STD_PARTITION
 	  suspended image to. It will simply pick the first available swap
 	  device.
 
+config SHIBA_PHOSH_PREPARE_TEST
+	bool "Shiba USB-only device PM preparation test"
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !MODULES
+	depends on !SUSPEND && !HIBERNATE_CALLBACKS
+	help
+	  Include the device PM core without exposing any system sleep
+	  states or enabling CPU hotplug. Only use on the temporary
+	  Shiba Phosh SCSI image with a working recovery path. This
+	  test calls prepare and complete without suspending devices.
+
 config PM_SLEEP
 	def_bool y
-	depends on SUSPEND || HIBERNATE_CALLBACKS
+	depends on SUSPEND || HIBERNATE_CALLBACKS || SHIBA_PHOSH_PREPARE_TEST
 	select PM
 
 config PM_SLEEP_SMP
 	def_bool y
 	depends on SMP
 	depends on ARCH_SUSPEND_POSSIBLE || ARCH_HIBERNATION_POSSIBLE
-	depends on PM_SLEEP
+	depends on PM_SLEEP && !SHIBA_PHOSH_PREPARE_TEST
 	select HOTPLUG_CPU
 
 config PM_SLEEP_SMP_NONZERO_CPU

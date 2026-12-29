@@ -357,6 +357,15 @@ int shiba_ufs_check_freeze(void)
 		return -EBUSY;
 	}
 
+#ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+	/* No UFS locks held. Include PM preparation in the command count. */
+	struct ufs_hba *hba = dev_get_drvdata(dev);
+
+	if (!hba || shiba_dpm_rehearse(dev, &hba->complete_put)) {
+		pr_info("shiba-ufs: PM preparation or completion failed\n");
+		return -EBUSY;
+	}
+#endif
 	if (shiba_ufs_drain(dev, &first)) {
 		pr_info("shiba-ufs: queue drain or release not verified\n");
 		return -EBUSY;

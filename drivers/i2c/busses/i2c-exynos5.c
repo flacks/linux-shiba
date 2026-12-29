@@ -1051,7 +1051,8 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 	if (!shiba_hsi2c11_adapter_ready() ||
 	    !of_machine_is_compatible("google,ZUMA SHIBA") ||
 	    (IS_ENABLED(CONFIG_PM_SLEEP) &&
-	     !(IS_ENABLED(CONFIG_SHIBA_RAM_USB_TCPM) &&
+	     !((IS_ENABLED(CONFIG_SHIBA_RAM_USB_TCPM) ||
+		IS_ENABLED(CONFIG_SHIBA_PHOSH_PREPARE_TEST)) &&
 	       IS_ENABLED(CONFIG_SHIBA_HSI2C11_TRANSFERS) &&
 	       IS_ENABLED(CONFIG_SHIBA_USB_RECONNECT))) ||
 	    IS_ENABLED(CONFIG_I2C_CHARDEV) ||
