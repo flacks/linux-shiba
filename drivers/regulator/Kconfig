@@ -1464,8 +1464,9 @@ config REGULATOR_S2MPA01
 config REGULATOR_S2MPG14
 	tristate "Samsung S2MPG14 LDO regulators"
 	depends on MFD_SEC_ACPM && OF
+	depends on !SHIBA_RAM_ACPM_MFD || SHIBA_RAM_TOUCH_RAILS
 	help
-	  Support the S2MPG14 LDO8M, LDO9M and LDO19M regulators through
+	  Support S2MPG14 LDO4M, LDO8M, LDO9M, LDO19M and LDO25M through
 	  ACPM firmware scalar and masked-update operations. Only regulators
 	  declared in device tree are registered.
 	  Other outputs and external control selection are not supported.

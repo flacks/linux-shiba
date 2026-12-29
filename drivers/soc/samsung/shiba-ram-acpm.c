@@ -106,7 +106,11 @@ static struct attribute *shiba_ram_acpm_attrs[] = {
 };
 ATTRIBUTE_GROUPS(shiba_ram_acpm);
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+int shiba_ram_acpm_provider_probe(struct platform_device *pdev)
+#else
 static int shiba_ram_acpm_probe(struct platform_device *pdev)
+#endif
 {
 	struct device_node *bus __free(device_node) =
 		of_find_node_by_path("/acpm_mfd_bus@15500000");
@@ -163,9 +167,14 @@ static int shiba_ram_acpm_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(test->handle), "ACPM unavailable\n");
 #endif
 	platform_set_drvdata(pdev, test);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+	return devm_device_add_group(dev, shiba_ram_acpm_groups[0]);
+#else
 	return 0;
+#endif
 }
 
+#ifndef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
 #ifndef CONFIG_SHIBA_RAM_ACPM_MFD
 static const struct of_device_id shiba_ram_acpm_match[] = {
 	{ .compatible = "google,i2c-acpm" },
@@ -187,3 +196,4 @@ static struct platform_driver shiba_ram_acpm_driver = {
 	},
 };
 builtin_platform_driver(shiba_ram_acpm_driver);
+#endif

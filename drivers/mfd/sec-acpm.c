@@ -448,6 +448,13 @@ static bool sec_pmic_acpm_bus_accessible(struct sec_pmic_acpm_bus_context *ctx,
 	const struct regmap_config *cfg = ctx->access_config;
 	const struct regmap_access_table *table;
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+	/* The firmware UPDATE operation bypasses regmap's write checks. */
+	if (write) {
+		pr_err("shiba-ram-acpm: blocked PMIC write\n");
+		return false;
+	}
+#endif
 	if (!cfg)
 		return true;
 	if (reg > cfg->max_register)

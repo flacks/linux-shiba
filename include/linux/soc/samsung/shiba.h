@@ -16,6 +16,11 @@ bool shiba_ram_key_resume(void);
 bool shiba_ram_acpm_ready(unsigned int step);
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+struct platform_device;
+int shiba_ram_acpm_provider_probe(struct platform_device *pdev);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
 bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
 #elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)

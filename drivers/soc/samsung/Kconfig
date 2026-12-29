@@ -754,10 +754,10 @@ config SHIBA_RAM_ACPM_MFD
 	bool "Shiba RAM-only PMIC ID checks through the Samsung MFD"
 	depends on SHIBA_RAM_SPI_HOST && EXYNOS_ACPM_PROTOCOL=y
 	depends on I2C_SHIBA_ACPM && MFD_SEC_ACPM=y
-	depends on !EXYNOS_MBOX && !REGULATOR_S2MPG14
+	depends on !EXYNOS_MBOX
 	help
-	  Use the normal ACPM bus and PMIC parent on Shiba. Bind the RAM
-	  test to the regulator cell without registering any regulators.
+	  Use the normal ACPM bus and PMIC parent on Shiba. By default
+	  the RAM test owns the cell without registering any regulators.
 	  Read only the chip ID from the uncached common register map
 	  before suspend and after each of two timer wakes.
 
@@ -768,7 +768,11 @@ config SHIBA_RAM_TOUCH_RAILS
 	  Read the LDO4M and LDO25M control bytes through the S2MPG14
 	  PMIC register map after each successful chip ID check. Compare
 	  the programmed mode and voltage selector after both timer wakes.
-	  Keep the regulator and touchscreen drivers disabled.
+	  Leave the touchscreen disabled. If the S2MPG14 regulator driver
+	  is enabled, register only these two supplies and deny PMIC writes.
+
+config SHIBA_RAM_TOUCH_PROVIDER
+	def_bool SHIBA_RAM_TOUCH_RAILS && REGULATOR_S2MPG14
 
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST

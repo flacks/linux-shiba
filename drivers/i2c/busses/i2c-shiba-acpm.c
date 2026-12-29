@@ -43,7 +43,13 @@ static int shiba_acpm_filter_rails(struct device *dev, struct of_changeset *cs,
 		return 0;
 
 	for_each_available_child_of_node_scoped(regulators, rail) {
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+		int id = s2mpg14_regulator_id_from_node(rail, true);
+
+		if (id == S2MPG14_LDO4M || id == S2MPG14_LDO25M)
+#else
 		if (s2mpg14_regulator_id_from_node(rail, true) >= 0)
+#endif
 			continue;
 
 		dev_info(dev, "disabling unsupported regulator %pOF\n", rail);

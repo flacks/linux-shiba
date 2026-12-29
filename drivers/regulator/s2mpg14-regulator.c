@@ -9,7 +9,9 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/regulator/machine.h>
 #include <linux/regulator/of_regulator.h>
+#include <linux/soc/samsung/shiba.h>
 
 static const struct regulator_ops s2mpg14_ldo_ops = {
 	.list_voltage = regulator_list_voltage_linear,
@@ -62,6 +64,19 @@ static void s2mpg14_regulator_node_put(void *data)
 	of_node_put(data);
 }
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+/* Validate both constraints before the core can act on either supply. */
+static bool shiba_ram_supply(const struct regulator_config *config, int uv)
+{
+	const struct regulation_constraints *c;
+
+	if (!config->init_data)
+		return false;
+	c = &config->init_data->constraints;
+	return c->min_uV == uv && c->max_uV == uv && !c->boot_on && !c->always_on;
+}
+#endif
+
 static int s2mpg14_regulator_probe(struct platform_device *pdev)
 {
 	struct regulator_config config[ARRAY_SIZE(s2mpg14_regulators)] = {};
@@ -105,6 +120,11 @@ static int s2mpg14_regulator_probe(struct platform_device *pdev)
 	}
 	if (!count)
 		return -ENODEV;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+	if (!stock || count != 2 || !shiba_ram_supply(&config[S2MPG14_LDO4M], 3300000) ||
+	    !shiba_ram_supply(&config[S2MPG14_LDO25M], 1800000))
+		return -EINVAL;
+#endif
 
 	/* Register exactly the parsed set, retaining nodes until devres teardown. */
 	for (i = 0; i < ARRAY_SIZE(config); i++) {
@@ -114,9 +134,16 @@ static int s2mpg14_regulator_probe(struct platform_device *pdev)
 		if (IS_ERR(rdev))
 			return dev_err_probe(dev, PTR_ERR(rdev), "Failed to register %pOFn\n",
 					     config[i].of_node);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+		pr_info("shiba-ram-acpm: registered %pOFn\n", config[i].of_node);
+#endif
 	}
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+	return shiba_ram_acpm_provider_probe(pdev);
+#else
 	return 0;
+#endif
 }
 
 static const struct platform_device_id s2mpg14_regulator_id[] = {
@@ -127,6 +154,9 @@ MODULE_DEVICE_TABLE(platform, s2mpg14_regulator_id);
 
 static struct platform_driver s2mpg14_regulator_driver = {
 	.driver.name = "s2mpg14-regulator",
+#ifdef CONFIG_SHIBA_RAM_TOUCH_PROVIDER
+	.driver.suppress_bind_attrs = true,
+#endif
 	.probe = s2mpg14_regulator_probe,
 	.id_table = s2mpg14_regulator_id,
 };
