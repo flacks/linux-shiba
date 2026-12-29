@@ -364,6 +364,21 @@ static inline u32 shiba_ram_key_mask(struct samsung_pin_bank *bank)
 	return 0;
 }
 
+/* CUSTOM_ALIVE is separate from both the side keys and their wake policy. */
+static inline bool shiba_ram_touch_ctrl(struct device *dev)
+{
+	return IS_ENABLED(CONFIG_SHIBA_RAM_TOUCH_IRQ) &&
+	       !strcmp(dev_name(dev), "15060000.pinctrl") &&
+	       of_device_is_compatible(dev->of_node, "google,zuma-pinctrl");
+}
+
+static inline bool shiba_ram_touch_bank(struct samsung_pin_bank *bank)
+{
+	return shiba_ram_touch_ctrl(bank->drvdata->dev) &&
+	       bank->eint_type == EINT_TYPE_WKUP && bank->nr_pins == 1 &&
+	       !strcmp(bank->name, "gpn0");
+}
+
 /**
  * struct samsung_pinctrl_of_match_data: OF match device specific configuration data.
  * @ctrl: array of pin controller data.

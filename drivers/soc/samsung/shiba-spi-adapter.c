@@ -190,6 +190,32 @@ static int __init shiba_spi_add_touch(struct of_changeset *cs,
 	return ret;
 }
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IRQ
+static int __init shiba_spi_add_tap_irq(struct of_changeset *cs, struct device_node *node,
+					struct device_node *stock)
+{
+	struct device_node *bank __free(device_node) =
+		of_find_node_by_path("/pinctrl@15060000/gpn0");
+	u32 irq[4], cells, flags;
+
+	if (!of_device_is_available(bank) || !bank->phandle ||
+	    !of_property_present(bank, "interrupt-controller") ||
+	    !of_property_present(bank, "interrupts") ||
+	    of_property_read_u32(bank, "#interrupt-cells", &cells) || cells != 3 ||
+	    of_property_count_u32_elems(stock, "goodix,irq-gpio") != 3 ||
+	    of_property_read_u32_array(stock, "goodix,irq-gpio", irq, 3) ||
+	    irq[0] != bank->phandle || irq[1] != SHIBA_TOUCH_IRQ_PIN || irq[2] ||
+	    of_property_count_u32_elems(stock, "goodix,irq-flags") != 1 ||
+	    of_property_read_u32(stock, "goodix,irq-flags", &flags) ||
+	    flags != IRQ_TYPE_EDGE_FALLING)
+		return -EINVAL;
+	irq[2] = flags;
+	irq[3] = 0;
+	return of_changeset_add_prop_u32_array(cs, node, "interrupts-extended",
+					       irq, ARRAY_SIZE(irq));
+}
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
 /* Only the identity test needs the consumer on the SPI bus. */
 static int __init shiba_spi_add_consumer(struct of_changeset *cs,
@@ -262,6 +288,10 @@ static int __init shiba_spi_add_consumer(struct of_changeset *cs,
 		ret = of_changeset_add_prop_u32(cs, node, "spi-max-frequency", 6240000);
 	if (!ret)
 		ret = shiba_spi_add_touch_cs(cs, node, stock, true);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IRQ
+	if (!ret)
+		ret = shiba_spi_add_tap_irq(cs, node, stock);
+#endif
 #endif
 	return ret;
 }

@@ -65,6 +65,9 @@ static bool ram_window_open(void)
 #ifdef CONFIG_SHIBA_BOOT_WDT_HANDOFF
 	return shiba_boot_wdt_deadline_ns() >
 		ktime_get_boottime_ns() + 15ULL * NSEC_PER_SEC;
+#elif defined(CONFIG_SHIBA_RAM_TOUCH_IRQ)
+	/* The final tap wait is bounded separately by the test consumer. */
+	return ktime_get_boottime_seconds() < 52;
 #elif IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST)
 	/* Both SPI host checks use the short timer without a human wait. */
 	return ktime_get_boottime_seconds() < 30;

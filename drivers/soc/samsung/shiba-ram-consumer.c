@@ -2,9 +2,12 @@
 /* Isolated checks of the Goodix resources around two timer wakes. */
 #define pr_fmt(fmt) "shiba-ram-consumer: " fmt
 
+#include <linux/completion.h>
 #include <linux/device.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/mfd/samsung/s2mpg14.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -157,63 +160,101 @@ static int shiba_ram_touch_set(struct shiba_ram_consumer *test, int level)
 }
 
 #ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
-/* Berlin-D read at 0x10014, three dummy bytes, then clocks for 28 bytes. */
-static const u8 shiba_identity_cmd[36] = { 0xf1, 0, 1, 0, 0x14, 0xff, 0xff, 0xff };
+/* All requests, including dummy clocks, are fixed at build time. */
+struct shiba_ram_cmd {
+	unsigned int len;
+	u8 tx[58];
+};
+
+#define BERLIN_READ(addr, size) { .len = (size) + 8, \
+	.tx = { 0xf1, 0, 1, (addr) >> 8, (addr) & 0xff, 0xff, 0xff, 0xff } }
+
+static const struct shiba_ram_cmd shiba_identity_cmd = BERLIN_READ(0x0014, 28);
+
+struct shiba_ram_request {
+	struct spi_message msg;
+	const struct shiba_ram_cmd *cmd;
+};
+
 static struct spi_message *pending_identity;
 
 /* The SPI worker may differ from the submitting task. Consume this message once. */
 bool shiba_ram_spi_message(struct spi_message *msg)
 {
+	const struct shiba_ram_cmd *cmd;
 	struct spi_transfer *xfer;
 
 	if (!msg || cmpxchg(&pending_identity, msg, NULL) != msg ||
 	    !list_is_singular(&msg->transfers))
 		return false;
+	cmd = container_of(msg, struct shiba_ram_request, msg)->cmd;
 	xfer = list_first_entry(&msg->transfers, struct spi_transfer, transfer_list);
-	return xfer->len == sizeof(shiba_identity_cmd) && xfer->tx_buf &&
-	       xfer->rx_buf && xfer->bits_per_word == 8 && xfer->speed_hz == 6240000 &&
-	       !xfer->cs_change && !memcmp(xfer->tx_buf, shiba_identity_cmd, xfer->len);
+	return xfer->len == cmd->len && xfer->tx_buf &&
+	       !!xfer->rx_buf == (cmd->tx[0] == 0xf1) &&
+	       xfer->bits_per_word == 8 && xfer->speed_hz == 6240000 &&
+	       !xfer->cs_change && !memcmp(xfer->tx_buf, cmd->tx, xfer->len);
 }
 
-static noinline int shiba_ram_touch_identity(struct shiba_ram_consumer *test)
+static int shiba_ram_transfer(struct shiba_ram_consumer *test,
+			      const struct shiba_ram_cmd *cmd, u8 *reply)
 {
-	const size_t len = sizeof(shiba_identity_cmd);
-	const size_t payload = sizeof(test->identity) - sizeof(u16);
+	unsigned int len = cmd->len;
 	struct spi_transfer xfer = { .len = len, .bits_per_word = 8, .speed_hz = 6240000 };
-	struct spi_message msg;
-	bool valid = false;
-	u16 checksum = 0;
-	u8 *version;
-	size_t i;
+	struct shiba_ram_request req = { .cmd = cmd };
 	int ret;
 
 	u8 *buf __free(kfree) = kzalloc(2 * len, GFP_KERNEL);
 
 	if (!buf)
 		return -ENOMEM;
-	memcpy(buf, shiba_identity_cmd, len);
+	memcpy(buf, cmd->tx, len);
 	xfer.tx_buf = buf;
-	xfer.rx_buf = buf + len;
-	spi_message_init_with_transfers(&msg, &xfer, 1);
-	msleep(100);
+	if (reply)
+		xfer.rx_buf = buf + len;
+	spi_message_init_with_transfers(&req.msg, &xfer, 1);
 	if (!shiba_ram_acpm_ready(test->step) || gpiod_get_direction(test->reset) ||
 	    gpiod_get_raw_value_cansleep(test->reset) != 1)
 		return -EIO;
-	if (cmpxchg(&pending_identity, NULL, &msg))
+	if (cmpxchg(&pending_identity, NULL, &req.msg))
 		return -EBUSY;
-	ret = spi_sync(test->spi, &msg);
-	if (xchg(&pending_identity, NULL) || ret || msg.status || msg.actual_length != len ||
-	    !shiba_ram_acpm_ready(test->step)) {
-		pr_err("identity transfer failed step=%u ret=%d status=%d len=%u\n",
-		       test->step, ret, msg.status, msg.actual_length);
+	ret = spi_sync(test->spi, &req.msg);
+	if (xchg(&pending_identity, NULL) || ret || req.msg.status ||
+	    req.msg.actual_length != len || !shiba_ram_acpm_ready(test->step)) {
+		pr_err("transfer failed step=%u ret=%d status=%d len=%u\n",
+		       test->step, ret, req.msg.status, req.msg.actual_length);
 		return -EIO;
 	}
-	version = buf + len + 8;
-	for (i = 0; i < payload; i++) {
-		checksum += version[i];
+	if (reply)
+		memcpy(reply, buf + len + 8, len - 8);
+	return 0;
+}
+
+static bool shiba_ram_checksum(const u8 *data, size_t size)
+{
+	size_t payload = size - sizeof(u16);
+	u16 checksum = 0;
+	size_t i;
+
+	for (i = 0; i < payload; i++)
+		checksum += data[i];
+	return checksum == get_unaligned_le16(data + payload);
+}
+
+static noinline int shiba_ram_touch_identity(struct shiba_ram_consumer *test)
+{
+	const size_t payload = sizeof(test->identity) - sizeof(u16);
+	u8 version[sizeof(test->identity)];
+	bool valid = false;
+	size_t i;
+	int ret;
+
+	msleep(100);
+	ret = shiba_ram_transfer(test, &shiba_identity_cmd, version);
+	if (ret)
+		return ret;
+	for (i = 0; i < payload; i++)
 		valid |= version[i] != 0 && version[i] != 0xff;
-	}
-	if (!valid || checksum != get_unaligned_le16(version + payload)) {
+	if (!valid || !shiba_ram_checksum(version, sizeof(version))) {
 		pr_err("identity checksum failed step=%u\n", test->step);
 		return -EBADMSG;
 	}
@@ -225,6 +266,128 @@ static noinline int shiba_ram_touch_identity(struct shiba_ram_consumer *test)
 	}
 	pr_info("identity step=%u bytes=28 checksum=ok match=1\n", test->step);
 	return 0;
+}
+#endif
+
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IRQ
+/* Check the installed Berlin-D layout before allowing the status clear. */
+static int shiba_ram_touch_layout(struct shiba_ram_consumer *test)
+{
+	static const struct shiba_ram_cmd reads[] = {
+		BERLIN_READ(0x0070, 50), BERLIN_READ(0x00a2, 50),
+		BERLIN_READ(0x00d4, 50), BERLIN_READ(0x0106, 49),
+	};
+	u8 info[199];
+	unsigned int i, pos = 32;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(reads); i++) {
+		ret = shiba_ram_transfer(test, &reads[i], info + i * 50);
+		if (ret)
+			return ret;
+	}
+	if (get_unaligned_le16(info) != sizeof(info) ||
+	    !shiba_ram_checksum(info, sizeof(info)))
+		return -EBADMSG;
+
+	/* As in goodix_berlin_parse_ic_info(), skip five LE16 parameter arrays. */
+	for (i = 0; i < 5; i++) {
+		if (pos >= sizeof(info) - 2)
+			return -EINVAL;
+		pos += 1 + 2 * info[pos];
+	}
+	pos += 44; /* touch_data_addr in the packed misc section */
+	if (pos + 8 > sizeof(info) - 2 || get_unaligned_le32(info + pos) != 0x10308 ||
+	    get_unaligned_le16(info + pos + 4) != 8 || get_unaligned_le16(info + pos + 6) != 14)
+		return -EINVAL;
+	return 0;
+}
+
+static irqreturn_t shiba_ram_touch_irq(int irq, void *data)
+{
+	complete(data);
+	return IRQ_HANDLED;
+}
+
+/* Only PID 1 runs SPI. The interrupt handler provides one edge per frame. */
+static int shiba_ram_touch_frame(struct shiba_ram_consumer *test, int *finger)
+{
+	static const struct shiba_ram_cmd event = BERLIN_READ(0x0308, 38);
+	static const struct shiba_ram_cmd clear = { .len = 6, .tx = { 0xf0, 0, 1, 3, 8, 0 } };
+	u8 data[38];
+	int ret, id, count;
+
+	ret = shiba_ram_transfer(test, &event, data);
+	if (ret)
+		return ret;
+	if (!shiba_ram_checksum(data, 8) || (data[0] & 0xc0) != 0x80)
+		return -EBADMSG;
+	count = data[2] & 0xf;
+	if (count == 1) {
+		id = data[8] >> 4;
+		if (!shiba_ram_checksum(data + 8, 16) || (data[8] & 0xf) ||
+		    id >= 10 || (*finger >= 0 && *finger != id))
+			return -EBADMSG;
+		*finger = id;
+	} else if (count || *finger < 0) {
+		return -EINVAL;
+	}
+	ret = shiba_ram_transfer(test, &clear, NULL);
+	return ret ?: count;
+}
+
+static noinline int shiba_ram_touch_tap(struct shiba_ram_consumer *test)
+{
+	int irq = test->spi->irq, finger = -1, ret;
+	DECLARE_COMPLETION_ONSTACK(edge);
+	unsigned long deadline, now;
+	unsigned int frames = 0;
+
+	if (irq <= 0 || irq_get_trigger_type(irq) != IRQ_TYPE_EDGE_FALLING)
+		return -ENODEV;
+	ret = shiba_ram_touch_layout(test);
+	if (ret) {
+		pr_err("event layout failed ret=%d\n", ret);
+		return ret;
+	}
+	ret = request_irq(irq, shiba_ram_touch_irq, IRQF_NO_AUTOEN | IRQF_TRIGGER_FALLING,
+			  "shiba-ram-tap", &edge);
+	if (ret)
+		return ret;
+	irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
+	enable_irq(irq);
+	/* A pending edge from power-up is not evidence of a new contact. */
+	if (wait_for_completion_timeout(&edge, msecs_to_jiffies(100))) {
+		ret = -EALREADY;
+		goto stop;
+	}
+	pr_info("tap ready step=2\n");
+	deadline = jiffies + msecs_to_jiffies(35000);
+	for (;;) {
+		now = jiffies;
+		if (time_after_eq(now, deadline) ||
+		    !wait_for_completion_timeout(&edge, deadline - now)) {
+			ret = -ETIMEDOUT;
+			break;
+		}
+		frames++;
+		ret = shiba_ram_touch_frame(test, &finger);
+		if (ret <= 0)
+			break;
+		if (frames == 256) {
+			ret = -EOVERFLOW;
+			break;
+		}
+	}
+stop:
+	disable_irq(irq);
+	irq_clear_status_flags(irq, IRQ_DISABLE_UNLAZY);
+	free_irq(irq, &edge);
+	if (ret)
+		pr_err("tap failed frames=%u ret=%d\n", frames, ret);
+	else
+		pr_info("tap step=2 frames=%u press=1 release=1\n", frames);
+	return ret;
 }
 #endif
 
@@ -248,6 +411,10 @@ static int shiba_ram_touch_release(struct shiba_ram_consumer *test)
 #ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
 	if (!ret)
 		ret = shiba_ram_touch_identity(test);
+#endif
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IRQ
+	if (!ret && test->step == 2)
+		ret = shiba_ram_touch_tap(test);
 #endif
 	/* Always drive reset low again, including after an uncertain release. */
 	drive = shiba_ram_touch_set(test, 0);
@@ -347,6 +514,10 @@ static ssize_t shiba_ram_consumer_show(struct device *dev,
 	test->raw = raw;
 	test->step++;
 	test->failed = false;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IRQ
+	if (step == 2)
+		return sysfs_emit(buf, "tap-off\n");
+#endif
 #ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
 	return sysfs_emit(buf, "identity-off\n");
 #elif defined(CONFIG_SHIBA_RAM_TOUCH_RELEASE)
