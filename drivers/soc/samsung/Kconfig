@@ -436,6 +436,15 @@ config SHIBA_PHOSH_DEVPM_TEST
 	  USB and the CL0 watchdog. Require pm_async=off and a working
 	  recovery path. Do not enter late, noirq or system sleep.
 
+config SHIBA_PHOSH_LATE_TEST
+	bool "Exercise Shiba late device suspend with pin state retained"
+	depends on SHIBA_PHOSH_DEVPM_TEST && PINCTRL_ZUMA
+	help
+	  Include late suspend and early resume in the one-shot USB test.
+	  Restrict callbacks to the thirteen pin controllers and leave
+	  their pads powered and untouched. Check each runtime PM disable
+	  depth on return. Do not enter the noirq phase.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 

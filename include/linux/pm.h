@@ -678,6 +678,9 @@ struct dev_pm_info {
 	u32			driver_flags;
 	spinlock_t		lock;
 #ifdef CONFIG_PM_SLEEP
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	u8			shiba_late_depth;
+#endif
 	struct list_head	entry;
 	struct completion	completion;
 	struct wakeup_source	*wakeup;
@@ -842,6 +845,10 @@ enum shiba_dpm_path {
 
 int shiba_dpm_mark(enum shiba_dpm_path path, bool resume);
 int shiba_dpm_cycle(bool (*check)(void *, bool), void *context);
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+int shiba_dpm_pinctrl(struct device *dev, bool resume);
+bool shiba_pinctrl_callback(struct device *dev, int (*callback)(struct device *), bool resume);
+#endif
 #endif
 #endif
 

@@ -309,9 +309,19 @@ static const char * const reg_names[] = {"CON", "DAT", "PUD", "DRV", "CON_PDN",
 static void samsung_pin_dbg_show(struct pinctrl_dev *pctldev,
 				struct seq_file *s, unsigned int pin)
 {
+	struct samsung_pinctrl_drv_data *d = pinctrl_dev_get_drvdata(pctldev);
 	enum pincfg_type cfg_type;
 	unsigned long config;
 	int ret;
+
+	/*
+	 * A debugfs inventory visits inactive and inaccessible banks too.
+	 * On Zuma a read can stall the system until the watchdog resets it.
+	 * Keep the pin names and numbers supplied by the core.
+	 */
+	if (IS_ENABLED(CONFIG_PINCTRL_ZUMA) &&
+	    of_device_is_compatible(d->dev->of_node, "google,zuma-pinctrl"))
+		return;
 
 	for (cfg_type = 0; cfg_type < PINCFG_TYPE_NUM; cfg_type++) {
 		config = PINCFG_PACK(cfg_type, 0);
@@ -1773,6 +1783,50 @@ static int samsung_zuma_idle(struct samsung_pinctrl_drv_data *d, bool resume)
 	return 0;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+/*
+ * Pads stay powered throughout this walk. Never enable a clock or replay
+ * bank registers on the mounted system, including the UFS reset pins.
+ * Match the live providers in stock pinctrl alias order.
+ */
+static int samsung_zuma_retain(struct device *dev, bool resume)
+{
+	static const struct {
+		const char *name;
+		u8 banks, pins;
+	} providers[] = {
+		{ "154d0000.pinctrl", 10, 50 },
+		{ "15060000.pinctrl", 10, 10 },
+		{ "154e0000.pinctrl", 1, 8 },
+		{ "16280000.pinctrl", 1, 2 },
+		{ "16290000.pinctrl", 1, 4 },
+		{ "162a0000.pinctrl", 1, 4 },
+		{ "162b0000.pinctrl", 1, 3 },
+		{ "16140000.pinctrl", 1, 4 },
+		{ "12040000.pinctrl", 3, 16 },
+		{ "13040000.pinctrl", 2, 13 },
+		{ "13060000.pinctrl", 1, 2 },
+		{ "10840000.pinctrl", 18, 55 },
+		{ "10c40000.pinctrl", 6, 32 },
+	};
+	struct samsung_pinctrl_drv_data *d = dev_get_drvdata(dev);
+	int id;
+
+	if (!of_machine_is_compatible("google,ZUMA SHIBA") ||
+	    !of_device_is_compatible(dev->of_node, "google,zuma-pinctrl") ||
+	    !d || d->dev != dev || d->retention_ctrl || d->suspend || d->resume)
+		return -ENODEV;
+
+	id = of_alias_get_id(dev->of_node, "pinctrl");
+	if (id < 0 || (unsigned int)id >= ARRAY_SIZE(providers) ||
+	    strcmp(dev_name(dev), providers[id].name) ||
+	    d->nr_banks != providers[id].banks || d->nr_pins != providers[id].pins)
+		return -ENODEV;
+
+	return shiba_dpm_pinctrl(dev, resume);
+}
+#endif
+
 /*
  * samsung_pinctrl_suspend - save pinctrl state for suspend
  *
@@ -1784,6 +1838,9 @@ static int __maybe_unused samsung_pinctrl_suspend(struct device *dev)
 	struct samsung_pin_bank *bank;
 	int i;
 
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	return samsung_zuma_retain(dev, false);
+#endif
 	if (samsung_zuma_ram_test(dev))
 		return samsung_zuma_idle(drvdata, false);
 
@@ -1852,6 +1909,9 @@ static int __maybe_unused samsung_pinctrl_resume(struct device *dev)
 	int ret;
 	int i;
 
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	return samsung_zuma_retain(dev, true);
+#endif
 	if (samsung_zuma_ram_test(dev))
 		return samsung_zuma_idle(drvdata, true);
 
@@ -1993,6 +2053,14 @@ static struct platform_driver samsung_pinctrl_driver = {
 		.pm = &samsung_pinctrl_pm_ops,
 	},
 };
+
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+bool shiba_pinctrl_callback(struct device *dev, int (*callback)(struct device *), bool resume)
+{
+	return dev && dev->driver == &samsung_pinctrl_driver.driver &&
+	       callback == (resume ? samsung_pinctrl_resume : samsung_pinctrl_suspend);
+}
+#endif
 
 static int __init samsung_pinctrl_drv_register(void)
 {

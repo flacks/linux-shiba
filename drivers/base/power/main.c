@@ -78,6 +78,14 @@ static struct {
 	unsigned int suspend_calls, resume_calls, seen[2];
 	struct task_struct *owner;
 	bool resuming;
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	unsigned int late, early, late_calls, early_calls, pins_pending;
+	unsigned int skipped, late_stop;
+	unsigned int sync_preserved, direct_restored;
+	int late_error, early_error;
+	bool late_checked, early_checked;
+	struct device *pins[13];
+#endif
 #endif
 } shiba_dpm;
 #endif
@@ -421,7 +429,7 @@ static pm_callback_t pm_late_early_op(const struct dev_pm_ops *ops,
 				      pm_message_t state)
 {
 	switch (state.event) {
-#ifdef CONFIG_SUSPEND
+#if defined(CONFIG_SUSPEND) || defined(CONFIG_SHIBA_PHOSH_LATE_TEST)
 	case PM_EVENT_SUSPEND:
 		return ops->suspend_late;
 	case PM_EVENT_RESUME:
@@ -975,6 +983,32 @@ void dpm_resume_noirq(pm_message_t state)
 
 static void async_resume_early(void *data, async_cookie_t cookie);
 
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+static unsigned int shiba_pm_depth(struct device *dev)
+{
+	unsigned int depth;
+
+	spin_lock_irq(&dev->power.lock);
+	depth = dev->power.disable_depth;
+	spin_unlock_irq(&dev->power.lock);
+	return depth;
+}
+
+static int shiba_late_callback(pm_callback_t callback, struct device *dev,
+			       pm_message_t state, const char *info, bool resume)
+{
+	if (!callback)
+		return 0;
+	if (current != shiba_dpm.owner || !shiba_pinctrl_callback(dev, callback, resume))
+		return -EBUSY;
+	if (resume)
+		shiba_dpm.early_calls++;
+	else
+		shiba_dpm.late_calls++;
+	return dpm_run_callback(callback, dev, state, info);
+}
+#endif
+
 /**
  * device_resume_early - Execute an "early resume" callback for given device.
  * @dev: Device to handle.
@@ -1029,11 +1063,20 @@ static void device_resume_early(struct device *dev, pm_message_t state, bool asy
 	}
 
 Run:
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	error = shiba_late_callback(callback, dev, state, info, true);
+#else
 	error = dpm_run_callback(callback, dev, state, info);
+#endif
 
 Skip:
 	dev->power.is_late_suspended = false;
 	pm_runtime_enable(dev);
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	shiba_dpm.early++;
+	if (shiba_pm_depth(dev) != dev->power.shiba_late_depth)
+		error = -EIO;
+#endif
 
 Out:
 	TRACE_RESUME(error);
@@ -1158,6 +1201,12 @@ static void device_resume(struct device *dev, pm_message_t state, bool async)
 
 		/* Match the pm_runtime_disable() in device_suspend(). */
 		pm_runtime_enable(dev);
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+		if (shiba_pm_depth(dev) != dev->power.shiba_late_depth)
+			error = -EIO;
+		else
+			shiba_dpm.direct_restored++;
+#endif
 		goto Complete;
 	}
 
@@ -1739,17 +1788,39 @@ static void device_suspend_late(struct device *dev, pm_message_t state, bool asy
 
 	dpm_wait_for_subordinate(dev, async);
 
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	if (current != shiba_dpm.owner || time_after_eq(jiffies, shiba_dpm.deadline)) {
+		shiba_dpm.late_stop = 1;
+		WRITE_ONCE(async_error, -ETIMEDOUT);
+	}
+#endif
 	if (READ_ONCE(async_error))
 		goto Complete;
 
 	if (pm_wakeup_pending()) {
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+		shiba_dpm.late_stop = 2;
+#endif
 		WRITE_ONCE(async_error, -EBUSY);
 		goto Complete;
 	}
 
-	if (dev->power.direct_complete)
+	if (dev->power.direct_complete) {
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+		shiba_dpm.skipped++;
+#endif
 		goto Complete;
+	}
 
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	/* disable_depth is three bits. Do not wrap a nested runtime disable. */
+	dev->power.shiba_late_depth = shiba_pm_depth(dev);
+	if (dev->power.shiba_late_depth == 7 || dev->power.is_late_suspended) {
+		shiba_dpm.late_stop = dev->power.is_late_suspended ? 3 : 4;
+		WRITE_ONCE(async_error, -EBUSY);
+		goto Complete;
+	}
+#endif
 	/*
 	 * After this point, any runtime PM operations targeting the device
 	 * will fail until the corresponding pm_runtime_enable() call in
@@ -1785,7 +1856,11 @@ static void device_suspend_late(struct device *dev, pm_message_t state, bool asy
 	}
 
 Run:
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	error = shiba_late_callback(callback, dev, state, info, false);
+#else
 	error = dpm_run_callback(callback, dev, state, info);
+#endif
 	if (error) {
 		WRITE_ONCE(async_error, error);
 		dpm_save_failed_dev(dev_name(dev));
@@ -1797,6 +1872,13 @@ Run:
 
 Skip:
 	dev->power.is_late_suspended = true;
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	shiba_dpm.late++;
+	if (shiba_pm_depth(dev) != dev->power.shiba_late_depth + 1U) {
+		shiba_dpm.late_stop = 5;
+		WRITE_ONCE(async_error, -EIO);
+	}
+#endif
 
 Complete:
 	TRACE_SUSPEND(error);
@@ -1951,6 +2033,19 @@ static void dpm_clear_superiors_direct_complete(struct device *dev)
 	idx = device_links_read_lock();
 
 	dev_for_each_link_to_supplier(link, dev) {
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+		/*
+		 * Match dpm_wait_for_suppliers(). Sync-only links impose no
+		 * PM order. Their supplier may already have disabled runtime
+		 * PM for direct completion and still needs the matching enable.
+		 */
+		if (device_link_flag_is_sync_state_only(link->flags)) {
+			if (link->supplier->power.is_suspended &&
+			    link->supplier->power.direct_complete)
+				shiba_dpm.sync_preserved++;
+			continue;
+		}
+#endif
 		spin_lock_irq(&link->supplier->power.lock);
 		link->supplier->power.direct_complete = false;
 		spin_unlock_irq(&link->supplier->power.lock);
@@ -2017,10 +2112,22 @@ static void device_suspend(struct device *dev, pm_message_t state, bool async)
 
 	if (dev->power.direct_complete) {
 		if (pm_runtime_status_suspended(dev)) {
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+			dev->power.shiba_late_depth = shiba_pm_depth(dev);
+			if (dev->power.shiba_late_depth == 7) {
+				dev->power.direct_complete = false;
+				WRITE_ONCE(async_error, -EBUSY);
+				goto Complete;
+			}
+#endif
 			pm_runtime_disable(dev);
 			if (pm_runtime_status_suspended(dev)) {
 				pm_dev_dbg(dev, state, "direct-complete ");
 				dev->power.is_suspended = true;
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+				if (shiba_pm_depth(dev) != dev->power.shiba_late_depth + 1U)
+					WRITE_ONCE(async_error, -EIO);
+#endif
 				goto Complete;
 			}
 
@@ -2425,6 +2532,56 @@ int shiba_dpm_mark(enum shiba_dpm_path path, bool resume)
 	return 0;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+/* Synchronous resume must visit the same pin controllers in reverse. */
+int shiba_dpm_pinctrl(struct device *dev, bool resume)
+{
+	unsigned int i, n = shiba_dpm.pins_pending;
+
+	if (current != shiba_dpm.owner || shiba_dpm.resuming ||
+	    dev->power.is_late_suspended != resume)
+		return -EBUSY;
+	if (resume) {
+		if (!n || shiba_dpm.pins[n - 1] != dev)
+			return -EIO;
+		shiba_dpm.pins[--shiba_dpm.pins_pending] = NULL;
+		return 0;
+	}
+	if (n == ARRAY_SIZE(shiba_dpm.pins))
+		return -EBUSY;
+	for (i = 0; i < n; i++)
+		if (shiba_dpm.pins[i] == dev)
+			return -EBUSY;
+	shiba_dpm.pins[shiba_dpm.pins_pending++] = dev;
+	return 0;
+}
+
+static int shiba_dpm_late_cycle(bool (*check)(void *, bool), void *context)
+{
+	int ret = dpm_suspend_late(PMSG_SUSPEND);
+
+	shiba_dpm.late_error = ret;
+	/* dpm_suspend_late() already runs early resume on failure. */
+	if (!ret) {
+		shiba_dpm.late_checked = check(context, true);
+		if (shiba_dpm.late + shiba_dpm.direct != shiba_dpm.prepared ||
+		    shiba_dpm.skipped != shiba_dpm.direct ||
+		    shiba_dpm.pins_pending != ARRAY_SIZE(shiba_dpm.pins) ||
+		    shiba_dpm.late_calls != shiba_dpm.pins_pending || !shiba_dpm.late_checked)
+			ret = -EIO;
+		dpm_resume_early(PMSG_RESUME);
+	}
+	/* Normal resume resets async_error. Sample it before returning. */
+	shiba_dpm.early_error = READ_ONCE(async_error);
+	shiba_dpm.early_checked = check(context, true);
+	if (shiba_dpm.early_error || shiba_dpm.early != shiba_dpm.late ||
+	    shiba_dpm.pins_pending || shiba_dpm.early_calls != shiba_dpm.late_calls ||
+	    !shiba_dpm.early_checked)
+		ret = -EIO;
+	return ret;
+}
+#endif
+
 int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 {
 	unsigned int all = BIT(SHIBA_DPM_PATHS) - 1;
@@ -2442,6 +2599,10 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	if (!ret && (shiba_dpm.suspended + shiba_dpm.syscore != shiba_dpm.prepared ||
 		     shiba_dpm.seen[0] != all || !check(context, true)))
 		ret = -EIO;
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	if (!ret)
+		ret = shiba_dpm_late_cycle(check, context);
+#endif
 
 	/* Even a failed suspend moves the unvisited entries to the resume list. */
 	shiba_dpm.resuming = true;
@@ -2452,8 +2613,31 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	pm_restore_gfp_mask();
 	console_resume_all();
 	WRITE_ONCE(shiba_dpm.owner, NULL);
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	if (shiba_dpm.direct_restored != shiba_dpm.direct)
+		ret = -EIO;
+	if (ret) {
+		pr_warn("shiba-dpm: restored=%u sync=%u\n",
+			shiba_dpm.direct_restored, shiba_dpm.sync_preserved);
+		pr_warn("shiba-dpm: reject=%d prepared=%u suspended=%u resumed=%u direct=%u skipped=%u endpoints=%x/%x\n",
+			ret, shiba_dpm.prepared, shiba_dpm.suspended, shiba_dpm.resumed,
+			shiba_dpm.direct, shiba_dpm.skipped, shiba_dpm.seen[0], shiba_dpm.seen[1]);
+		pr_warn("shiba-dpm: stop=%u errors=%d/%d entries=%u/%u calls=%u/%u pending=%u ufs=%d/%d\n",
+			shiba_dpm.late_stop, shiba_dpm.late_error, shiba_dpm.early_error,
+			shiba_dpm.late, shiba_dpm.early, shiba_dpm.late_calls,
+			shiba_dpm.early_calls, shiba_dpm.pins_pending,
+			shiba_dpm.late_checked, shiba_dpm.early_checked);
+	}
+#endif
 	if (ret)
 		return ret;
+#ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
+	pr_info("shiba-dpm: direct_restored=%u sync_preserved=%u\n",
+		shiba_dpm.direct_restored, shiba_dpm.sync_preserved);
+	pr_info("shiba-dpm: late=%u early=%u late_calls=%u early_calls=%u pinctrl=%u\n",
+		shiba_dpm.late, shiba_dpm.early, shiba_dpm.late_calls, shiba_dpm.early_calls,
+		(unsigned int)ARRAY_SIZE(shiba_dpm.pins));
+#endif
 	pr_info("shiba-dpm: suspended=%u resumed=%u suspend_calls=%u resume_calls=%u direct=%u syscore=%u\n",
 		shiba_dpm.suspended, shiba_dpm.resumed, shiba_dpm.suspend_calls,
 		shiba_dpm.resume_calls, shiba_dpm.direct, shiba_dpm.syscore);
