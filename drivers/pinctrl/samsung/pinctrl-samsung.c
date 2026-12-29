@@ -1388,19 +1388,29 @@ static int samsung_gpio_ram_key_input(struct gpio_chip *gc, unsigned int offset)
 }
 
 #ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+static bool shiba_ram_can_assert(void)
+{
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	return shiba_ram_input_probe_ready();
+#else
+	return shiba_ram_acpm_ready(0);
+#endif
+}
+
 static int samsung_gpio_ram_assert_reset(struct gpio_chip *gc, unsigned int offset, int value)
 {
 	static bool attempted;
 	int direction;
 
-	if (!shiba_ram_reset_line(gc, offset) || value || !shiba_ram_acpm_ready(0) ||
-	    attempted)
+	if (!shiba_ram_reset_line(gc, offset) || value || !shiba_ram_can_assert() || attempted)
 		return -EPERM;
-	/* Only PID 1 can reach this point, once before the first sleep. */
+	/* A deferred Berlin probe can reacquire reset before the first enable. */
+#ifndef CONFIG_SHIBA_RAM_TOUCH_INPUT
 	attempted = true;
+#endif
 	direction = samsung_gpio_get_direction(gc, offset);
 	if ((direction != GPIO_LINE_DIRECTION_IN && direction != GPIO_LINE_DIRECTION_OUT) ||
-	    samsung_gpio_get(gc, offset) != 0 || !shiba_ram_acpm_ready(0))
+	    samsung_gpio_get(gc, offset) != 0 || !shiba_ram_can_assert())
 		return -EIO;
 	return samsung_gpio_direction_output(gc, offset, 0);
 }

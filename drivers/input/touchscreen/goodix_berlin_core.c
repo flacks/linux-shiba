@@ -33,6 +33,9 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/sizes.h>
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+#include <linux/soc/samsung/shiba.h>
+#endif
 #include <linux/unaligned.h>
 
 #include "goodix_berlin.h"
@@ -251,10 +254,15 @@ static int goodix_berlin_power_on(struct goodix_berlin_core *cd)
 {
 	int error;
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	error = shiba_ram_input_begin(cd->avdd, cd->reset_gpio, true);
+	if (error)
+		return error;
+#endif
 	error = regulator_enable(cd->vddio);
 	if (error) {
 		dev_err(cd->dev, "Failed to enable vddio: %d\n", error);
-		return error;
+		goto err_power;
 	}
 
 	/* Vendor waits 3ms for VDDIO to settle */
@@ -269,7 +277,11 @@ static int goodix_berlin_power_on(struct goodix_berlin_core *cd)
 	/* Vendor waits 15ms for AVDD to settle */
 	usleep_range(15000, 15100);
 
-	gpiod_set_value_cansleep(cd->reset_gpio, 0);
+	error = gpiod_set_value_cansleep(cd->reset_gpio, 0);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	if (error)
+		goto err_dev_reset;
+#endif
 
 	/* Vendor waits 4ms for Firmware to initialize */
 	usleep_range(4000, 4100);
@@ -281,21 +293,59 @@ static int goodix_berlin_power_on(struct goodix_berlin_core *cd)
 	/* Vendor waits 100ms for Firmware to fully boot */
 	msleep(GOODIX_BERLIN_NORMAL_RESET_DELAY_MS);
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	error = shiba_ram_input_check(cd->avdd, cd->reset_gpio, true);
+	if (error)
+		goto err_dev_reset;
+#endif
 	return 0;
 
 err_dev_reset:
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	if (gpiod_set_value_cansleep(cd->reset_gpio, 1))
+		goto err_power;
+#else
 	gpiod_set_value_cansleep(cd->reset_gpio, 1);
+#endif
 	regulator_disable(cd->avdd);
 err_vddio_disable:
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	if (!shiba_ram_input_avdd_off(cd->avdd))
+		goto err_power;
+#endif
 	regulator_disable(cd->vddio);
+err_power:
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	shiba_ram_input_abort(cd->avdd, cd->reset_gpio);
+#endif
 	return error;
 }
 
-static void goodix_berlin_power_off(struct goodix_berlin_core *cd)
+static int goodix_berlin_power_off(struct goodix_berlin_core *cd)
 {
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	int ret = shiba_ram_input_begin(cd->avdd, cd->reset_gpio, false);
+
+	if (ret)
+		return ret;
+	ret = gpiod_set_value_cansleep(cd->reset_gpio, 1);
+	if (!ret)
+		ret = regulator_disable(cd->avdd);
+	if (!ret && !shiba_ram_input_avdd_off(cd->avdd))
+		ret = -EIO;
+	if (!ret)
+		ret = regulator_disable(cd->vddio);
+	if (!ret)
+		ret = shiba_ram_input_check(cd->avdd, cd->reset_gpio, false);
+	if (ret)
+		shiba_ram_input_abort(cd->avdd, cd->reset_gpio);
+	return ret;
+#else
 	gpiod_set_value_cansleep(cd->reset_gpio, 1);
 	regulator_disable(cd->avdd);
 	regulator_disable(cd->vddio);
+	return 0;
+#endif
 }
 
 static int goodix_berlin_read_version(struct goodix_berlin_core *cd)
@@ -510,8 +560,11 @@ static void goodix_berlin_touch_handler(struct goodix_berlin_core *cd)
 		int len = touch_num * cd->point_size +
 			  GOODIX_BERLIN_CHECKSUM_SIZE;
 		if (!goodix_berlin_checksum_valid(cd->event.data, len)) {
-			dev_err(cd->dev, "touch data checksum error: %*ph\n",
-				len, cd->event.data);
+			if (IS_ENABLED(CONFIG_SHIBA_RAM_TOUCH_INPUT))
+				dev_err(cd->dev, "touch data checksum error\n");
+			else
+				dev_err(cd->dev, "touch data checksum error: %*ph\n",
+					len, cd->event.data);
 			return;
 		}
 	}
@@ -555,10 +608,13 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 
 	if (!goodix_berlin_checksum_valid((u8 *)&cd->event.hdr,
 					  GOODIX_BERLIN_HEADER_SIZE)) {
-		dev_warn_ratelimited(cd->dev,
-				     "touch head checksum error: %*ph\n",
-				     (int)GOODIX_BERLIN_HEADER_SIZE,
-				     &cd->event.hdr);
+		if (IS_ENABLED(CONFIG_SHIBA_RAM_TOUCH_INPUT))
+			dev_warn_ratelimited(cd->dev, "touch head checksum error\n");
+		else
+			dev_warn_ratelimited(cd->dev,
+					     "touch head checksum error: %*ph\n",
+					     (int)GOODIX_BERLIN_HEADER_SIZE,
+					     &cd->event.hdr);
 		goto out_clear;
 	}
 
@@ -638,9 +694,7 @@ static int goodix_berlin_suspend(struct device *dev)
 	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
 
 	disable_irq(cd->irq);
-	goodix_berlin_power_off(cd);
-
-	return 0;
+	return goodix_berlin_power_off(cd);
 }
 
 static int goodix_berlin_resume(struct device *dev)

@@ -16,7 +16,11 @@ obj-$(CONFIG_SHIBA_BOOT_WDT_HANDOFF) += shiba-boot-wdt-handoff.o
 obj-$(CONFIG_SHIBA_RAM_S2IDLE_TEST) += shiba-ram-s2idle.o
 obj-$(CONFIG_SHIBA_RAM_ACPM_READ) += shiba-ram-acpm.o
 obj-$(CONFIG_SHIBA_RAM_ACPM_MFD) += shiba-ram-acpm.o
+ifeq ($(CONFIG_SHIBA_RAM_TOUCH_INPUT),y)
+obj-y += shiba-ram-input.o
+else
 obj-$(CONFIG_SHIBA_RAM_TOUCH_CONSUMER) += shiba-ram-consumer.o
+endif
 
 obj-$(CONFIG_EXYNOS_ASV_ARM)	+= exynos5422-asv.o
 obj-$(CONFIG_EXYNOS_CHIPID)	+= exynos_chipid.o

@@ -46,6 +46,10 @@ static noinline int shiba_ram_touch_rails(struct shiba_ram_acpm *test)
 
 	pr_info("shiba-ram-acpm: touch step=%u ldo4=0x%02x ldo25=0x%02x\n",
 		test->step, ldo4, ldo25);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	if (ldo4 != 0xfc || ldo25 != 0xec || !shiba_ram_input_ready(test->step, true))
+		return -EIO;
+#endif
 	if (ldo4 > 0xff || ldo25 > 0xff)
 		return -EIO;
 	if (!test->step) {
@@ -70,10 +74,25 @@ static ssize_t shiba_ram_acpm_id_show(struct device *dev,
 #endif
 	int ret;
 
-	if (!shiba_ram_acpm_ready(test->step))
-		return -EBUSY;
 	if (test->failed)
 		return -EIO;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	if (test->step == 3) {
+		unsigned int ldo4, ldo25;
+
+		/* One final readback after unbinding the input driver. */
+		test->failed = true;
+		if (!shiba_ram_acpm_ready(2) || !shiba_ram_input_ready(2, false) ||
+		    regmap_read(test->pmic, S2MPG14_PMIC_L4CTRL, &ldo4) || ldo4 != 0x3c ||
+		    !shiba_ram_acpm_ready(2) ||
+		    regmap_read(test->pmic, S2MPG14_PMIC_L25CTRL, &ldo25) || ldo25 != 0x2c ||
+		    !shiba_ram_acpm_ready(2))
+			return -EIO;
+		return sysfs_emit(buf, "off\n");
+	}
+#endif
+	if (!shiba_ram_acpm_ready(test->step))
+		return -EBUSY;
 
 	/* IPC2, common bank, Speedy channel 0. Never retry a failed request. */
 #ifdef CONFIG_SHIBA_RAM_ACPM_MFD

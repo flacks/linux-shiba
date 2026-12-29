@@ -209,15 +209,19 @@ static int __init shiba_spi_add_tap_irq(struct of_changeset *cs, struct device_n
 	    of_property_read_u32(stock, "goodix,irq-flags", &flags) ||
 	    flags != IRQ_TYPE_EDGE_FALLING)
 		return -EINVAL;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	return shiba_spi_add_touch_input(cs, node, stock, irq);
+#else
 	irq[2] = flags;
 	irq[3] = 0;
 	return of_changeset_add_prop_u32_array(cs, node, "interrupts-extended",
 					       irq, ARRAY_SIZE(irq));
+#endif
 }
 #endif
 
 #ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
-/* Only the identity test needs the consumer on the SPI bus. */
+/* Keep the same reset, supply and IRQ checks for both RAM SPI drivers. */
 static int __init shiba_spi_add_consumer(struct of_changeset *cs,
 					 struct device_node *root, struct device_node *old,
 					 struct device_node *spi)
@@ -273,7 +277,11 @@ static int __init shiba_spi_add_consumer(struct of_changeset *cs,
 	if (!node)
 		return -ENOMEM;
 	reset[2] = GPIO_ACTIVE_LOW;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+	ret = of_changeset_add_prop_string(cs, node, "compatible", "goodix,gt9916");
+#else
 	ret = of_changeset_add_prop_string(cs, node, "compatible", "google,shiba-ram-consumer");
+#endif
 	if (!ret)
 		ret = of_changeset_add_prop_u32_array(cs, node, "reset-gpios",
 						     reset, ARRAY_SIZE(reset));
@@ -366,8 +374,9 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 	if (!ret)
 		ret = of_changeset_add_prop_u32_array(cs, spi, "interrupts", irq, ARRAY_SIZE(irq));
 	/* The signed SPI20 node leaves pinctrl empty. SPI11's group uses reset. */
-	if (!ret && (IS_ENABLED(CONFIG_TOUCHSCREEN_GOODIX_BERLIN_SPI) ||
-		     IS_ENABLED(CONFIG_SHIBA_TOUCH_PROBE)))
+	if (!ret && !IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST) &&
+	    (IS_ENABLED(CONFIG_TOUCHSCREEN_GOODIX_BERLIN_SPI) ||
+	     IS_ENABLED(CONFIG_SHIBA_TOUCH_PROBE)))
 		ret = shiba_spi_add_touch(cs, spi, old);
 #ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
 	if (!ret)

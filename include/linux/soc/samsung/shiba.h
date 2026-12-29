@@ -34,6 +34,17 @@ struct spi_message;
 bool shiba_ram_spi_message(struct spi_message *msg);
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_INPUT
+struct gpio_desc;
+struct regulator;
+bool shiba_ram_input_probe_ready(void);
+bool shiba_ram_input_avdd_off(struct regulator *avdd);
+int shiba_ram_input_begin(struct regulator *avdd, struct gpio_desc *reset, bool on);
+void shiba_ram_input_abort(struct regulator *avdd, struct gpio_desc *reset);
+int shiba_ram_input_check(struct regulator *avdd, struct gpio_desc *reset, bool on);
+bool shiba_ram_input_ready(unsigned int step, bool on);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
 bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
 #elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)

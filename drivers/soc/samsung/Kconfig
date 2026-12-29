@@ -731,11 +731,12 @@ config SHIBA_DSIM_BRIGHTNESS
 config SHIBA_RAM_SPI_HOST
 	bool "Shiba RAM-only SPI20 host suspend test"
 	depends on SHIBA_RAM_DISPLAY && SPI_S3C64XX=y && COMMON_CLK
-	depends on !INPUT_TOUCHSCREEN && !SPI_SPIDEV && !SPI_SLAVE
+	depends on !INPUT_TOUCHSCREEN || TOUCHSCREEN_GOODIX_BERLIN_SPI=y
+	depends on !SPI_SPIDEV && !SPI_SLAVE
 	help
 	  Add the USI2_HSI0 parent and its SPI controller to the isolated
 	  display and read-only UFS test. Check system suspend and resume
-	  with timer wakes. Only the optional touch identity test allows
+	  with timer wakes. Only the optional touchscreen profiles allow
 	  SPI messages. Leave disabled outside this serial RAM test.
 
 config SHIBA_RAM_ACPM_READ
@@ -828,6 +829,16 @@ config SHIBA_RAM_TOUCH_IRQ
 	  one finger down and up on the dedicated falling-edge interrupt
 	  with a bounded wait. Only acknowledge validated touch frames.
 	  Do not use the touchscreen as a system wake source.
+
+config SHIBA_RAM_TOUCH_INPUT
+	bool "Check the Berlin input driver across two Shiba RAM timer wakes"
+	depends on SHIBA_RAM_TOUCH_IRQ && TOUCHSCREEN_GOODIX_BERLIN_SPI=y
+	depends on INPUT_EVDEV=y
+	help
+	  Replace the synthetic RAM consumer with the normal Goodix Berlin
+	  SPI and input drivers. Restrict the target and supply transitions,
+	  verify reset and both regulators across suspend and resume, then
+	  wait for one real evdev tap. Only for the isolated RAM init.
 
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST

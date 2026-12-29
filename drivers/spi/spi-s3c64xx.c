@@ -799,7 +799,8 @@ static bool s3c64xx_spi_ram_target(struct spi_device *spi)
 
 	return node && spi->dev.of_node == node &&
 	       s3c64xx_spi_is_shiba(spi->controller->dev.parent) &&
-	       of_device_is_compatible(node, "google,shiba-ram-consumer") &&
+	       of_device_is_compatible(node, IS_ENABLED(CONFIG_SHIBA_RAM_TOUCH_INPUT) ?
+				       "goodix,gt9916" : "google,shiba-ram-consumer") &&
 	       spi->num_chipselect == 1 && !spi_get_chipselect(spi, 0) &&
 	       !spi_get_csgpiod(spi, 0) && spi->mode == SPI_MODE_0 &&
 	       spi->bits_per_word == 8 && spi->max_speed_hz == 6240000;
