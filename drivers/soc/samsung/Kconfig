@@ -1084,6 +1084,16 @@ config SHIBA_RAM_USB_TCPM
 	  Shiba with a dedicated wired RNDIS peer. Leave the cable attached.
 	  The alert line does not act as a wake source in this test.
 
+config SHIBA_RAM_USB_MANAGED
+	bool "Exercise a managed Shiba USB-C sink during RAM sleep"
+	depends on SHIBA_RAM_USB_TCPM && SHIBA_RAM_USB_UDC
+	depends on SHIBA_RAM_USB_RNDIS && SHIBA_USB_RECONNECT
+	help
+	  Require the first physical replug before the device PM tests.
+	  Accept only an idle fixed sink without power delivery. Drain TCPM
+	  work while the alert is masked and the adapter is still live.
+	  Leave the cable attached throughout the subsequent sleeps.
+
 config SHIBA_RAM_USB_RNDIS
 	bool "Allow configfs RNDIS in the Shiba RAM USB sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI

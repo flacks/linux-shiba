@@ -51,6 +51,11 @@ bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
 bool shiba_ram_wakes_ready(void);
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_USB_MANAGED
+struct tcpm_port;
+bool shiba_tcpm_sink_idle(struct tcpm_port *port);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_S2IDLE_TEST
 bool shiba_ram_s2idle_active(void);
 #else

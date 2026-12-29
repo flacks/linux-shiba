@@ -586,7 +586,8 @@ static const struct i2c_device_id shiba_tcpm_ids[] = {
 MODULE_DEVICE_TABLE(i2c, shiba_tcpm_ids);
 
 #ifdef CONFIG_SHIBA_RAM_USB_TCPM
-/* The attached-cable RAM test has no USB wake source. Drain the alert
+/*
+ * The attached-cable RAM test has no USB wake source. Drain the alert
  * thread before the parent I2C adapter stops accepting transfers.
  */
 static int shiba_tcpm_suspend(struct device *dev)
@@ -599,14 +600,29 @@ static int shiba_tcpm_suspend(struct device *dev)
 
 	disable_irq(a->irq);
 	mutex_lock(&a->lock);
+#ifdef CONFIG_SHIBA_RAM_USB_MANAGED
+	ready = a->phase == ATTACH_MANAGING && a->tcpci && !a->stopping &&
+		a->irq_enabled && !a->irq_faulted && !a->io_errors &&
+		a->have_sample && a->cc == a->initial_cc &&
+		(a->power & TCPC_POWER_STATUS_VBUS_PRES);
+#else
 	ready = a->phase == ATTACH_ARMED && !a->tcpci && !a->stopping &&
 		a->irq_enabled && !a->irq_faulted && !a->irq_calls && !a->io_errors;
+#endif
 	mutex_unlock(&a->lock);
+#ifdef CONFIG_SHIBA_RAM_USB_MANAGED
+	if (ready)
+		ready = shiba_tcpm_sink_idle(tcpci_get_tcpm_port(a->tcpci));
+#endif
 	if (!ready) {
 		enable_irq(a->irq);
 		return -EBUSY;
 	}
+#ifdef CONFIG_SHIBA_RAM_USB_MANAGED
+	pr_info("shiba-ram-tcpm: managed alert paused\n");
+#else
 	pr_info("shiba-ram-tcpm: alert paused\n");
+#endif
 	return 0;
 }
 
@@ -615,7 +631,11 @@ static int shiba_tcpm_resume(struct device *dev)
 	struct shiba_attach *a = dev_get_drvdata(dev);
 
 	enable_irq(a->irq);
+#ifdef CONFIG_SHIBA_RAM_USB_MANAGED
+	pr_info("shiba-ram-tcpm: managed alert resumed\n");
+#else
 	pr_info("shiba-ram-tcpm: alert resumed\n");
+#endif
 	return 0;
 }
 

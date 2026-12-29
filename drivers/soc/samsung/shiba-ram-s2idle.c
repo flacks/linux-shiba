@@ -84,6 +84,12 @@ static bool ram_window_open(void)
 	 * reloads the core watchdog separately before every stage.
 	 */
 	return ktime_get_boottime_seconds() < 70;
+#elif defined(CONFIG_SHIBA_RAM_USB_MANAGED)
+	/*
+	 * Allow the 180 s operator wait, 25 s replug and remaining PM
+	 * controls. PID 1 feeds CL0 during the wait and before each stage.
+	 */
+	return ktime_get_boottime_seconds() < 300;
 #else
 	/* PID 1 owns the watchdog. Its PM callback checks the live counter. */
 	return ktime_get_boottime_seconds() < 45;

@@ -22,6 +22,7 @@
 #include <linux/sched/clock.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/shiba.h>
 #include <linux/spinlock.h>
 #include <linux/string_choices.h>
 #include <linux/usb.h>
@@ -6566,6 +6567,40 @@ static void run_state_machine(struct tcpm_port *port)
 		break;
 	}
 }
+
+#ifdef CONFIG_SHIBA_RAM_USB_MANAGED
+/*
+ * The RAM test has a single fixed sink, no PD and no userspace role
+ * changes. The caller has already drained the only interrupt and retains
+ * ownership of the port. Finish queued work before taking the port lock.
+ * Never cancel a timer or force the policy engine into a different state.
+ */
+bool shiba_tcpm_sink_idle(struct tcpm_port *port)
+{
+	unsigned long flags;
+	bool idle;
+
+	kthread_flush_worker(port->wq);
+	mutex_lock(&port->lock);
+	spin_lock_irqsave(&port->pd_event_lock, flags);
+	idle = !port->pd_events;
+	spin_unlock_irqrestore(&port->pd_event_lock, flags);
+	idle = idle && port->registered && port->attached && port->connected &&
+		port->partner && port->state == SNK_READY &&
+		port->port_type == TYPEC_PORT_SNK && port->pwr_role == TYPEC_SINK &&
+		port->data_role == TYPEC_DEVICE && tcpm_port_is_sink(port) &&
+		port->vbus_present && port->vbus_status == 1 && !port->vbus_source &&
+		!port->pd_supported && !port->pd_capable && !port->explicit_contract &&
+		!port->swap_pending && !port->state_machine_running &&
+		port->delayed_state == INVALID_STATE && port->queued_message == PD_MSG_NONE &&
+		!hrtimer_active(&port->state_machine_timer) &&
+		!hrtimer_active(&port->vdm_state_machine_timer) &&
+		!hrtimer_active(&port->enable_frs_timer) &&
+		!hrtimer_active(&port->vdm_discovery_timer);
+	mutex_unlock(&port->lock);
+	return idle;
+}
+#endif
 
 static void tcpm_state_machine_work(struct kthread_work *work)
 {
