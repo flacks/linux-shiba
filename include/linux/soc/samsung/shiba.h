@@ -33,6 +33,12 @@ bool shiba_scanout_matches(u32 address);
 int shiba_register_scanout(void);
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+bool shiba_ram_scanout_ready(void);
+int shiba_ram_display_blank(void);
+int shiba_ram_display_restore(void);
+#endif
+
 #ifdef CONFIG_SHIBA_HSI0_CLOCK_SNAPSHOT
 int shiba_hsi0_clock_snapshot(void __iomem *top);
 #else

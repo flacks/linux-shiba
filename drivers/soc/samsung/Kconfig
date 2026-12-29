@@ -662,9 +662,26 @@ config SHIBA_HSI2C11_SNAPSHOT
 	  No FIFO data, clock enable, register writes or adapter registration.
 	  Leave disabled outside bring-up.
 
+config SHIBA_RAM_DISPLAY
+	bool "Shiba RAM-only Shoreline blank and restore test"
+	depends on SHIBA_RAM_KEY_WAKE && SHIBA_RAM_UFS_DEVICE_SLEEP
+	depends on ARM64_4K_PAGES && OF_EARLY_FLATTREE && DEBUG_FS
+	depends on DRM_SIMPLEDRM=y && DRM_CLIENT_DEFAULT_FBDEV && FB_DEVICE
+	depends on BACKLIGHT_CLASS_DEVICE=y
+	depends on !FB && !VT && !FRAMEBUFFER_CONSOLE && !DRM_SAMSUNG_DSIM
+	depends on !I2C_CHARDEV
+	help
+	  Use the reserved stock scanout and inherited Shoreline DSI link
+	  with the isolated timer and Power wake tests on read-only UFS.
+	  Verify zero brightness before device suspend, then restore and
+	  check the initial brightness after device resume. Leave this off
+	  outside the serial RAM test.
+
 config SHIBA_DISPLAY_HANDOFF_PROBE
-	bool "Read-only Shiba display handoff probe"
-	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	bool "Read-only Shiba display handoff probe" if !SHIBA_RAM_DISPLAY
+	default y if SHIBA_RAM_DISPLAY
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !PM_SLEEP || SHIBA_RAM_DISPLAY
 	depends on !FB
 	help
 	  Read two allowlisted samples of the inherited DPP0 scanout address,
@@ -676,7 +693,8 @@ config SHIBA_DISPLAY_HANDOFF_PROBE
 	  Leave disabled outside this temporary bring-up diagnostic.
 
 config SHIBA_DISPLAY_TRIGGER_UNMASK
-	bool "Unmask Shiba DECON0 hardware trigger after the display probe"
+	bool "Unmask Shiba DECON0 hardware trigger after the display probe" if !SHIBA_RAM_DISPLAY
+	default y if SHIBA_RAM_DISPLAY
 	depends on SHIBA_DISPLAY_HANDOFF_PROBE
 	help
 	  After two equal handoff samples, require DECON0 GLOBAL_CON to be
@@ -689,7 +707,8 @@ config SHIBA_DISPLAY_TRIGGER_UNMASK
 	  console is the experiment.
 
 config SHIBA_STOCK_SIMPLEFB
-	bool "Use the inherited Shiba scanout with the stock v4 device tree"
+	bool "Use the inherited Shiba scanout with the stock v4 device tree" if !SHIBA_RAM_DISPLAY
+	default y if SHIBA_RAM_DISPLAY
 	depends on SHIBA_DISPLAY_TRIGGER_UNMASK && DRM_SIMPLEDRM=y
 	depends on ARM64_4K_PAGES && OF_EARLY_FLATTREE && INITRAMFS_FORCE
 	help
@@ -700,9 +719,10 @@ config SHIBA_STOCK_SIMPLEFB
 	  for the v2 image with its dedicated display DT.
 
 config SHIBA_DSIM_BRIGHTNESS
-	bool "Shiba inherited DSIM panel brightness"
+	bool "Shiba inherited DSIM panel brightness" if !SHIBA_RAM_DISPLAY
+	default y if SHIBA_RAM_DISPLAY
 	depends on SHIBA_DISPLAY_TRIGGER_UNMASK && DEBUG_FS && !DRM_SAMSUNG_DSIM
-	select BACKLIGHT_CLASS_DEVICE
+	depends on BACKLIGHT_CLASS_DEVICE=y
 	help
 	  Expose the Shoreline panel's normal brightness range through the
 	  backlight class while the bootloader's DSIM0 link is active. Keep

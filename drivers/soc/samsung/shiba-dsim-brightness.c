@@ -21,6 +21,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/soc/samsung/shiba.h>
 #include <video/mipi_display.h>
 
 #define DSIM0_BASE			0x19440000
@@ -265,6 +266,10 @@ struct shiba_dsim {
 	void __iomem *base;
 	void __iomem *dphy;
 	struct mutex lock;
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+	u16 inherited;
+	bool restore_pending;
+#endif
 };
 
 static int shiba_dsim_brightness_read(struct shiba_dsim *dsim)
@@ -329,6 +334,9 @@ static int __init shiba_backlight_register(struct device *parent,
 	bd = backlight_device_register("shoreline", parent, dsim, &shiba_backlight_ops, &props);
 	if (IS_ERR(bd))
 		return PTR_ERR(bd);
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+	dsim->inherited = initial;
+#endif
 	pr_info("shoreline backlight inherited DBV %d\n", initial);
 	return 0;
 }
@@ -336,6 +344,55 @@ static int __init shiba_backlight_register(struct device *parent,
 static struct shiba_dsim shiba_dsim = {
 	.lock = __MUTEX_INITIALIZER(shiba_dsim.lock),
 };
+
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+/* Blank before simpledrm suspends. Keep the public backlight setting
+ * unchanged so the driver can check the inherited level on both cycles.
+ */
+int shiba_ram_display_blank(void)
+{
+	struct shiba_dsim *dsim = &shiba_dsim;
+	u16 observed;
+	int ret;
+
+	guard(mutex)(&dsim->lock);
+	if (dsim->inherited < SHORELINE_NORMAL_MIN || dsim->restore_pending)
+		return -ENODEV;
+	ret = shiba_dsim_get_dbv(dsim->base, dsim->dphy, &observed);
+	if (ret || observed != dsim->inherited)
+		return ret ?: -EIO;
+
+	/* Even a failed transfer can change the panel. The PM core calls
+	 * .end on every path out of .begin, including failed entry.
+	 */
+	dsim->restore_pending = true;
+	ret = shiba_dsim_set_dbv(dsim->base, dsim->dphy, 0);
+	if (!ret)
+		ret = shiba_dsim_get_dbv(dsim->base, dsim->dphy, &observed);
+	return ret ?: (observed ? -EIO : 0);
+}
+
+int shiba_ram_display_restore(void)
+{
+	struct shiba_dsim *dsim = &shiba_dsim;
+	u16 before, after;
+	int check, ret;
+
+	guard(mutex)(&dsim->lock);
+	if (!dsim->restore_pending)
+		return -ENODATA;
+	dsim->restore_pending = false;
+
+	/* Always attempt the restore, even if the blank did not survive. */
+	check = shiba_dsim_get_dbv(dsim->base, dsim->dphy, &before);
+	ret = shiba_dsim_set_dbv(dsim->base, dsim->dphy, dsim->inherited);
+	if (!ret)
+		ret = shiba_dsim_get_dbv(dsim->base, dsim->dphy, &after);
+	if (ret || check || before || after != dsim->inherited)
+		return ret ?: check ?: -EIO;
+	return after;
+}
+#endif
 
 static int shiba_dsim_power_mode_get(void *data, u64 *value)
 {
@@ -437,6 +494,10 @@ static int __init shiba_dsim_brightness_init(void)
 
 	if (!of_machine_is_compatible("google,ZUMA SHIBA") || !shiba_shoreline_selected)
 		return 0;
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+	if (!shiba_ram_scanout_ready())
+		return -ENODEV;
+#endif
 	ret = shiba_dsim_check_node(&parent);
 	if (ret)
 		return ret;

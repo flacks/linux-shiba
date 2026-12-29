@@ -20,6 +20,15 @@
 
 static bool shiba_scanout_reserved __initdata;
 
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+static bool shiba_scanout_bound __initdata;
+
+bool __init shiba_ram_scanout_ready(void)
+{
+	return shiba_scanout_bound;
+}
+#endif
+
 /*
  * At this point arm64 has reserved the kernel, initrd and firmware regions,
  * but has not constructed the linear map yet. Only take an entire, free
@@ -77,5 +86,12 @@ int __init shiba_register_scanout(void)
 	pdev = platform_device_register_resndata(NULL, "simple-framebuffer",
 						PLATFORM_DEVID_NONE,
 						&res, 1, &data, sizeof(data));
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+	if (!IS_ERR(pdev)) {
+		device_lock(&pdev->dev);
+		shiba_scanout_bound = device_is_bound(&pdev->dev);
+		device_unlock(&pdev->dev);
+	}
+#endif
 	return PTR_ERR_OR_ZERO(pdev);
 }

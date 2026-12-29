@@ -185,6 +185,11 @@ static int ram_begin(void)
 	    !ram_window_open() || attempts >= MAX_ATTEMPTS)
 		return -EBUSY;
 
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+	if (shiba_ram_display_blank())
+		return -EIO;
+	pr_info("display blank dbv=0\n");
+#endif
 	WRITE_ONCE(owner, current);
 	return 0;
 }
@@ -215,12 +220,24 @@ static void ram_end(void)
 {
 	bool timer_wake;
 	u64 ms;
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+	int dbv;
+#endif
 
 	WRITE_ONCE(owner, NULL);
+	if (armed)
+		timer_delete_sync(&wake_timer);
+#ifdef CONFIG_SHIBA_RAM_DISPLAY
+	/* Unwind a partial blank even when suspend never reached idle. */
+	dbv = shiba_ram_display_restore();
+	if (dbv < 0) {
+		armed = false;
+		return;
+	}
+	pr_info("display restore dbv=%d\n", dbv);
+#endif
 	if (!armed)
 		return;
-
-	timer_delete_sync(&wake_timer);
 	armed = false;
 	ms = fire_ns >= start_ns ? div_u64(fire_ns - start_ns, NSEC_PER_MSEC) : 0;
 	timer_wake = entered && ms >= WAKE_MS - 100 && ms < WAKE_MS + 500;
