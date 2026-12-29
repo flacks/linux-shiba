@@ -711,8 +711,7 @@ static int get_ether_addr_str(u8 dev_addr[ETH_ALEN], char *str, int len)
 	if (len < 18)
 		return -EINVAL;
 
-	snprintf(str, len, "%pM", dev_addr);
-	return 18;
+	return scnprintf(str, len, "%pM\n", dev_addr);
 }
 
 static const struct net_device_ops eth_netdev_ops = {
@@ -941,17 +940,9 @@ EXPORT_SYMBOL_GPL(gether_set_dev_addr);
 
 int gether_get_dev_addr(struct net_device *net, char *dev_addr, int len)
 {
-	struct eth_dev *dev;
-	int ret;
+	struct eth_dev *dev = netdev_priv(net);
 
-	dev = netdev_priv(net);
-	ret = get_ether_addr_str(dev->dev_mac, dev_addr, len);
-	if (ret + 1 < len) {
-		dev_addr[ret++] = '\n';
-		dev_addr[ret] = '\0';
-	}
-
-	return ret;
+	return get_ether_addr_str(dev->dev_mac, dev_addr, len);
 }
 EXPORT_SYMBOL_GPL(gether_get_dev_addr);
 
@@ -970,17 +961,9 @@ EXPORT_SYMBOL_GPL(gether_set_host_addr);
 
 int gether_get_host_addr(struct net_device *net, char *host_addr, int len)
 {
-	struct eth_dev *dev;
-	int ret;
+	struct eth_dev *dev = netdev_priv(net);
 
-	dev = netdev_priv(net);
-	ret = get_ether_addr_str(dev->host_mac, host_addr, len);
-	if (ret + 1 < len) {
-		host_addr[ret++] = '\n';
-		host_addr[ret] = '\0';
-	}
-
-	return ret;
+	return get_ether_addr_str(dev->host_mac, host_addr, len);
 }
 EXPORT_SYMBOL_GPL(gether_get_host_addr);
 

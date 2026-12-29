@@ -194,7 +194,8 @@ int gether_set_dev_addr(struct net_device *net, const char *dev_addr);
  * @len: length of the @dev_addr buffer
  *
  * This gets the device-side Ethernet address of this ethernet-over-usb link.
- * Returns zero on success, else negative errno.
+ * Returns the number of bytes written excluding the terminating NUL,
+ * or a negative errno. A trailing newline is included if it fits.
  */
 int gether_get_dev_addr(struct net_device *net, char *dev_addr, int len);
 
@@ -216,7 +217,8 @@ int gether_set_host_addr(struct net_device *net, const char *host_addr);
  * @len: length of the @host_addr buffer
  *
  * This gets the host-side Ethernet address of this ethernet-over-usb link.
- * Returns zero on success, else negative errno.
+ * Returns the number of bytes written excluding the terminating NUL,
+ * or a negative errno. A trailing newline is included if it fits.
  */
 int gether_get_host_addr(struct net_device *net, char *host_addr, int len);
 
