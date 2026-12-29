@@ -391,7 +391,7 @@ void platform_unregister_drivers(struct platform_driver * const *drivers,
 #define platform_register_drivers(drivers, count) \
 	__platform_register_drivers(drivers, count, THIS_MODULE, KBUILD_MODNAME)
 
-#ifdef CONFIG_SUSPEND
+#if defined(CONFIG_SUSPEND) || defined(CONFIG_SHIBA_PHOSH_DEVPM_TEST)
 extern int platform_pm_suspend(struct device *dev);
 extern int platform_pm_resume(struct device *dev);
 #else

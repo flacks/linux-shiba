@@ -426,6 +426,16 @@ config SHIBA_PHOSH_SCSI_TEST
 	  managed start/stop and three well-known units. Keep the host
 	  powered and reject any UFS command during the test.
 
+config SHIBA_PHOSH_DEVPM_TEST
+	bool "Exercise Shiba synchronous device suspend on the Phosh root"
+	depends on SHIBA_PHOSH_SCSI_TEST && SHIBA_PHOSH_PREPARE_TEST
+	depends on USB_DWC3=y && SHIBA_WDT_CORE_HANDOFF && SHIBA_WDT_DIAGNOSTICS
+	help
+	  Run the PM core's regular suspend and resume callbacks once on
+	  the temporary USB kernel with the desktop frozen. Retain UFS,
+	  USB and the CL0 watchdog. Require pm_async=off and a working
+	  recovery path. Do not enter late, noirq or system sleep.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 

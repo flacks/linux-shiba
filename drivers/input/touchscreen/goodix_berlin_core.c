@@ -693,6 +693,10 @@ static int goodix_berlin_suspend(struct device *dev)
 {
 	struct goodix_berlin_core *cd = dev_get_drvdata(dev);
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (shiba_dpm_mark(SHIBA_DPM_TOUCH, false))
+		return -EBUSY;
+#endif
 	disable_irq(cd->irq);
 	return goodix_berlin_power_off(cd);
 }
@@ -708,7 +712,11 @@ static int goodix_berlin_resume(struct device *dev)
 
 	enable_irq(cd->irq);
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	return shiba_dpm_mark(SHIBA_DPM_TOUCH, true);
+#else
 	return 0;
+#endif
 }
 
 EXPORT_GPL_SIMPLE_DEV_PM_OPS(goodix_berlin_pm_ops,

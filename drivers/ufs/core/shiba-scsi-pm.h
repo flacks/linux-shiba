@@ -26,6 +26,40 @@ static bool shiba_scsi_bound(struct ufs_hba *hba, struct scsi_device *sdev,
 	       dev->driver->pm->resume == ufshcd_wl_resume;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+struct shiba_scsi_walk {
+	struct ufs_hba *hba;
+	struct scsi_device **units;
+};
+
+static bool shiba_scsi_check_walk(void *data, bool suspended)
+{
+	struct shiba_scsi_walk *walk = data;
+	struct ufs_hba *hba = walk->hba;
+	int i;
+
+	if (hba->is_sys_suspended != suspended || !hba->complete_put ||
+	    hba->dev->power.is_suspended != suspended || hba->dev->power.direct_complete)
+		return false;
+	for (i = 0; i < SHIBA_SCSI_UNITS; i++) {
+		struct scsi_device *sdev = walk->units[i];
+		struct device *dev = &sdev->sdev_gendev;
+		bool valid;
+
+		if (!device_trylock(dev))
+			return false;
+		valid = dev->power.is_suspended == suspended && !dev->power.direct_complete &&
+			shiba_ufs_queue_state(sdev, 0, suspended) &&
+			shiba_ufs_probe_queue(sdev->request_queue, suspended) &&
+			(i >= SHIBA_UFS_DISKS || shiba_sd_pm_ready(sdev, suspended));
+		device_unlock(dev);
+		if (!valid)
+			return false;
+	}
+	return true;
+}
+#endif
+
 /*
  * The caller owns scan_mutex and has already drained the four disks.
  * Do the same timed drain for all three WLUNs before entering the SCSI
@@ -39,7 +73,12 @@ static int shiba_ufs_scsi_trial(struct ufs_hba *hba, struct scsi_device **disks)
 	struct scsi_device *units[SHIBA_SCSI_UNITS] = {};
 	struct scsi_device *sdev;
 	struct device *dev;
-	int locked = 0, pinned = 0, suspended = 0;
+	int locked = 0, pinned = 0;
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	struct shiba_scsi_walk walk = { .hba = hba, .units = units };
+#else
+	int suspended = 0;
+#endif
 	int i, ret = -EBUSY;
 
 	if (READ_ONCE(shiba_ufs_callback_owner) || pm_runtime_get_if_active(hba->dev) <= 0)
@@ -74,6 +113,17 @@ static int shiba_ufs_scsi_trial(struct ufs_hba *hba, struct scsi_device **disks)
 			goto out;
 
 	WRITE_ONCE(shiba_ufs_callback_owner, current);
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	/* The PM core takes each device lock itself. Keep active references
+	 * and queue ownership, and never dispatch on a different task.
+	 */
+	while (locked)
+		device_unlock(&units[--locked]->sdev_gendev);
+	ret = shiba_dpm_cycle(shiba_scsi_check_walk, &walk);
+	for (i = SHIBA_SCSI_UNITS - 1; i >= SHIBA_UFS_DISKS; i--)
+		if (units[i]->quiesced_by == current)
+			scsi_device_resume(units[i]);
+#else
 	for (i = 0; i < SHIBA_SCSI_UNITS; i++) {
 		sdev = units[i];
 		dev = &sdev->sdev_gendev;
@@ -101,6 +151,7 @@ resume:
 		    (suspended < SHIBA_UFS_DISKS && !shiba_sd_pm_ready(sdev, false)))
 			ret = -EIO;
 	}
+#endif
 	WRITE_ONCE(shiba_ufs_callback_owner, NULL);
 out:
 	/* A failed bus suspend may already have released its queue.

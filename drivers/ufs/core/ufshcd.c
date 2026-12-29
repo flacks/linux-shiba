@@ -366,7 +366,11 @@ int shiba_ufs_check_freeze(void)
 		return -EBUSY;
 	}
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (shiba_dpm_finish(dev, &hba->complete_put, shiba_ufs_drain(dev, &first))) {
+#else
 	if (shiba_ufs_drain(dev, &first)) {
+#endif
 		pr_info("shiba-ufs: queue drain or release not verified\n");
 		return -EBUSY;
 	}
@@ -11768,6 +11772,10 @@ int ufshcd_system_suspend(struct device *dev)
 
 	ret = ufshcd_suspend(hba);
 out:
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (!ret)
+		ret = shiba_dpm_mark(SHIBA_DPM_UFS, false);
+#endif
 	trace_ufshcd_system_suspend(hba, ret,
 		ktime_to_us(ktime_sub(ktime_get(), start)),
 		hba->curr_dev_pwr_mode, hba->uic_link_state);
@@ -11811,6 +11819,10 @@ int ufshcd_system_resume(struct device *dev)
 	ret = ufshcd_resume(hba);
 
 out:
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (!ret)
+		ret = shiba_dpm_mark(SHIBA_DPM_UFS, true);
+#endif
 	trace_ufshcd_system_resume(hba, ret,
 		ktime_to_us(ktime_sub(ktime_get(), start)),
 		hba->curr_dev_pwr_mode, hba->uic_link_state);

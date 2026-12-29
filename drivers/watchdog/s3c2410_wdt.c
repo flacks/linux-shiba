@@ -1143,10 +1143,17 @@ static int s3c2410wdt_zuma_sleep(struct s3c2410_wdt *wdt, bool resume)
 	unsigned int left;
 
 	/*
-	 * CL0 is already running and cannot be stopped. Only the RAM test
-	 * has a bounded idle wait and a userspace owner checking each cycle.
+	 * CL0 stays running. Only the RAM idle test and synchronous
+	 * handheld PM test have a userspace owner checking each cycle.
 	 */
-	if (!shiba_ram_s2idle_active() || !watchdog_active(wdd) ||
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (shiba_dpm_mark(SHIBA_DPM_WDT, resume))
+		return -EBUSY;
+#else
+	if (!shiba_ram_s2idle_active())
+		return -EBUSY;
+#endif
+	if (!watchdog_active(wdd) ||
 	    !watchdog_hw_running(wdd) || wdd->timeout != 60)
 		return -EBUSY;
 

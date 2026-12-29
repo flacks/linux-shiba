@@ -2903,8 +2903,31 @@ int dwc3_pm_prepare(struct dwc3 *dwc)
 }
 EXPORT_SYMBOL_GPL(dwc3_pm_prepare);
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+/* Keep the connected console transport on its inherited USB2 link. */
+static int dwc3_shiba_retain(struct device *dev, bool resume)
+{
+	struct dwc3 *dwc = dev_get_drvdata(dev);
+
+	if (!of_machine_is_compatible("google,ZUMA SHIBA") ||
+	    !of_device_is_compatible(dev->of_node, "google,shiba-dwc3-handoff") ||
+	    strcmp(of_node_full_name(dev->of_node), "/shiba-usb-handoff/usb@11210000") ||
+	    dwc->dr_mode != USB_DR_MODE_PERIPHERAL ||
+	    dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE ||
+	    !pm_runtime_active(dev) || !dwc->gadget || !dwc->connected ||
+	    !dwc->softconnect || !dwc->pullups_connected ||
+	    dwc->gadget->speed != USB_SPEED_HIGH ||
+	    dwc->gadget->state != USB_STATE_CONFIGURED)
+		return -EBUSY;
+	return shiba_dpm_mark(SHIBA_DPM_USB, resume);
+}
+#endif
+
 static int dwc3_plat_suspend(struct device *dev)
 {
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	return dwc3_shiba_retain(dev, false);
+#endif
 #ifdef CONFIG_SHIBA_RAM_USB_UDC
 	return dwc3_shiba_suspend(dev_get_drvdata(dev));
 #else
@@ -2914,6 +2937,9 @@ static int dwc3_plat_suspend(struct device *dev)
 
 static int dwc3_plat_resume(struct device *dev)
 {
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	return dwc3_shiba_retain(dev, true);
+#endif
 #ifdef CONFIG_SHIBA_RAM_USB_UDC
 	return dwc3_shiba_resume(dev_get_drvdata(dev));
 #else

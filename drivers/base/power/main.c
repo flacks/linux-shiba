@@ -32,6 +32,7 @@
 #include <linux/async.h>
 #include <linux/suspend.h>
 #include <linux/freezer.h>
+#include <linux/console.h>
 #include <trace/events/power.h>
 #include <linux/cpufreq.h>
 #include <linux/devfreq.h>
@@ -72,6 +73,12 @@ static struct {
 	unsigned long deadline;
 	unsigned int prepared, completed;
 	unsigned int prepare_calls, complete_calls;
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	unsigned int suspended, resumed, direct, syscore;
+	unsigned int suspend_calls, resume_calls, seen[2];
+	struct task_struct *owner;
+	bool resuming;
+#endif
 } shiba_dpm;
 #endif
 
@@ -379,7 +386,7 @@ static void dpm_wait_for_subordinate(struct device *dev, bool async)
 static pm_callback_t pm_op(const struct dev_pm_ops *ops, pm_message_t state)
 {
 	switch (state.event) {
-#ifdef CONFIG_SUSPEND
+#if defined(CONFIG_SUSPEND) || defined(CONFIG_SHIBA_PHOSH_DEVPM_TEST)
 	case PM_EVENT_SUSPEND:
 		return ops->suspend;
 	case PM_EVENT_RESUME:
@@ -1136,6 +1143,9 @@ static void device_resume(struct device *dev, pm_message_t state, bool async)
 	if (!dev->power.is_suspended)
 		goto Complete;
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	shiba_dpm.resumed++;
+#endif
 	dev->power.is_suspended = false;
 
 	if (dev->power.direct_complete) {
@@ -1199,6 +1209,10 @@ static void device_resume(struct device *dev, pm_message_t state, bool async)
 	}
 
  End:
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (callback)
+		shiba_dpm.resume_calls++;
+#endif
 	error = dpm_run_callback(callback, dev, state, info);
 
 	device_unlock(dev);
@@ -1965,6 +1979,11 @@ static void device_suspend(struct device *dev, pm_message_t state, bool async)
 
 	dpm_wait_for_subordinate(dev, async);
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	/* Stop at the next device boundary. Always run the full unwind. */
+	if (current != shiba_dpm.owner || time_after_eq(jiffies, shiba_dpm.deadline))
+		WRITE_ONCE(async_error, -ETIMEDOUT);
+#endif
 	if (READ_ONCE(async_error)) {
 		dev->power.direct_complete = false;
 		goto Complete;
@@ -2052,6 +2071,10 @@ static void device_suspend(struct device *dev, pm_message_t state, bool async)
 		callback = pm_op(dev->driver->pm, state);
 	}
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (callback)
+		shiba_dpm.suspend_calls++;
+#endif
 	error = dpm_run_callback(callback, dev, state, info);
 
  End:
@@ -2068,6 +2091,15 @@ static void device_suspend(struct device *dev, pm_message_t state, bool async)
 	dpm_watchdog_clear(&wd);
 
  Complete:
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (dev->power.syscore) {
+		shiba_dpm.syscore++;
+	} else if (dev->power.is_suspended) {
+		shiba_dpm.suspended++;
+		if (dev->power.direct_complete)
+			shiba_dpm.direct++;
+	}
+#endif
 	if (error) {
 		WRITE_ONCE(async_error, error);
 		dpm_save_failed_dev(dev_name(dev));
@@ -2382,6 +2414,53 @@ int dpm_prepare(pm_message_t state)
 #error "Shiba device preparation requires the isolated handheld SCSI test"
 #endif
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+/* A single owner must see each retained driver once per direction. */
+int shiba_dpm_mark(enum shiba_dpm_path path, bool resume)
+{
+	if (READ_ONCE(shiba_dpm.owner) != current || resume != shiba_dpm.resuming ||
+	    (unsigned int)path >= SHIBA_DPM_PATHS || (shiba_dpm.seen[resume] & BIT(path)))
+		return -EBUSY;
+	shiba_dpm.seen[resume] |= BIT(path);
+	return 0;
+}
+
+int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
+{
+	unsigned int all = BIT(SHIBA_DPM_PATHS) - 1;
+	int ret;
+
+	lockdep_assert_held(&system_transition_mutex);
+	if (!pm_freezing || !pm_nosig_freezing || READ_ONCE(pm_async_enabled) ||
+	    shiba_dpm.owner || shiba_dpm.resuming || !shiba_dpm.prepared)
+		return -EBUSY;
+
+	WRITE_ONCE(shiba_dpm.owner, current);
+	console_suspend_all();
+	pm_restrict_gfp_mask();
+	ret = dpm_suspend(PMSG_SUSPEND);
+	if (!ret && (shiba_dpm.suspended + shiba_dpm.syscore != shiba_dpm.prepared ||
+		     shiba_dpm.seen[0] != all || !check(context, true)))
+		ret = -EIO;
+
+	/* Even a failed suspend moves the unvisited entries to the resume list. */
+	shiba_dpm.resuming = true;
+	dpm_resume(PMSG_RESUME);
+	if (READ_ONCE(async_error) || shiba_dpm.resumed != shiba_dpm.suspended ||
+	    shiba_dpm.seen[1] != shiba_dpm.seen[0] || !check(context, false))
+		ret = -EIO;
+	pm_restore_gfp_mask();
+	console_resume_all();
+	WRITE_ONCE(shiba_dpm.owner, NULL);
+	if (ret)
+		return ret;
+	pr_info("shiba-dpm: suspended=%u resumed=%u suspend_calls=%u resume_calls=%u direct=%u syscore=%u\n",
+		shiba_dpm.suspended, shiba_dpm.resumed, shiba_dpm.suspend_calls,
+		shiba_dpm.resume_calls, shiba_dpm.direct, shiba_dpm.syscore);
+	return 0;
+}
+#endif
+
 /*
  * Check the live UFS driver's reference across the PM core transition.
  * No driver or queue locks may be held when blocking probes. The deadline
@@ -2402,6 +2481,20 @@ int shiba_dpm_rehearse(struct device *host, const bool *held)
 	if (!ret && (!host->power.is_prepared || !READ_ONCE(*held)))
 		ret = -EIO;
 
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	/* On success the caller owns completion after releasing all queues. */
+	if (!ret)
+		return 0;
+#endif
+	return shiba_dpm_finish(host, held, ret);
+}
+
+int shiba_dpm_finish(struct device *host, const bool *held, int ret)
+{
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+	if (!ret && (!READ_ONCE(*held) || !shiba_dpm.resuming))
+		ret = -EIO;
+#endif
 	/* Restore probing, thermal control and every partial success. */
 	dpm_complete(PMSG_RESUME);
 	if (ret)

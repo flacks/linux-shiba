@@ -1250,7 +1250,7 @@ static int platform_legacy_resume(struct device *dev)
 
 #endif /* CONFIG_PM_SLEEP */
 
-#ifdef CONFIG_SUSPEND
+#if defined(CONFIG_SUSPEND) || defined(CONFIG_SHIBA_PHOSH_DEVPM_TEST)
 
 int platform_pm_suspend(struct device *dev)
 {

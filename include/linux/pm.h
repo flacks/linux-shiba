@@ -829,7 +829,20 @@ extern int dpm_suspend_late(pm_message_t state);
 extern int dpm_suspend(pm_message_t state);
 extern int dpm_prepare(pm_message_t state);
 #ifdef CONFIG_SHIBA_PHOSH_PREPARE_TEST
+int shiba_dpm_finish(struct device *host, const bool *held, int ret);
 int shiba_dpm_rehearse(struct device *host, const bool *held);
+#ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
+enum shiba_dpm_path {
+	SHIBA_DPM_WDT,
+	SHIBA_DPM_USB,
+	SHIBA_DPM_UFS,
+	SHIBA_DPM_TOUCH,
+	SHIBA_DPM_PATHS,
+};
+
+int shiba_dpm_mark(enum shiba_dpm_path path, bool resume);
+int shiba_dpm_cycle(bool (*check)(void *, bool), void *context);
+#endif
 #endif
 
 extern void __suspend_report_result(const char *function, struct device *dev, void *fn, int ret);
