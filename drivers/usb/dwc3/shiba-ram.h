@@ -23,6 +23,17 @@ static bool dwc3_shiba_zero(struct dwc3 *dwc)
 	return dwc->gadget_driver && dwc->gadget_driver->function &&
 		!strcmp(dwc->gadget_driver->function, "zero");
 }
+#elif defined(CONFIG_SHIBA_RAM_USB_RNDIS)
+#define SHIBA_UDC_LOG "shiba-ram-usb: rndis "
+
+static bool dwc3_shiba_rndis(struct dwc3 *dwc)
+{
+	/* The RAM init creates only g1, with one RNDIS function. */
+	return dwc->gadget_driver && dwc->gadget_driver->function &&
+		!strcmp(dwc->gadget_driver->function, "g1") &&
+		dwc->gadget_driver->driver.name &&
+		!strcmp(dwc->gadget_driver->driver.name, "configfs-gadget.g1");
+}
 #else
 #define SHIBA_UDC_LOG "shiba-ram-usb: "
 #endif
@@ -42,10 +53,16 @@ static bool dwc3_shiba_ready(struct dwc3 *dwc)
 
 static bool dwc3_shiba_session(struct dwc3 *dwc, bool entering __maybe_unused)
 {
-#ifdef CONFIG_SHIBA_RAM_USB_LOOPBACK
-	if (!dwc3_shiba_controller(dwc) || !dwc3_shiba_zero(dwc) ||
-	    !dwc->pullups_connected || !dwc->softconnect)
+#if defined(CONFIG_SHIBA_RAM_USB_LOOPBACK) || defined(CONFIG_SHIBA_RAM_USB_RNDIS)
+	if (!dwc3_shiba_controller(dwc) || !dwc->pullups_connected || !dwc->softconnect)
 		return false;
+#ifdef CONFIG_SHIBA_RAM_USB_RNDIS
+	if (!dwc3_shiba_rndis(dwc))
+		return false;
+#else
+	if (!dwc3_shiba_zero(dwc))
+		return false;
+#endif
 
 	/* Enumeration after resume is asynchronous. PID 1 waits for the
 	 * host to configure the device and checks the binding again.

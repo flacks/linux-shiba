@@ -1071,15 +1071,28 @@ config SHIBA_RAM_USB_LOOPBACK
 	  fresh payload after each configuration. Use only on a wired test
 	  host with no other gadget drivers compiled in.
 
+config SHIBA_RAM_USB_RNDIS
+	bool "Allow configfs RNDIS in the Shiba RAM USB sleep test"
+	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI
+	depends on USB_CONFIGFS_RNDIS && USB_F_RNDIS=y && USB_CONFIGFS=y
+	depends on !USB_ZERO && !USB_OTG && !USB_ROLE_SWITCH && !TYPEC
+	depends on NET && INET && UNIX && !PACKET && !IPV6 && !NETFILTER
+	help
+	  Use the inherited high-speed peripheral with one RNDIS function
+	  on a dedicated USB link. Check the configured gadget across the
+	  UFS sleep stages. Use only with the isolated RAM init and an
+	  attached test host. Leave disabled on installed systems.
+
 config SHIBA_RAM_USB_UDC
 	bool "Allow a DWC3 peripheral in the Shiba RAM sleep test"
-	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !NET && !PCI
+	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI
 	depends on USB_SUPPORT && USB_GADGET=y && !USB && USB_DWC3_GADGET=y
 	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y
-	depends on !USB_CONFIGFS && !USB_ROLE_SWITCH && !TYPEC
-	depends on !USB_LIBCOMPOSITE || SHIBA_RAM_USB_LOOPBACK
+	depends on !USB_ROLE_SWITCH && !TYPEC
+	depends on (!NET && !USB_CONFIGFS) || SHIBA_RAM_USB_RNDIS
+	depends on !USB_LIBCOMPOSITE || SHIBA_RAM_USB_LOOPBACK || SHIBA_RAM_USB_RNDIS
 	help
-	  Exercise DWC3 system PM unbound or with Gadget Zero. Keep
+	  Exercise DWC3 system PM unbound, with Gadget Zero or with RNDIS. Keep
 	  the high-speed USB device controller in peripheral mode while
 	  checking the read-only UFS device and the serial watchdog.
 	  Only for the isolated RAM init with the USB handoff enabled.
@@ -1090,7 +1103,7 @@ config SHIBA_RAM_S2IDLE_SUPPORTED
 	depends on INITRAMFS_FORCE && SYSFS
 	depends on SUSPEND_FREEZER && PM_SLEEP_DEBUG && !HIBERNATION
 	depends on (!BLOCK || SHIBA_RAM_UFS_SUPPORTED)
-	depends on (!(PCI || NET) || SHIBA_RAM_WLAN_PROFILE) && !MODULES
+	depends on (!(PCI || NET) || SHIBA_RAM_WLAN_PROFILE || SHIBA_RAM_USB_RNDIS) && !MODULES
 	depends on !USB_SUPPORT || SHIBA_RAM_USB_UDC
 	depends on !CPU_IDLE && !PM_AUTOSLEEP
 
