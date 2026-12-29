@@ -41,7 +41,8 @@ config SHIBA_RAM_SIDE_KEYS
 	bool "Shiba RAM-only side key test"
 	depends on PINCTRL_ZUMA && SHIBA_RAM_S2IDLE_TEST && SHIBA_WDT_CORE_HANDOFF
 	depends on KEYBOARD_GPIO=y && INPUT_EVDEV=y
-	depends on !NET && !PCI && !GPIO_CDEV && !GPIO_SYSFS
+	depends on !PCI && !GPIO_CDEV && !GPIO_SYSFS
+	depends on !NET || (SHIBA_RAM_USB_TOUCH_WAKE && SHIBA_RAM_USB_UDC)
 	depends on (!BLOCK && !REGULATOR) || SHIBA_RAM_UFS_DEVICE_SLEEP
 	help
 	  Test the stock Power and volume keys with the serial RAM image.

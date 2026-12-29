@@ -1718,7 +1718,8 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 
 	if (!providers_only && ctrl->eint_gpio_init)
 		ctrl->eint_gpio_init(drvdata);
-	if ((!providers_only || shiba_ram_keys_ctrl(dev)) && ctrl->eint_wkup_init)
+	if ((!providers_only || (shiba_ram_keys_ctrl(dev) && !shiba_ram_tcpm_ctrl(dev))) &&
+	    ctrl->eint_wkup_init)
 		ctrl->eint_wkup_init(drvdata);
 
 	if (ctrl->pud_value_init)
@@ -1734,7 +1735,9 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_unregister;
 
-	/* Install the dedicated IRQ parent only after gpiolib is ready. */
+	/* In the combined RAM test the alert and keys share ALIVE.
+	 * Install their parents together, once, after gpiolib is ready.
+	 */
 	if (providers_only && (shiba_ram_touch_ctrl(dev) || shiba_ram_tcpm_ctrl(dev))) {
 		if (!ctrl->eint_wkup_init) {
 			ret = -ENODEV;

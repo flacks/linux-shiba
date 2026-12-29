@@ -1072,9 +1072,22 @@ config SHIBA_RAM_USB_LOOPBACK
 	  fresh payload after each configuration. Use only on a wired test
 	  host with no other gadget drivers compiled in.
 
+config SHIBA_RAM_USB_TOUCH_WAKE
+	bool "Combine Shiba RAM USB-C and touchscreen wake tests"
+	depends on SHIBA_RAM_UFS_SUPPORTED && !PCI && !MODULES && DEBUG_FS
+	depends on USB_DWC3_GADGET=y && USB_CONFIGFS_RNDIS && TYPEC_TCPCI=y
+	depends on KEYBOARD_GPIO=y && INPUT_EVDEV=y && TOUCHSCREEN_GOODIX_BERLIN_SPI=y
+	depends on DRM_SIMPLEDRM=y && !VT && !GPIO_CDEV && !GPIO_SYSFS
+	help
+	  Allow the isolated RNDIS profile to include the display's debugfs
+	  support and the three side keys. Use the inherited USB-C connection
+	  throughout the timer and Power wake tests. Only Power may wake the
+	  system. Leave disabled outside the matching RAM image.
+
 config SHIBA_RAM_USB_TCPM
 	bool "Exercise the Shiba inherited USB-C attachment during RAM sleep"
-	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI && !MODULES
+	depends on SHIBA_RAM_UFS_SUPPORTED && !PCI && !MODULES
+	depends on !DEBUG_FS || SHIBA_RAM_USB_TOUCH_WAKE
 	depends on USB=y && USB_DWC3_GADGET=y && USB_CONFIGFS_RNDIS
 	depends on TYPEC_TCPCI=y && USB_ROLE_SWITCH=y && !USB_OTG
 	depends on I2C_EXYNOS5=y && !I2C_CHARDEV
@@ -1086,6 +1099,7 @@ config SHIBA_RAM_USB_TCPM
 
 config SHIBA_RAM_USB_MANAGED
 	bool "Exercise a managed Shiba USB-C sink during RAM sleep"
+	depends on !SHIBA_RAM_USB_TOUCH_WAKE
 	depends on SHIBA_RAM_USB_TCPM && SHIBA_RAM_USB_UDC
 	depends on SHIBA_RAM_USB_RNDIS && SHIBA_USB_RECONNECT
 	help
@@ -1096,7 +1110,8 @@ config SHIBA_RAM_USB_MANAGED
 
 config SHIBA_RAM_USB_RNDIS
 	bool "Allow configfs RNDIS in the Shiba RAM USB sleep test"
-	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI
+	depends on SHIBA_RAM_UFS_SUPPORTED && !PCI
+	depends on !DEBUG_FS || (SHIBA_RAM_USB_TOUCH_WAKE && SHIBA_RAM_USB_TCPM)
 	depends on USB_CONFIGFS_RNDIS && USB_F_RNDIS=y && USB_CONFIGFS=y
 	depends on !USB_ZERO && !USB_OTG
 	depends on (!USB_ROLE_SWITCH && !TYPEC) || SHIBA_RAM_USB_TCPM
@@ -1109,7 +1124,8 @@ config SHIBA_RAM_USB_RNDIS
 
 config SHIBA_RAM_USB_UDC
 	bool "Allow a DWC3 peripheral in the Shiba RAM sleep test"
-	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI
+	depends on SHIBA_RAM_UFS_SUPPORTED && !PCI
+	depends on !DEBUG_FS || (SHIBA_RAM_USB_TOUCH_WAKE && SHIBA_RAM_USB_RNDIS)
 	depends on USB_SUPPORT && USB_GADGET=y && USB_DWC3_GADGET=y
 	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y
 	depends on (!USB && !USB_ROLE_SWITCH && !TYPEC) || SHIBA_RAM_USB_TCPM

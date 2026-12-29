@@ -166,6 +166,7 @@ static int exynos_irq_set_type(struct irq_data *irqd, unsigned int type)
 	    (irqd->hwirq || !shiba_ram_touch_bank(bank) || type != IRQ_TYPE_EDGE_FALLING))
 		return -EINVAL;
 	if (shiba_ram_tcpm_ctrl(bank->drvdata->dev) &&
+	    (irqd->hwirq >= bank->nr_pins || !(shiba_ram_key_mask(bank) & BIT(irqd->hwirq))) &&
 	    (irqd->hwirq != 3 || !shiba_ram_tcpm_bank(bank) || type != IRQ_TYPE_LEVEL_LOW))
 		return -EINVAL;
 
@@ -329,12 +330,11 @@ static int exynos_eint_irq_map(struct irq_domain *h, unsigned int virq,
 {
 	struct samsung_pin_bank *b = h->host_data;
 
-	if (shiba_ram_keys_ctrl(b->drvdata->dev) &&
-	    (hw >= b->nr_pins || !(shiba_ram_key_mask(b) & BIT(hw))))
+	if ((shiba_ram_keys_ctrl(b->drvdata->dev) || shiba_ram_tcpm_ctrl(b->drvdata->dev)) &&
+	    (hw >= b->nr_pins || !(shiba_ram_key_mask(b) & BIT(hw))) &&
+	    (hw != 3 || !shiba_ram_tcpm_bank(b)))
 		return -EPERM;
 	if (shiba_ram_touch_ctrl(b->drvdata->dev) && (hw || !shiba_ram_touch_bank(b)))
-		return -EPERM;
-	if (shiba_ram_tcpm_ctrl(b->drvdata->dev) && (hw != 3 || !shiba_ram_tcpm_bank(b)))
 		return -EPERM;
 
 	irq_set_chip_data(virq, b);
@@ -823,14 +823,12 @@ out:
 }
 
 /*
- * Each RAM consumer needs one line. Validate its dedicated route before
- * publishing a domain. A missing parent must never fall back to muxed EINTs.
+ * The isolated RAM consumers use only dedicated parents. Validate the
+ * whole controller before installing any chained handlers. Two side keys
+ * share one bank and hence one IRQ domain.
  */
-static int __init shiba_ram_single_eint(struct samsung_pinctrl_drv_data *d,
-				       const struct exynos_irq_chip *chip,
-				       struct samsung_pin_bank *bank, unsigned int hwirq)
+static int __init shiba_ram_parent(struct samsung_pin_bank *bank, unsigned int hwirq)
 {
-	struct exynos_weint_data *data;
 	struct device_node *np;
 	int irq;
 
@@ -845,31 +843,76 @@ static int __init shiba_ram_single_eint(struct samsung_pinctrl_drv_data *d,
 		return irq ?: -ENXIO;
 	if (irq_has_action(irq) || irq_get_handler_data(irq))
 		return -EBUSY;
+	return irq;
+}
 
-	data = devm_kzalloc(d->dev, sizeof(*data), GFP_KERNEL);
-	bank->irq_chip = devm_kmemdup(d->dev, chip, sizeof(*chip), GFP_KERNEL);
-	if (!data || !bank->irq_chip)
+static int __init shiba_ram_install_eints(struct samsung_pinctrl_drv_data *d,
+					 const struct exynos_irq_chip *chip,
+					 struct exynos_weint_data *lines, unsigned int count)
+{
+	struct exynos_weint_data *data;
+	unsigned int i, j;
+	int parents[4], ret;
+
+	if (!count || count > ARRAY_SIZE(parents))
+		return -EINVAL;
+	for (i = 0; i < count; i++) {
+		parents[i] = shiba_ram_parent(lines[i].bank, lines[i].irq);
+		if (parents[i] < 0)
+			return parents[i];
+		for (j = 0; j < i; j++)
+			if (parents[j] == parents[i])
+				return -EBUSY;
+		if (lines[i].bank->irq_domain)
+			return -EBUSY;
+	}
+
+	data = devm_kmemdup(d->dev, lines, sizeof(*data) * count, GFP_KERNEL);
+	if (!data)
 		return -ENOMEM;
-	bank->irq_chip->chip.name = bank->name;
-	bank->irq_domain = irq_domain_create_linear(bank->fwnode, bank->nr_pins,
-						    &exynos_eint_irqd_ops, bank);
-	if (!bank->irq_domain)
-		return -ENXIO;
+	for (i = 0; i < count; i++) {
+		struct samsung_pin_bank *bank = data[i].bank;
 
-	data->bank = bank;
-	data->irq = hwirq;
-	irq_set_chained_handler_and_data(irq, exynos_irq_eint0_15, data);
+		if (bank->irq_domain)
+			continue;
+		bank->irq_chip = devm_kmemdup(d->dev, chip, sizeof(*chip), GFP_KERNEL);
+		if (!bank->irq_chip) {
+			ret = -ENOMEM;
+			goto remove_domains;
+		}
+		bank->irq_chip->chip.name = bank->name;
+		bank->irq_domain = irq_domain_create_linear(bank->fwnode, bank->nr_pins,
+							    &exynos_eint_irqd_ops, bank);
+		if (!bank->irq_domain) {
+			ret = -ENXIO;
+			goto remove_domains;
+		}
+	}
+	for (i = 0; i < count; i++)
+		irq_set_chained_handler_and_data(parents[i], exynos_irq_eint0_15, &data[i]);
 	return 0;
+
+remove_domains:
+	while (i) {
+		struct samsung_pin_bank *bank = data[--i].bank;
+
+		if (bank->irq_domain) {
+			irq_domain_remove(bank->irq_domain);
+			bank->irq_domain = NULL;
+		}
+	}
+	return ret;
 }
 
 static int __init shiba_ram_touch_eint(struct samsung_pinctrl_drv_data *d,
 				       const struct exynos_irq_chip *chip)
 {
+	struct exynos_weint_data line = { .bank = d->pin_banks };
 	int ret;
 
 	if (!d->nr_banks || !shiba_ram_touch_bank(d->pin_banks))
 		return -ENODEV;
-	ret = shiba_ram_single_eint(d, chip, d->pin_banks, 0);
+	ret = shiba_ram_install_eints(d, chip, &line, 1);
 	if (!ret)
 		pr_info("shiba-ram-irq: GPN0-0 parent installed\n");
 	return ret;
@@ -879,18 +922,28 @@ static int __init shiba_ram_tcpm_eint(struct samsung_pinctrl_drv_data *d,
 				      const struct exynos_irq_chip *chip)
 {
 	struct samsung_pin_bank *bank = d->pin_banks;
+	struct exynos_weint_data lines[4] = {};
+	unsigned int count = shiba_ram_keys_ctrl(d->dev) ? 4 : 1;
 	unsigned int i;
 	int ret;
 
 	for (i = 0; i < d->nr_banks; i++, bank++) {
-		if (!shiba_ram_tcpm_bank(bank))
-			continue;
-		ret = shiba_ram_single_eint(d, chip, bank, 3);
-		if (!ret)
-			pr_info("shiba-ram-irq: GPA8-3 parent installed\n");
-		return ret;
+		if (shiba_ram_tcpm_bank(bank))
+			lines[0] = (struct exynos_weint_data){ .bank = bank, .irq = 3 };
+		if (shiba_ram_key_mask(bank) == (BIT(0) | BIT(1))) {
+			lines[1].bank = bank;
+			lines[2] = (struct exynos_weint_data){ .bank = bank, .irq = 1 };
+		}
+		if (shiba_ram_key_mask(bank) == BIT(2))
+			lines[3] = (struct exynos_weint_data){ .bank = bank, .irq = 2 };
 	}
-	return -ENODEV;
+	for (i = 0; i < count; i++)
+		if (!lines[i].bank)
+			return -ENODEV;
+	ret = shiba_ram_install_eints(d, chip, lines, count);
+	if (!ret)
+		pr_info("shiba-ram-irq: GPA8-3 parent installed\n");
+	return ret;
 }
 
 static int eint_num;
