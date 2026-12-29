@@ -15,13 +15,22 @@
 
 /*
  * One device, synchronous system PM, no runtime power cycling. The initial
- * probe may run on a deferred probe worker. After that only the two timer
- * wakes may start the controller. Removal can always power it down.
+ * probe may run on a deferred probe worker. After that only the two PM
+ * resumes may start the controller. Removal can always power it down.
  */
 static struct task_struct *owner;
 static unsigned int step;
 static bool started, powered, failed;
 static bool enabling, io, analog, released;
+
+/* Only the second resume follows a human start and a Power wake. */
+#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER_WAKE
+#define INPUT_RESUME_LIMIT	230
+#define INPUT_SPI_LIMIT		250
+#else
+#define INPUT_RESUME_LIMIT	16
+#define INPUT_SPI_LIMIT		52
+#endif
 
 bool shiba_ram_input_probe_ready(void)
 {
@@ -55,7 +64,7 @@ int shiba_ram_input_begin(struct regulator *avdd, struct gpio_desc *reset, bool 
 	if (on) {
 		if ((!step && !shiba_ram_input_probe_ready()) ||
 		    (step && !shiba_ram_s2idle_active()) ||
-		    ktime_get_boottime_seconds() >= 16)
+		    ktime_get_boottime_seconds() >= (step == 2 ? INPUT_RESUME_LIMIT : 16))
 			return -EPERM;
 		if (read_controls(avdd, reset, false))
 			return -EIO;
@@ -167,7 +176,7 @@ bool shiba_ram_spi_message(struct spi_message *msg)
 	unsigned int addr, len;
 
 	if (!READ_ONCE(released) || !list_is_singular(&msg->transfers) ||
-	    ktime_get_boottime_seconds() >= 52)
+	    ktime_get_boottime_seconds() >= INPUT_SPI_LIMIT)
 		return false;
 	xfer = list_first_entry(&msg->transfers, struct spi_transfer, transfer_list);
 	tx = xfer->tx_buf;

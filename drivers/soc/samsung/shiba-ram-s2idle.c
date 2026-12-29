@@ -65,6 +65,9 @@ static bool ram_window_open(void)
 #ifdef CONFIG_SHIBA_BOOT_WDT_HANDOFF
 	return shiba_boot_wdt_deadline_ns() >
 		ktime_get_boottime_ns() + 15ULL * NSEC_PER_SEC;
+#elif defined(CONFIG_SHIBA_RAM_TOUCH_POWER_WAKE)
+	/* Begin before 200 s, resume by 230 s and allow a 15 s tap. */
+	return ktime_get_boottime_seconds() < 250;
 #elif defined(CONFIG_SHIBA_RAM_TOUCH_IRQ)
 	/* The final tap wait is bounded separately by the test consumer. */
 	return ktime_get_boottime_seconds() < 52;
@@ -121,7 +124,11 @@ static u64 edge_ns;
 
 static bool ram_power_attempt(unsigned int attempt)
 {
+#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER_WAKE
+	return attempt == 2;
+#else
 	return attempt == 2 && !IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST);
+#endif
 }
 
 /* The callback runs under the child descriptor lock. The IRQ core
