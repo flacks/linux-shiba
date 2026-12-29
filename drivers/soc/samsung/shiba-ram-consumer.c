@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Read the Goodix resources without changing reset or enabling either supply. */
+/* Isolated checks of the Goodix resources around two timer wakes. */
 #define pr_fmt(fmt) "shiba-ram-consumer: " fmt
 
 #include <linux/device.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/mfd/samsung/s2mpg14.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sched.h>
 #include <linux/soc/samsung/shiba.h>
 
 struct shiba_ram_consumer {
@@ -45,6 +49,117 @@ static int shiba_ram_check_reset(struct shiba_ram_consumer *test, int raw)
 }
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER
+/* Only single-threaded PID 1 can issue or consume a synchronous request. */
+static struct {
+	unsigned int reg;
+	unsigned int val;
+	unsigned int step;
+} touch_gate;
+
+bool shiba_ram_touch_update(unsigned int reg, unsigned int mask, unsigned int val)
+{
+	if (current->pid != 1 || !touch_gate.reg || reg != touch_gate.reg ||
+	    val != touch_gate.val || mask != 0xc0)
+		return false;
+	/* Never start another enable after the deadline. Still allow cleanup. */
+	if (val && !shiba_ram_acpm_ready(touch_gate.step))
+		return false;
+	touch_gate.reg = 0;
+	return true;
+}
+
+static int shiba_ram_touch_switch(struct shiba_ram_consumer *test, struct regmap *map,
+				  bool analog, bool on, bool *held)
+{
+	struct regulator *supply = analog ? test->avdd : test->vddio;
+	unsigned int reg = analog ? S2MPG14_PMIC_L4CTRL : S2MPG14_PMIC_L25CTRL;
+	unsigned int value;
+	bool sent;
+	int ret;
+
+	if (on && !shiba_ram_acpm_ready(test->step))
+		return -ETIME;
+	touch_gate.step = test->step;
+	touch_gate.val = on ? 0xc0 : 0;
+	touch_gate.reg = reg;
+	ret = on ? regulator_enable(supply) : regulator_disable(supply);
+	sent = !touch_gate.reg;
+	touch_gate.reg = 0;
+	if (!ret)
+		*held = on;
+
+	/*
+	 * Firmware may apply an enable before reporting an error. The core
+	 * owns no reference in that case. Only undo a confirmed transition
+	 * to the expected normal mode, never a blind retry or selector write.
+	 */
+	if (on && sent && ret && !regmap_read(map, reg, &value) &&
+	    value == (analog ? 0xfc : 0xec)) {
+		touch_gate.val = 0;
+		touch_gate.reg = reg;
+		if (regmap_update_bits(map, reg, 0xc0, 0))
+			pr_err("failed to clear unclaimed supply\n");
+		touch_gate.reg = 0;
+	}
+	return ret ?: (sent ? 0 : -EIO);
+}
+
+static int shiba_ram_touch_verify(struct shiba_ram_consumer *test, struct regmap *map,
+				  unsigned int expected4, unsigned int expected25, bool log)
+{
+	unsigned int ldo4, ldo25;
+
+	if (regmap_read(map, S2MPG14_PMIC_L4CTRL, &ldo4) ||
+	    regmap_read(map, S2MPG14_PMIC_L25CTRL, &ldo25) ||
+	    ldo4 != expected4 || ldo25 != expected25 ||
+	    gpiod_get_direction(test->reset) ||
+	    gpiod_get_raw_value_cansleep(test->reset) != 0 ||
+	    !shiba_ram_acpm_ready(test->step))
+		return -EIO;
+	if (log)
+		pr_info("power step=%u ldo4=0x%02x ldo25=0x%02x reset=0\n",
+			test->step, ldo4, ldo25);
+	return 0;
+}
+
+static noinline int shiba_ram_touch_cycle(struct shiba_ram_consumer *test)
+{
+	struct regmap *map = regulator_get_regmap(test->vddio);
+	bool io = false, analog = false;
+	int ret;
+
+	if (IS_ERR(map) || !map || map != regulator_get_regmap(test->avdd) ||
+	    shiba_ram_touch_verify(test, map, 0x3c, 0x2c, false))
+		return -EIO;
+	ret = shiba_ram_touch_switch(test, map, false, true, &io);
+	if (ret)
+		goto off;
+	usleep_range(3000, 3100);
+	ret = shiba_ram_touch_verify(test, map, 0x3c, 0xec, true);
+	if (ret)
+		goto off;
+	ret = shiba_ram_touch_switch(test, map, true, true, &analog);
+	if (ret)
+		goto off;
+	usleep_range(15000, 15100);
+	ret = shiba_ram_touch_verify(test, map, 0xfc, 0xec, true);
+off:
+	/* Unwind both references even on a bad readback or an expired window. */
+	if (analog) {
+		if (shiba_ram_touch_switch(test, map, true, false, &analog))
+			ret = -EIO;
+		if (shiba_ram_touch_verify(test, map, 0x3c, 0xec, !ret))
+			ret = -EIO;
+	}
+	if (io && shiba_ram_touch_switch(test, map, false, false, &io))
+		ret = -EIO;
+	if (shiba_ram_touch_verify(test, map, 0x3c, 0x2c, !ret))
+		return -EIO;
+	return ret;
+}
+#endif
+
 static ssize_t shiba_ram_consumer_show(struct device *dev,
 				       struct device_attribute *attr, char *buf)
 {
@@ -73,13 +188,19 @@ static ssize_t shiba_ram_consumer_show(struct device *dev,
 	if (shiba_ram_check_reset(test, raw))
 		return -EIO;
 #endif
+#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER
+	if (shiba_ram_touch_cycle(test))
+		return -EIO;
+#endif
 
 	pr_info("step=%u reset_raw=%d avdd_uv=%d vddio_uv=%d enabled=0\n",
 		step, raw, avdd, vddio);
 	test->raw = raw;
 	test->step++;
 	test->failed = false;
-#ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER
+	return sysfs_emit(buf, "cycle-off\n");
+#elif defined(CONFIG_SHIBA_RAM_TOUCH_RESET)
 	return sysfs_emit(buf, "output-low\n");
 #else
 	return sysfs_emit(buf, "match\n");

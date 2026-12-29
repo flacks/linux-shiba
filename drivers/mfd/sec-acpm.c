@@ -21,6 +21,7 @@
 #include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/soc/samsung/shiba.h>
 #include "sec-core.h"
 
 #define ACPM_ADDR_BITS       8
@@ -530,6 +531,16 @@ static int sec_pmic_acpm_bus_reg_update_bits(void *context, unsigned int reg, un
 	struct acpm_handle *acpm = ctx->shared->acpm;
 	const struct acpm_pmic_ops *pmic_ops = &acpm->ops->pmic;
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER
+	/* Only allow the consumer's pending mode change on the main PMIC. */
+	if (ctx->access_config == &s2mpg14_regmap_config_pmic &&
+	    ctx->type == SEC_PMIC_ACPM_ACCESSTYPE_PMIC &&
+	    ctx->shared->acpm_chan_id == 2 && !ctx->shared->speedy_channel &&
+	    (reg == S2MPG14_PMIC_L25CTRL || reg == S2MPG14_PMIC_L4CTRL) &&
+	    mask == 0xc0 && (val == mask || !val) &&
+	    shiba_ram_touch_update(reg, mask, val))
+		return pmic_ops->update_reg(acpm, 2, ctx->type, reg, 0, val, mask);
+#endif
 	if (!sec_pmic_acpm_bus_accessible(ctx, reg, true))
 		return -EACCES;
 	if (ctx->access_config && (mask > 0xff || val > 0xff))

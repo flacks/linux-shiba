@@ -21,6 +21,10 @@ struct platform_device;
 int shiba_ram_acpm_provider_probe(struct platform_device *pdev);
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER
+bool shiba_ram_touch_update(unsigned int reg, unsigned int mask, unsigned int val);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
 bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
 #elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)
