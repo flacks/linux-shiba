@@ -337,7 +337,6 @@ unlock:
 	return ret;
 }
 
-static int shiba_ufs_retained_trial(struct ufs_hba *hba);
 #include "shiba-ufs-queues.h"
 
 /* Called only after both freezer stages. The caller always thaws. */
@@ -11812,7 +11811,9 @@ out:
 EXPORT_SYMBOL(ufshcd_system_resume);
 #endif /* CONFIG_PM_SLEEP || CONFIG_SHIBA_UFS_FREEZER_TEST */
 
-#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
+#ifdef CONFIG_SHIBA_PHOSH_SCSI_TEST
+#include "shiba-scsi-pm.h"
+#elif defined(CONFIG_SHIBA_UFS_FREEZER_TEST)
 /*
  * Dispatch only the powered UFS callbacks, with the four data disks in
  * SDEV_QUIESCE. As on the SCSI bus, quiesce the device WLUN before its
@@ -12594,9 +12595,11 @@ static void ufshcd_wl_remove(struct scsi_device *sdev)
 }
 
 static const struct dev_pm_ops ufshcd_wl_pm_ops = {
-#ifdef CONFIG_PM_SLEEP
+#if defined(CONFIG_PM_SLEEP) || defined(CONFIG_SHIBA_PHOSH_SCSI_TEST)
 	.suspend = ufshcd_wl_suspend,
 	.resume = ufshcd_wl_resume,
+#endif
+#ifdef CONFIG_PM_SLEEP
 	.freeze = ufshcd_wl_suspend,
 	.thaw = ufshcd_wl_resume,
 	.poweroff = ufshcd_wl_poweroff,

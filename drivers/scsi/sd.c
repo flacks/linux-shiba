@@ -4936,6 +4936,24 @@ static struct scsi_driver sd_template = {
 	.eh_reset		= sd_eh_reset,
 };
 
+#ifdef CONFIG_SHIBA_PHOSH_SCSI_TEST
+/* Check driver-private state under the device lock. Neither callback
+ * may submit a cache flush or a START STOP UNIT on this boot.
+ */
+bool shiba_sd_pm_ready(struct scsi_device *sdev, bool suspended)
+{
+	struct device *dev = &sdev->sdev_gendev;
+	struct scsi_disk *sdkp;
+
+	if (dev->driver != &sd_template.gendrv || dev->driver->pm != &sd_pm_ops)
+		return false;
+	sdkp = dev_get_drvdata(dev);
+	return sdkp && sdkp->device == sdev && sdkp->disk == sdev->request_queue->disk &&
+	       sdkp->media_present && !sdkp->WCE && !sd_do_start_stop(sdev, false) &&
+	       sdkp->suspended == suspended;
+}
+#endif
+
 /**
  *	init_sd - entry point for this driver (both when built in or when
  *	a module).

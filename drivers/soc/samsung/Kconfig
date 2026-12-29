@@ -416,6 +416,15 @@ config SHIBA_PHOSH_FREEZER_TEST
 	  queues and callbacks with the controller powered and the link
 	  active. Leave disabled on the normal installed system.
 
+config SHIBA_PHOSH_SCSI_TEST
+	bool "Exercise Shiba SCSI bus suspend with the UFS link active"
+	depends on SHIBA_PHOSH_FREEZER_TEST && BLK_DEV_SD=y
+	help
+	  Dispatch the SCSI bus callbacks once under the task freezer on
+	  the USB test kernel. Require four write-through disks without
+	  managed start/stop and three well-known units. Keep the host
+	  powered and reject any UFS command during the test.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 

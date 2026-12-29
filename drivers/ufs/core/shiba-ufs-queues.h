@@ -3,7 +3,7 @@
 
 #define SHIBA_UFS_DISKS 4
 
-/* Never freeze the RPMB WLUN, boot WLUN or host pseudo device. */
+/* Require the early boot storage client to have released its claim. */
 static bool shiba_ufs_host_ready(struct ufs_hba *hba)
 {
 	struct Scsi_Host *host = hba->host;
@@ -156,6 +156,12 @@ static int shiba_ufs_wlun_quiesce(struct scsi_device *wlun)
 	return ret;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_SCSI_TEST
+static int shiba_ufs_scsi_trial(struct ufs_hba *hba, struct scsi_device **disks);
+#else
+static int shiba_ufs_retained_trial(struct ufs_hba *hba);
+#endif
+
 static int shiba_ufs_drain(struct device *dev, const struct shiba_ufs_counts *initial)
 {
 	struct scsi_device *disks[SHIBA_UFS_DISKS] = {};
@@ -241,12 +247,21 @@ release:
 		     memcmp(initial, &drained, sizeof(drained))))
 		ret = -EBUSY;
 
-	if (!ret)
+	if (!ret) {
+#ifdef CONFIG_SHIBA_PHOSH_SCSI_TEST
+		ret = shiba_ufs_scsi_trial(hba, disks);
+#else
 		ret = shiba_ufs_retained_trial(hba);
+#endif
+	}
 
 	/* SCSI rolls back its own failed call. Resume only our successes. */
-	while (quiesced)
-		scsi_device_resume(disks[--quiesced]);
+	while (quiesced) {
+		struct scsi_device *sdev = disks[--quiesced];
+
+		if (sdev->quiesced_by == current)
+			scsi_device_resume(sdev);
+	}
 	if (!ret && !shiba_ufs_admission(disks, false))
 		ret = -EBUSY;
 	memalloc_noio_restore(memflags);

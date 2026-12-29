@@ -29,6 +29,11 @@ static inline bool shiba_ufs_controller_matches(const struct device *dev)
 int shiba_ufs_check_freeze(void);
 #endif
 
+#ifdef CONFIG_SHIBA_PHOSH_SCSI_TEST
+struct scsi_device;
+bool shiba_sd_pm_ready(struct scsi_device *sdev, bool suspended);
+#endif
+
 #if IS_ENABLED(CONFIG_SHIBA_UFS_ROOT_WRITE)
 bool shiba_ufs_root_write_enabled(void);
 #endif

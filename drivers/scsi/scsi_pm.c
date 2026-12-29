@@ -17,7 +17,7 @@
 
 #include "scsi_priv.h"
 
-#ifdef CONFIG_PM_SLEEP
+#if defined(CONFIG_PM_SLEEP) || defined(CONFIG_SHIBA_PHOSH_SCSI_TEST)
 
 static int do_scsi_suspend(struct device *dev, const struct dev_pm_ops *pm)
 {
