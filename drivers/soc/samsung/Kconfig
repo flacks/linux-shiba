@@ -738,6 +738,18 @@ config SHIBA_RAM_SPI_HOST
 	  with timer wakes. The controller refuses device setup and SPI
 	  messages. Leave disabled outside this serial RAM test.
 
+config SHIBA_RAM_ACPM_READ
+	bool "Shiba RAM-only ACPM ID checks across timer wakes"
+	depends on SHIBA_RAM_SPI_HOST && EXYNOS_ACPM_PROTOCOL=y
+	depends on !EXYNOS_MBOX && !I2C_SHIBA_ACPM
+	depends on !MFD_SEC_ACPM && !REGULATOR_S2MPG14
+	help
+	  Read the S2MPG14 chip ID through the resident Zuma ACPM protocol
+	  before suspend and after each of two timer wakes. Leave the PMIC
+	  children unpopulated. Only PID 1 may request a read and any
+	  failed transfer ends the test. Use only with the isolated RAM
+	  image and its matching init.
+
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST
 	default y if SHIBA_RAM_SPI_HOST

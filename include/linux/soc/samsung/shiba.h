@@ -12,6 +12,10 @@ void shiba_ram_key_edge(unsigned int irq);
 bool shiba_ram_key_resume(void);
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_ACPM_READ
+bool shiba_ram_acpm_ready(unsigned int step);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
 bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
 #elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)

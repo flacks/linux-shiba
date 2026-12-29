@@ -84,6 +84,19 @@ static bool ram_window_open(void)
 #endif
 }
 
+#ifdef CONFIG_SHIBA_RAM_ACPM_READ
+/* Only the single-threaded test init may submit a sleeping IPC request.
+ * An interrupted attempt must never advance the read window.
+ */
+bool shiba_ram_acpm_ready(unsigned int step)
+{
+	return current->pid == 1 && step <= 2 && ram_window_open() &&
+		READ_ONCE(pm_suspend_target_state) == PM_SUSPEND_ON &&
+		!READ_ONCE(owner) && !READ_ONCE(armed) &&
+		READ_ONCE(attempts) == step && READ_ONCE(wakes) == step;
+}
+#endif
+
 static ssize_t shiba_ram_wakes_show(struct kobject *kobj,
 				   struct kobj_attribute *attr, char *buf)
 {
