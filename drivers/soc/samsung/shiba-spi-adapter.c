@@ -191,9 +191,10 @@ static int __init shiba_spi_add_touch(struct of_changeset *cs,
 }
 
 #ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
-/* Keep the bus empty. Only publish the three validated consumer resources. */
+/* Only the identity test needs the consumer on the SPI bus. */
 static int __init shiba_spi_add_consumer(struct of_changeset *cs,
-					 struct device_node *root, struct device_node *old)
+					 struct device_node *root, struct device_node *old,
+					 struct device_node *spi)
 {
 	struct device_node *node __free(device_node) =
 		of_get_child_by_name(root, "shiba-ram-consumer");
@@ -206,6 +207,9 @@ static int __init shiba_spi_add_consumer(struct of_changeset *cs,
 	struct device_node *vddio __free(device_node) = NULL;
 	struct device_node *avdd __free(device_node) = NULL;
 	u32 reset[3], cells, reg;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	u32 rate;
+#endif
 	int ret;
 
 	if (node || !of_device_is_available(stock) ||
@@ -231,7 +235,15 @@ static int __init shiba_spi_add_consumer(struct of_changeset *cs,
 	    !of_node_name_eq(avdd, "LDO4M"))
 		return -EINVAL;
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	if (of_property_count_u32_elems(stock, "spi-max-frequency") != 1 ||
+	    of_property_read_u32(stock, "spi-max-frequency", &rate) || rate < 6240000)
+		return -EINVAL;
+	node = of_changeset_create_node(cs, spi, "touch@0");
+#else
+	(void)spi;
 	node = of_changeset_create_node(cs, root, "shiba-ram-consumer");
+#endif
 	if (!node)
 		return -ENOMEM;
 	reset[2] = GPIO_ACTIVE_LOW;
@@ -243,6 +255,14 @@ static int __init shiba_spi_add_consumer(struct of_changeset *cs,
 		ret = of_changeset_add_prop_u32(cs, node, "avdd-supply", avdd->phandle);
 	if (!ret)
 		ret = of_changeset_add_prop_u32(cs, node, "vddio-supply", vddio->phandle);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, node, "reg", 0);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, node, "spi-max-frequency", 6240000);
+	if (!ret)
+		ret = shiba_spi_add_touch_cs(cs, node, stock, true);
+#endif
 	return ret;
 }
 #endif
@@ -258,7 +278,12 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 	const u32 usi_reg[] = { 0, SHIBA_SPI20_BASE + 0xc0, 0x20 };
 	const u32 spi_reg[] = { 0, SHIBA_SPI20_BASE, SHIBA_SPI20_CHILD_SIZE };
 	const u32 usi_clocks[] = { clock->phandle, 0x57c, clock->phandle, 0x585 };
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	/* Rate selection uses spi_busclk0. Give it IPCLK, not the APB clock. */
+	const u32 spi_clocks[] = { clock->phandle, 0x233, clock->phandle, 0x238 };
+#else
 	const u32 spi_clocks[] = { clock->phandle, 0x238, clock->phandle, 0x233 };
+#endif
 	const u32 sysreg_args[] = { sysreg->phandle, SHIBA_SPI20_USI_OFFSET };
 	const u32 irq[] = { 0, irq_spi, 4, 0 };
 	struct of_changeset *cs = &shiba_spi_changes;
@@ -314,6 +339,10 @@ static int __init shiba_spi_add_usi(struct device_node *root,
 	if (!ret && (IS_ENABLED(CONFIG_TOUCHSCREEN_GOODIX_BERLIN_SPI) ||
 		     IS_ENABLED(CONFIG_SHIBA_TOUCH_PROBE)))
 		ret = shiba_spi_add_touch(cs, spi, old);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
+	if (!ret)
+		ret = shiba_spi_add_consumer(cs, root, old, spi);
+#endif
 	/* The changeset entries own references, including on construction failure. */
 	of_node_put(spi);
 	of_node_put(usi);
@@ -387,11 +416,6 @@ static int __init shiba_spi20_adapter_init(void)
 	ret = shiba_spi_add_usi(root, old, sysreg, clock, irq_spi);
 	if (ret)
 		goto destroy;
-#ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
-	ret = shiba_spi_add_consumer(&shiba_spi_changes, root, old);
-	if (ret)
-		goto destroy;
-#endif
 	/* A failed apply leaves an uncertain tree: stop this RAM boot. */
 	ret = of_changeset_apply(&shiba_spi_changes);
 	if (ret)

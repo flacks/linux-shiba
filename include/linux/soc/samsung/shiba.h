@@ -29,6 +29,11 @@ bool shiba_ram_touch_update(unsigned int reg, unsigned int mask, unsigned int va
 bool shiba_ram_touch_drive(int value);
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+struct spi_message;
+bool shiba_ram_spi_message(struct spi_message *msg);
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_WLAN_INTERLEAVE
 bool shiba_ram_wakes_ready(unsigned int expected, bool preparing);
 #elif defined(CONFIG_SHIBA_RAM_WLAN_RESTART)

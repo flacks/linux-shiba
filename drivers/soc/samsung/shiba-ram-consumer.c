@@ -6,14 +6,21 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/mfd/samsung/s2mpg14.h>
+#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/sched.h>
 #include <linux/soc/samsung/shiba.h>
+#include <linux/spi/spi.h>
+#include <linux/unaligned.h>
 
 struct shiba_ram_consumer {
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	struct spi_device *spi;
+	u8 identity[28];
+#endif
 	struct regulator *avdd;
 	struct regulator *vddio;
 	struct gpio_desc *reset;
@@ -149,6 +156,78 @@ static int shiba_ram_touch_set(struct shiba_ram_consumer *test, int level)
 	return ret;
 }
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+/* Berlin-D read at 0x10014, three dummy bytes, then clocks for 28 bytes. */
+static const u8 shiba_identity_cmd[36] = { 0xf1, 0, 1, 0, 0x14, 0xff, 0xff, 0xff };
+static struct spi_message *pending_identity;
+
+/* The SPI worker may differ from the submitting task. Consume this message once. */
+bool shiba_ram_spi_message(struct spi_message *msg)
+{
+	struct spi_transfer *xfer;
+
+	if (!msg || cmpxchg(&pending_identity, msg, NULL) != msg ||
+	    !list_is_singular(&msg->transfers))
+		return false;
+	xfer = list_first_entry(&msg->transfers, struct spi_transfer, transfer_list);
+	return xfer->len == sizeof(shiba_identity_cmd) && xfer->tx_buf &&
+	       xfer->rx_buf && xfer->bits_per_word == 8 && xfer->speed_hz == 6240000 &&
+	       !xfer->cs_change && !memcmp(xfer->tx_buf, shiba_identity_cmd, xfer->len);
+}
+
+static noinline int shiba_ram_touch_identity(struct shiba_ram_consumer *test)
+{
+	const size_t len = sizeof(shiba_identity_cmd);
+	const size_t payload = sizeof(test->identity) - sizeof(u16);
+	struct spi_transfer xfer = { .len = len, .bits_per_word = 8, .speed_hz = 6240000 };
+	struct spi_message msg;
+	bool valid = false;
+	u16 checksum = 0;
+	u8 *version;
+	size_t i;
+	int ret;
+
+	u8 *buf __free(kfree) = kzalloc(2 * len, GFP_KERNEL);
+
+	if (!buf)
+		return -ENOMEM;
+	memcpy(buf, shiba_identity_cmd, len);
+	xfer.tx_buf = buf;
+	xfer.rx_buf = buf + len;
+	spi_message_init_with_transfers(&msg, &xfer, 1);
+	msleep(100);
+	if (!shiba_ram_acpm_ready(test->step) || gpiod_get_direction(test->reset) ||
+	    gpiod_get_raw_value_cansleep(test->reset) != 1)
+		return -EIO;
+	if (cmpxchg(&pending_identity, NULL, &msg))
+		return -EBUSY;
+	ret = spi_sync(test->spi, &msg);
+	if (xchg(&pending_identity, NULL) || ret || msg.status || msg.actual_length != len ||
+	    !shiba_ram_acpm_ready(test->step)) {
+		pr_err("identity transfer failed step=%u ret=%d status=%d len=%u\n",
+		       test->step, ret, msg.status, msg.actual_length);
+		return -EIO;
+	}
+	version = buf + len + 8;
+	for (i = 0; i < payload; i++) {
+		checksum += version[i];
+		valid |= version[i] != 0 && version[i] != 0xff;
+	}
+	if (!valid || checksum != get_unaligned_le16(version + payload)) {
+		pr_err("identity checksum failed step=%u\n", test->step);
+		return -EBADMSG;
+	}
+	if (!test->step)
+		memcpy(test->identity, version, sizeof(test->identity));
+	else if (memcmp(test->identity, version, sizeof(test->identity))) {
+		pr_err("identity changed step=%u\n", test->step);
+		return -EIO;
+	}
+	pr_info("identity step=%u bytes=28 checksum=ok match=1\n", test->step);
+	return 0;
+}
+#endif
+
 static int shiba_ram_touch_release(struct shiba_ram_consumer *test)
 {
 	int ret, drive, direction, immediate, settled;
@@ -166,6 +245,10 @@ static int shiba_ram_touch_release(struct shiba_ram_consumer *test)
 			pr_info("release step=%u raw=1\n", test->step);
 	}
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	if (!ret)
+		ret = shiba_ram_touch_identity(test);
+#endif
 	/* Always drive reset low again, including after an uncertain release. */
 	drive = shiba_ram_touch_set(test, 0);
 	immediate = gpiod_get_raw_value_cansleep(test->reset);
@@ -264,7 +347,9 @@ static ssize_t shiba_ram_consumer_show(struct device *dev,
 	test->raw = raw;
 	test->step++;
 	test->failed = false;
-#ifdef CONFIG_SHIBA_RAM_TOUCH_RELEASE
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	return sysfs_emit(buf, "identity-off\n");
+#elif defined(CONFIG_SHIBA_RAM_TOUCH_RELEASE)
 	return sysfs_emit(buf, "reset-off\n");
 #elif defined(CONFIG_SHIBA_RAM_TOUCH_POWER)
 	return sysfs_emit(buf, "cycle-off\n");
@@ -282,11 +367,15 @@ static struct attribute *shiba_ram_consumer_attrs[] = {
 };
 ATTRIBUTE_GROUPS(shiba_ram_consumer);
 
-static int shiba_ram_consumer_probe(struct platform_device *pdev)
+static int shiba_ram_consumer_probe(struct device *dev)
 {
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	struct device_node *node __free(device_node) =
+		of_find_node_by_path("/usi@111d00c0/spi@111d0000/touch@0");
+#else
 	struct device_node *node __free(device_node) =
 		of_find_node_by_path("/shiba-ram-consumer");
-	struct device *dev = &pdev->dev;
+#endif
 	struct shiba_ram_consumer *test;
 
 	if (!of_machine_is_compatible("google,ZUMA SHIBA") ||
@@ -307,7 +396,10 @@ static int shiba_ram_consumer_probe(struct platform_device *pdev)
 		return PTR_ERR(test->reset);
 	if (!gpiod_is_active_low(test->reset))
 		return -EINVAL;
-	platform_set_drvdata(pdev, test);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	test->spi = to_spi_device(dev);
+#endif
+	dev_set_drvdata(dev, test);
 	pr_info("acquired GPP21-2 active-low AVDD VDDIO\n");
 	return 0;
 }
@@ -317,8 +409,29 @@ static const struct of_device_id shiba_ram_consumer_match[] = {
 	{}
 };
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+static int shiba_ram_spi_probe(struct spi_device *spi)
+{
+	return shiba_ram_consumer_probe(&spi->dev);
+}
+
+static const struct spi_device_id shiba_ram_ids[] = {
+	{ "shiba-ram-consumer" },
+	{}
+};
+
+static struct spi_driver shiba_ram_consumer_driver = {
+	.probe = shiba_ram_spi_probe,
+	.id_table = shiba_ram_ids,
+#else
+static int shiba_ram_platform_probe(struct platform_device *pdev)
+{
+	return shiba_ram_consumer_probe(&pdev->dev);
+}
+
 static struct platform_driver shiba_ram_consumer_driver = {
-	.probe = shiba_ram_consumer_probe,
+	.probe = shiba_ram_platform_probe,
+#endif
 	.driver = {
 		.name = "shiba-ram-consumer",
 		.of_match_table = shiba_ram_consumer_match,
@@ -326,4 +439,8 @@ static struct platform_driver shiba_ram_consumer_driver = {
 		.suppress_bind_attrs = true,
 	},
 };
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+module_spi_driver(shiba_ram_consumer_driver);
+#else
 builtin_platform_driver(shiba_ram_consumer_driver);
+#endif

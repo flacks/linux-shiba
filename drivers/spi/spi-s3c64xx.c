@@ -791,6 +791,21 @@ static bool s3c64xx_spi_is_shiba(struct device *dev)
 	       of_device_is_compatible(dev->of_node, "google,zuma-spi");
 }
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+static bool s3c64xx_spi_ram_target(struct spi_device *spi)
+{
+	struct device_node *node __free(device_node) =
+		of_find_node_by_path("/usi@111d00c0/spi@111d0000/touch@0");
+
+	return node && spi->dev.of_node == node &&
+	       s3c64xx_spi_is_shiba(spi->controller->dev.parent) &&
+	       of_device_is_compatible(node, "google,shiba-ram-consumer") &&
+	       spi->num_chipselect == 1 && !spi_get_chipselect(spi, 0) &&
+	       !spi_get_csgpiod(spi, 0) && spi->mode == SPI_MODE_0 &&
+	       spi->bits_per_word == 8 && spi->max_speed_hz == 6240000;
+}
+#endif
+
 static int s3c64xx_spi_prepare_message(struct spi_controller *host,
 				       struct spi_message *msg)
 {
@@ -798,8 +813,18 @@ static int s3c64xx_spi_prepare_message(struct spi_controller *host,
 	struct spi_device *spi = msg->spi;
 	struct s3c64xx_spi_csinfo *cs = spi->controller_data;
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	if (!s3c64xx_spi_ram_target(spi) || host != spi->controller)
+		return dev_err_probe(&spi->dev, -ENODEV, "Unexpected SPI target at %u Hz\n",
+				     spi->max_speed_hz);
+	if (!s3c64xx_spi_manual_cs(spi) || clk_get_rate(sdd->src_clk) != 399360000)
+		return dev_err_probe(&spi->dev, -EINVAL, "Unexpected CS or source clock\n");
+	if (!shiba_ram_spi_message(msg))
+		return dev_err_probe(&spi->dev, -EOPNOTSUPP, "Unexpected SPI request\n");
+#else
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST))
 		return -EOPNOTSUPP;
+#endif
 
 	if (s3c64xx_spi_is_shiba(&sdd->pdev->dev)) {
 		int ret = shiba_spi20_clock_prepare(sdd->clock_trace, &spi->dev);
@@ -1113,9 +1138,14 @@ static int s3c64xx_spi_setup(struct spi_device *spi)
 	int err;
 	int div;
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_IDENTITY
+	if (!s3c64xx_spi_ram_target(spi))
+		return -ENODEV;
+#else
 	/* The host-only suspend test must never register a target. */
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST))
 		return -ENODEV;
+#endif
 
 	sdd = spi_controller_get_devdata(spi->controller);
 	if (spi->dev.of_node) {
