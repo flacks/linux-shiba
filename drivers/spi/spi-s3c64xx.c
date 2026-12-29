@@ -798,6 +798,9 @@ static int s3c64xx_spi_prepare_message(struct spi_controller *host,
 	struct spi_device *spi = msg->spi;
 	struct s3c64xx_spi_csinfo *cs = spi->controller_data;
 
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST))
+		return -EOPNOTSUPP;
+
 	if (s3c64xx_spi_is_shiba(&sdd->pdev->dev)) {
 		int ret = shiba_spi20_clock_prepare(sdd->clock_trace, &spi->dev);
 
@@ -1110,6 +1113,10 @@ static int s3c64xx_spi_setup(struct spi_device *spi)
 	int err;
 	int div;
 
+	/* The host-only suspend test must never register a target. */
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST))
+		return -ENODEV;
+
 	sdd = spi_controller_get_devdata(spi->controller);
 	if (spi->dev.of_node) {
 		cs = s3c64xx_get_target_ctrldata(spi);
@@ -1372,6 +1379,8 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 	int ret, irq;
 	char clk_name[16];
 
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST) && !s3c64xx_spi_is_shiba(&pdev->dev))
+		return -ENODEV;
 	if (of_device_is_compatible(pdev->dev.of_node, "google,zuma-spi") &&
 	    !shiba_spi20_adapter_ready())
 		return -ENODEV;
@@ -1446,9 +1455,11 @@ static int s3c64xx_spi_probe(struct platform_device *pdev)
 
 	if (s3c64xx_spi_is_shiba(&pdev->dev)) {
 		sdd->clock_trace = shiba_spi20_clock_init(&pdev->dev, mem_res->start);
+		if (IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST) && !sdd->clock_trace)
+			return -ENODEV;
 		if (IS_ERR(sdd->clock_trace)) {
 			ret = PTR_ERR(sdd->clock_trace);
-			if (ret == -EPROBE_DEFER)
+			if (ret == -EPROBE_DEFER || IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST))
 				return ret;
 			dev_warn(&pdev->dev, "Shiba SPI20 clock trace unavailable: %d\n", ret);
 			sdd->clock_trace = NULL;
@@ -1559,6 +1570,8 @@ static int s3c64xx_spi_suspend(struct device *dev)
 		return ret;
 
 	sdd->cur_speed = 0; /* Output Clock is stopped */
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST) && s3c64xx_spi_is_shiba(dev))
+		pr_info("shiba-ram-spi: host suspended\n");
 
 	return 0;
 }
@@ -1577,7 +1590,11 @@ static int s3c64xx_spi_resume(struct device *dev)
 	if (ret < 0)
 		return ret;
 
-	return spi_controller_resume(host);
+	ret = spi_controller_resume(host);
+	if (!ret && IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST) && s3c64xx_spi_is_shiba(dev))
+		pr_info("shiba-ram-spi: host resumed\n");
+
+	return ret;
 }
 
 static int s3c64xx_spi_runtime_suspend(struct device *dev)

@@ -117,9 +117,11 @@ config SHIBA_INHERITED_CLOCKS
 	bool
 
 config SHIBA_PERIC1_INHERITED_CLOCKS
-	bool "Shiba inherited PERIC1 clocks for bootstrap"
+	bool "Shiba inherited PERIC1 clocks for bootstrap" if !SHIBA_RAM_SPI_HOST
+	default y if SHIBA_RAM_SPI_HOST
 	depends on ARM64 && ARCH_EXYNOS && OF && COMMON_CLK
-	depends on DEBUG_KERNEL && !PM_SLEEP
+	depends on DEBUG_KERNEL
+	depends on !PM_SLEEP || SHIBA_RAM_SPI_HOST
 	depends on !SHIBA_PERIC1_CLOCK_SNAPSHOT
 	select SHIBA_INHERITED_CLOCKS
 	help

@@ -65,6 +65,9 @@ static bool ram_window_open(void)
 #ifdef CONFIG_SHIBA_BOOT_WDT_HANDOFF
 	return shiba_boot_wdt_deadline_ns() >
 		ktime_get_boottime_ns() + 15ULL * NSEC_PER_SEC;
+#elif IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST)
+	/* Both SPI host checks use the short timer without a human wait. */
+	return ktime_get_boottime_seconds() < 30;
 #elif defined(CONFIG_SHIBA_RAM_SIDE_KEYS)
 	/* PID 1 keeps CL0 fed while waiting for a person to start the
 	 * key test. Allow time to read the results after its fallback.
@@ -100,6 +103,11 @@ static unsigned int matched_irq;
 static bool key_enabled;
 static u64 edge_ns;
 
+static bool ram_power_attempt(unsigned int attempt)
+{
+	return attempt == 2 && !IS_ENABLED(CONFIG_SHIBA_RAM_SPI_HOST);
+}
+
 /* The callback runs under the child descriptor lock. The IRQ core
  * keeps chained parents live during s2idle, so no PMU writes are needed.
  */
@@ -108,7 +116,8 @@ int shiba_ram_key_set_wake(unsigned int irq, bool on)
 	if (!irq)
 		return -EINVAL;
 	if (on) {
-		if (!shiba_ram_s2idle_active() || key_irq || attempts != 1 || wakes != 1)
+		if (!shiba_ram_s2idle_active() || key_irq || !ram_power_attempt(attempts + 1) ||
+		    wakes != 1)
 			return -EBUSY;
 		WRITE_ONCE(key_irq, irq);
 	} else if (!key_enabled || irq != key_irq) {
@@ -120,7 +129,7 @@ int shiba_ram_key_set_wake(unsigned int irq, bool on)
 
 bool shiba_ram_key_resume(void)
 {
-	return shiba_ram_s2idle_active() && armed && attempts == 2;
+	return shiba_ram_s2idle_active() && armed && ram_power_attempt(attempts);
 }
 
 /* Observe the Power parent before generic_handle_domain_irq() clears
@@ -142,8 +151,8 @@ static int ram_key_prepare_late(void)
 {
 	struct irq_data *data;
 
-	if (!attempts)
-		return 0;
+	if (!ram_power_attempt(attempts + 1))
+		return key_enabled || key_irq ? -EBUSY : 0;
 	if (!key_enabled || !key_irq)
 		return -ENXIO;
 	data = irq_get_irq_data(key_irq);
@@ -168,11 +177,11 @@ static void wake_timeout(struct timer_list *timer)
 static int ram_begin(void)
 {
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
-	/* Only PID 1 can run the control and the subsequent Power trial.
-	 * The human start signal is awaited between these two attempts.
+	/* Only PID 1 can run these two attempts. Only the Power trial
+	 * allows an extended wait for a person between attempts.
 	 */
 	if (current->pid != 1 || attempts >= 2 || attempts != wakes ||
-	    key_irq || ktime_get_boottime_seconds() >= (attempts ? 200 : 12))
+	    key_irq || ktime_get_boottime_seconds() >= (ram_power_attempt(attempts + 1) ? 200 : 12))
 		return -EBUSY;
 #else
 	/* The side key profile qualifies runtime IRQs while awake only. */
@@ -209,7 +218,7 @@ static void ram_check(void)
 	entered = false;
 	fire_ns = 0;
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
-	if (attempts == 2)
+	if (ram_power_attempt(attempts))
 		timeout = POWER_MS;
 #endif
 	start_ns = ktime_get_boottime_ns();
@@ -242,8 +251,8 @@ static void ram_end(void)
 	ms = fire_ns >= start_ns ? div_u64(fire_ns - start_ns, NSEC_PER_MSEC) : 0;
 	timer_wake = entered && ms >= WAKE_MS - 100 && ms < WAKE_MS + 500;
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
-	timer_wake = timer_wake && attempts == 1 && !pm_wakeup_irq();
-	if (attempts == 2) {
+	timer_wake = timer_wake && !ram_power_attempt(attempts) && !pm_wakeup_irq();
+	if (ram_power_attempt(attempts)) {
 		unsigned int wake_irq = pm_wakeup_irq();
 		u64 edge = READ_ONCE(edge_ns);
 
