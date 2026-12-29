@@ -309,39 +309,91 @@ static irqreturn_t shiba_ram_touch_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-/* Only PID 1 runs SPI. The interrupt handler provides one edge per frame. */
-static int shiba_ram_touch_frame(struct shiba_ram_consumer *test, int *finger)
-{
-	static const struct shiba_ram_cmd event = BERLIN_READ(0x0308, 38);
-	static const struct shiba_ram_cmd clear = { .len = 6, .tx = { 0xf0, 0, 1, 3, 8, 0 } };
-	u8 data[38];
-	int ret, id, count;
+static const struct shiba_ram_cmd shiba_event_cmd = BERLIN_READ(0x0308, 38);
+static const struct shiba_ram_cmd shiba_clear_cmd = {
+	.len = 6, .tx = { 0xf0, 0, 1, 3, 8, 0 },
+};
 
-	ret = shiba_ram_transfer(test, &event, data);
+/* The controller can already have a zero-contact report at IRQ startup. */
+static int shiba_ram_touch_quiet(struct shiba_ram_consumer *test, struct completion *edge)
+{
+	unsigned long quiet = msecs_to_jiffies(100);
+	unsigned int empty = 0, idle = 0;
+	u8 data[38];
+	int ret;
+
+	if (wait_for_completion_timeout(edge, quiet)) {
+		ret = shiba_ram_transfer(test, &shiba_event_cmd, data);
+		if (ret)
+			return ret;
+		/* As in goodix_berlin_irq(), zero status needs no acknowledgment. */
+		if (!data[0]) {
+			empty = 1;
+		} else {
+			if (!shiba_ram_checksum(data, 8))
+				return -EBADMSG;
+			if (data[0] != 0x82 || (data[2] & 0xf)) {
+				pr_err("tap startup busy status=0x%02x contacts=%u\n",
+				       data[0], data[2] & 0xf);
+				return -EALREADY;
+			}
+			ret = shiba_ram_transfer(test, &shiba_clear_cmd, NULL);
+			if (ret)
+				return ret;
+			idle = 1;
+		}
+		if (wait_for_completion_timeout(edge, quiet))
+			return -EALREADY;
+	}
+	pr_info("tap ready step=2 empty=%u idle=%u\n", empty, idle);
+	return 0;
+}
+
+/* Only PID 1 runs SPI. An edge alone doesn't establish a touch. */
+static int shiba_ram_touch_frame(struct shiba_ram_consumer *test, int *first_contact)
+{
+	u8 data[38];
+	int ret, id, type, count;
+
+	ret = shiba_ram_transfer(test, &shiba_event_cmd, data);
 	if (ret)
 		return ret;
-	if (!shiba_ram_checksum(data, 8) || (data[0] & 0xc0) != 0x80)
+	/* A queued interrupt can outlive the report. Never clear it twice. */
+	if (!data[0])
+		return -ENODATA;
+	if (!shiba_ram_checksum(data, 8) || (data[0] & 0xc0) != 0x80) {
+		pr_err("tap invalid header status=0x%02x\n", data[0]);
 		return -EBADMSG;
+	}
 	count = data[2] & 0xf;
 	if (count == 1) {
-		id = data[8] >> 4;
-		if (!shiba_ram_checksum(data + 8, 16) || (data[8] & 0xf) ||
-		    id >= 10 || (*finger >= 0 && *finger != id))
+		if (!shiba_ram_checksum(data + 8, 16)) {
+			pr_err("tap contact checksum failed\n");
 			return -EBADMSG;
-		*finger = id;
-	} else if (count || *finger < 0) {
+		}
+		/* Match goodix_berlin_report_state(): skip stylus hover and pen. */
+		type = data[8] & 0xf;
+		id = data[8] >> 4;
+		if (type == 1 || type == 3 || id >= 10 ||
+		    (*first_contact >= 0 && (*first_contact >> 4) != id)) {
+			pr_err("tap invalid contact type=%d\n", type);
+			return -EBADMSG;
+		}
+		if (*first_contact < 0)
+			*first_contact = data[8];
+	} else if (count || *first_contact < 0) {
 		return -EINVAL;
 	}
-	ret = shiba_ram_transfer(test, &clear, NULL);
+	ret = shiba_ram_transfer(test, &shiba_clear_cmd, NULL);
 	return ret ?: count;
 }
 
 static noinline int shiba_ram_touch_tap(struct shiba_ram_consumer *test)
 {
-	int irq = test->spi->irq, finger = -1, ret;
+	int irq = test->spi->irq, first_contact = -1, ret;
 	DECLARE_COMPLETION_ONSTACK(edge);
 	unsigned long deadline, now;
-	unsigned int frames = 0;
+	unsigned int frames = 0, skipped = 0;
 
 	if (irq <= 0 || irq_get_trigger_type(irq) != IRQ_TYPE_EDGE_FALLING)
 		return -ENODEV;
@@ -356,12 +408,9 @@ static noinline int shiba_ram_touch_tap(struct shiba_ram_consumer *test)
 		return ret;
 	irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
 	enable_irq(irq);
-	/* A pending edge from power-up is not evidence of a new contact. */
-	if (wait_for_completion_timeout(&edge, msecs_to_jiffies(100))) {
-		ret = -EALREADY;
+	ret = shiba_ram_touch_quiet(test, &edge);
+	if (ret)
 		goto stop;
-	}
-	pr_info("tap ready step=2\n");
 	deadline = jiffies + msecs_to_jiffies(35000);
 	for (;;) {
 		now = jiffies;
@@ -370,11 +419,17 @@ static noinline int shiba_ram_touch_tap(struct shiba_ram_consumer *test)
 			ret = -ETIMEDOUT;
 			break;
 		}
-		frames++;
-		ret = shiba_ram_touch_frame(test, &finger);
-		if (ret <= 0)
-			break;
-		if (frames == 256) {
+		ret = shiba_ram_touch_frame(test, &first_contact);
+		if (ret == -ENODATA) {
+			skipped++;
+		} else {
+			if (ret < 0)
+				break;
+			frames++;
+			if (!ret)
+				break;
+		}
+		if (frames + skipped == 256) {
 			ret = -EOVERFLOW;
 			break;
 		}
@@ -384,9 +439,10 @@ stop:
 	irq_clear_status_flags(irq, IRQ_DISABLE_UNLAZY);
 	free_irq(irq, &edge);
 	if (ret)
-		pr_err("tap failed frames=%u ret=%d\n", frames, ret);
+		pr_err("tap failed frames=%u skipped=%u ret=%d\n", frames, skipped, ret);
 	else
-		pr_info("tap step=2 frames=%u press=1 release=1\n", frames);
+		pr_info("tap step=2 frames=%u skipped=%u type=%u press=1 release=1\n",
+			frames, skipped, first_contact & 0xf);
 	return ret;
 }
 #endif
