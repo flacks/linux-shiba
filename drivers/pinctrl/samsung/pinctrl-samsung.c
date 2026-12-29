@@ -1406,6 +1406,19 @@ static int samsung_gpio_ram_assert_reset(struct gpio_chip *gc, unsigned int offs
 }
 #endif
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RELEASE
+static int samsung_gpio_ram_set_reset(struct gpio_chip *gc, unsigned int offset, int value)
+{
+	if (!shiba_ram_reset_line(gc, offset) || (value != 0 && value != 1) ||
+	    !shiba_ram_touch_drive(value))
+		return -EPERM;
+	if (samsung_gpio_get_direction(gc, offset) != GPIO_LINE_DIRECTION_OUT ||
+	    (value && samsung_gpio_get(gc, offset) != 0))
+		return -EIO;
+	return samsung_gpio_set(gc, offset, value);
+}
+#endif
+
 static int samsung_gpio_ram_high(struct gpio_chip *gc, unsigned int offset, int value)
 {
 	int before, after, ret;
@@ -1451,6 +1464,9 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 			if (shiba_ram_reset_line(gc, 2)) {
 				gc->get_direction = samsung_gpio_get_direction;
 				gc->direction_output = samsung_gpio_ram_assert_reset;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RELEASE
+				gc->set = samsung_gpio_ram_set_reset;
+#endif
 			}
 #endif
 			if (shiba_ram_key_mask(bank))

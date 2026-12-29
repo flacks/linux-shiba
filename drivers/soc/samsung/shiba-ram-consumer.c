@@ -123,6 +123,68 @@ static int shiba_ram_touch_verify(struct shiba_ram_consumer *test, struct regmap
 	return 0;
 }
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RELEASE
+/* One physical level per synchronous call, with active-low descriptor semantics. */
+static int reset_target = -1;
+
+bool shiba_ram_touch_drive(int value)
+{
+	if (current->pid != 1 || reset_target < 0 || value != reset_target ||
+	    (value && !shiba_ram_acpm_ready(touch_gate.step)))
+		return false;
+	reset_target = -1;
+	return true;
+}
+
+static int shiba_ram_touch_set(struct shiba_ram_consumer *test, int level)
+{
+	int ret;
+
+	reset_target = level;
+	ret = gpiod_set_value_cansleep(test->reset, !level);
+	if (reset_target >= 0) {
+		reset_target = -1;
+		return -EIO;
+	}
+	return ret;
+}
+
+static int shiba_ram_touch_release(struct shiba_ram_consumer *test)
+{
+	int ret, drive, direction, immediate, settled;
+
+	if (!shiba_ram_acpm_ready(test->step))
+		return -ETIME;
+	ret = shiba_ram_touch_set(test, 1);
+	if (!ret) {
+		usleep_range(4000, 4100);
+		if (gpiod_get_direction(test->reset) ||
+		    gpiod_get_raw_value_cansleep(test->reset) != 1 ||
+		    !shiba_ram_acpm_ready(test->step))
+			ret = -EIO;
+		else
+			pr_info("release step=%u raw=1\n", test->step);
+	}
+
+	/* Always drive reset low again, including after an uncertain release. */
+	drive = shiba_ram_touch_set(test, 0);
+	immediate = gpiod_get_raw_value_cansleep(test->reset);
+	/* Use the Berlin reset pulse interval before testing the pin again. */
+	usleep_range(2000, 2100);
+	direction = gpiod_get_direction(test->reset);
+	settled = gpiod_get_raw_value_cansleep(test->reset);
+	if (drive || (immediate != 0 && immediate != 1) || direction || settled ||
+	    !shiba_ram_acpm_ready(test->step)) {
+		pr_err("reset failed step=%u drive=%d immediate=%d direction=%d settled=%d\n",
+		       test->step, drive, immediate, direction, settled);
+		return -EIO;
+	}
+	if (!ret)
+		pr_info("reassert step=%u immediate=%d raw=0\n", test->step, immediate);
+	return ret;
+}
+#endif
+
 static noinline int shiba_ram_touch_cycle(struct shiba_ram_consumer *test)
 {
 	struct regmap *map = regulator_get_regmap(test->vddio);
@@ -144,6 +206,10 @@ static noinline int shiba_ram_touch_cycle(struct shiba_ram_consumer *test)
 		goto off;
 	usleep_range(15000, 15100);
 	ret = shiba_ram_touch_verify(test, map, 0xfc, 0xec, true);
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RELEASE
+	if (!ret)
+		ret = shiba_ram_touch_release(test);
+#endif
 off:
 	/* Unwind both references even on a bad readback or an expired window. */
 	if (analog) {
@@ -198,7 +264,9 @@ static ssize_t shiba_ram_consumer_show(struct device *dev,
 	test->raw = raw;
 	test->step++;
 	test->failed = false;
-#ifdef CONFIG_SHIBA_RAM_TOUCH_POWER
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RELEASE
+	return sysfs_emit(buf, "reset-off\n");
+#elif defined(CONFIG_SHIBA_RAM_TOUCH_POWER)
 	return sysfs_emit(buf, "cycle-off\n");
 #elif defined(CONFIG_SHIBA_RAM_TOUCH_RESET)
 	return sysfs_emit(buf, "output-low\n");
