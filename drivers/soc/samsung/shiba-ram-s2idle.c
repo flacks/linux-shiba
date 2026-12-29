@@ -84,7 +84,7 @@ static bool ram_window_open(void)
 #endif
 }
 
-#ifdef CONFIG_SHIBA_RAM_ACPM_READ
+#if defined(CONFIG_SHIBA_RAM_ACPM_READ) || defined(CONFIG_SHIBA_RAM_ACPM_MFD)
 /* Only the single-threaded test init may submit a sleeping IPC request.
  * An interrupted attempt must never advance the read window.
  */

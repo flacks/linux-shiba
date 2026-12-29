@@ -750,6 +750,17 @@ config SHIBA_RAM_ACPM_READ
 	  failed transfer ends the test. Use only with the isolated RAM
 	  image and its matching init.
 
+config SHIBA_RAM_ACPM_MFD
+	bool "Shiba RAM-only PMIC ID checks through the Samsung MFD"
+	depends on SHIBA_RAM_SPI_HOST && EXYNOS_ACPM_PROTOCOL=y
+	depends on I2C_SHIBA_ACPM && MFD_SEC_ACPM=y
+	depends on !EXYNOS_MBOX && !REGULATOR_S2MPG14
+	help
+	  Use the normal ACPM bus and PMIC parent on Shiba. Bind the RAM
+	  test to the regulator cell without registering any regulators.
+	  Read only the chip ID from the uncached common register map
+	  before suspend and after each of two timer wakes.
+
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST
 	default y if SHIBA_RAM_SPI_HOST

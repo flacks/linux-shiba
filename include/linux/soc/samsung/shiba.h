@@ -12,7 +12,7 @@ void shiba_ram_key_edge(unsigned int irq);
 bool shiba_ram_key_resume(void);
 #endif
 
-#ifdef CONFIG_SHIBA_RAM_ACPM_READ
+#if defined(CONFIG_SHIBA_RAM_ACPM_READ) || defined(CONFIG_SHIBA_RAM_ACPM_MFD)
 bool shiba_ram_acpm_ready(unsigned int step);
 #endif
 

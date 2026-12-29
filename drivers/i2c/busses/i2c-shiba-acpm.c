@@ -58,6 +58,34 @@ static int shiba_acpm_filter_rails(struct device *dev, struct of_changeset *cs,
 	return 0;
 }
 
+#ifdef CONFIG_SHIBA_RAM_ACPM_MFD
+/* The isolated reader owns no interrupt pins. Keep the boot mux intact. */
+static int shiba_ram_skip_smpl_warn(struct device *dev, struct of_changeset *cs,
+				    struct device_node *pmic)
+{
+	struct device_node *pins __free(device_node) = of_parse_phandle(pmic, "pinctrl-0", 0);
+	struct property *state = of_find_property(pmic, "pinctrl-0", NULL);
+	struct property *names = of_find_property(pmic, "pinctrl-names", NULL);
+	int ret;
+
+	if (!state || !names || !pins || state->length != sizeof(__be32) ||
+	    of_find_property(pmic, "pinctrl-1", NULL) ||
+	    of_property_count_strings(pmic, "pinctrl-names") != 1 ||
+	    of_property_match_string(pmic, "pinctrl-names", "default") != 0 ||
+	    !of_node_name_eq(pins, "smpl-warn") ||
+	    of_property_count_strings(pins, "samsung,pins") != 1 ||
+	    of_property_match_string(pins, "samsung,pins", "gpa9-4") != 0)
+		return -EINVAL;
+
+	ret = of_changeset_remove_property(cs, pmic, state);
+	if (!ret)
+		ret = of_changeset_remove_property(cs, pmic, names);
+	if (!ret)
+		dev_info(dev, "preserving gpa9-4 SMPL_WARN pin\n");
+	return ret;
+}
+#endif
+
 static void shiba_acpm_revert_changes(void *data)
 {
 	struct of_changeset *cs = data;
@@ -108,8 +136,13 @@ static int shiba_acpm_mfd_probe(struct platform_device *pdev)
 		ret = of_changeset_remove_property(cs, pmic, prop);
 	}
 	if (!ret && of_machine_is_compatible("google,ZUMA SHIBA") &&
-	    of_device_is_compatible(pmic, "samsung,s2mpg14mfd"))
+	    of_device_is_compatible(pmic, "samsung,s2mpg14mfd")) {
 		ret = shiba_acpm_filter_rails(&pdev->dev, cs, pmic);
+#ifdef CONFIG_SHIBA_RAM_ACPM_MFD
+		if (!ret)
+			ret = shiba_ram_skip_smpl_warn(&pdev->dev, cs, pmic);
+#endif
+	}
 	if (!ret)
 		ret = of_changeset_apply(cs);
 	if (ret) {
