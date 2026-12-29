@@ -2,7 +2,7 @@
 /* Isolated Shiba RAM init. Check the ordinary device PM callbacks in order. */
 #include <linux/soc/samsung/shiba.h>
 
-static bool dwc3_shiba_idle(struct dwc3 *dwc)
+static bool dwc3_shiba_controller(struct dwc3 *dwc)
 {
 	return of_machine_is_compatible("google,ZUMA SHIBA") &&
 		dwc->dev->of_node &&
@@ -12,9 +12,49 @@ static bool dwc3_shiba_idle(struct dwc3 *dwc)
 		dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
 		dwc->num_usb2_ports == 1 && dwc->usb2_generic_phy[0] &&
 		dwc->gadget && dwc->gadget->max_speed == USB_SPEED_HIGH &&
-		dwc->gadget->speed == USB_SPEED_UNKNOWN && !dwc->gadget_driver &&
-		!dwc->connected && !dwc->pullups_connected && !dwc->softconnect &&
 		pm_runtime_active(dwc->dev);
+}
+
+#ifdef CONFIG_SHIBA_RAM_USB_LOOPBACK
+#define SHIBA_UDC_LOG "shiba-ram-usb: loopback "
+
+static bool dwc3_shiba_zero(struct dwc3 *dwc)
+{
+	return dwc->gadget_driver && dwc->gadget_driver->function &&
+		!strcmp(dwc->gadget_driver->function, "zero");
+}
+#else
+#define SHIBA_UDC_LOG "shiba-ram-usb: "
+#endif
+
+static bool dwc3_shiba_ready(struct dwc3 *dwc)
+{
+	if (!dwc3_shiba_controller(dwc))
+		return false;
+#ifdef CONFIG_SHIBA_RAM_USB_LOOPBACK
+	/* Gadget Zero may register before or after the platform probe. */
+	if (dwc->gadget_driver)
+		return dwc3_shiba_zero(dwc);
+#endif
+	return dwc->gadget->speed == USB_SPEED_UNKNOWN && !dwc->gadget_driver &&
+		!dwc->connected && !dwc->pullups_connected && !dwc->softconnect;
+}
+
+static bool dwc3_shiba_session(struct dwc3 *dwc, bool entering __maybe_unused)
+{
+#ifdef CONFIG_SHIBA_RAM_USB_LOOPBACK
+	if (!dwc3_shiba_controller(dwc) || !dwc3_shiba_zero(dwc) ||
+	    !dwc->pullups_connected || !dwc->softconnect)
+		return false;
+
+	/* Enumeration after resume is asynchronous. PID 1 waits for the
+	 * host to configure the device and checks the binding again.
+	 */
+	return !entering || (dwc->connected && dwc->gadget->speed == USB_SPEED_HIGH &&
+			     dwc->gadget->state == USB_STATE_CONFIGURED);
+#else
+	return dwc3_shiba_ready(dwc);
+#endif
 }
 
 static int dwc3_shiba_suspend(struct dwc3 *dwc)
@@ -23,7 +63,7 @@ static int dwc3_shiba_suspend(struct dwc3 *dwc)
 
 	/* Devices and platform controls, followed by three timer wakes. */
 	if (!shiba_ram_s2idle_active() || dwc->shiba_suspended ||
-	    dwc->shiba_cycles >= 5 || !dwc3_shiba_idle(dwc))
+	    dwc->shiba_cycles >= 5 || !dwc3_shiba_session(dwc, true))
 		return -EBUSY;
 
 	ret = dwc3_pm_suspend(dwc);
@@ -32,7 +72,7 @@ static int dwc3_shiba_suspend(struct dwc3 *dwc)
 
 	dwc->shiba_suspended = true;
 	dwc->shiba_cycles++;
-	pr_info("shiba-ram-usb: suspend cycle=%u\n", dwc->shiba_cycles);
+	pr_info(SHIBA_UDC_LOG "suspend cycle=%u\n", dwc->shiba_cycles);
 	return 0;
 }
 
@@ -45,10 +85,10 @@ static int dwc3_shiba_resume(struct dwc3 *dwc)
 	if (ret)
 		return ret;
 	if (!shiba_ram_s2idle_active() || !dwc->shiba_suspended ||
-	    !dwc3_shiba_idle(dwc))
+	    !dwc3_shiba_session(dwc, false))
 		return -EIO;
 
 	dwc->shiba_suspended = false;
-	pr_info("shiba-ram-usb: resume cycle=%u\n", dwc->shiba_cycles);
+	pr_info(SHIBA_UDC_LOG "resume cycle=%u\n", dwc->shiba_cycles);
 	return 0;
 }

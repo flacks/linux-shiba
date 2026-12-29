@@ -1059,14 +1059,27 @@ config SHIBA_RAM_WLAN_ATTACH
 	  driver exercises bus attach and MSI setup, then backs out of
 	  probe before firmware loading or endpoint bus mastering.
 
+config SHIBA_RAM_USB_LOOPBACK
+	bool "Allow Gadget Zero in the Shiba RAM USB sleep test"
+	depends on USB_ZERO=y && USB_F_SS_LB=y && USB_LIBCOMPOSITE=y
+	depends on !USB_ZERO_HNPTEST && !USB_CONFIGFS && !USB_OTG
+	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !NET && !PCI
+	help
+	  Check the Gadget Zero driver before each DWC3 suspend and
+	  require it to reconnect after resume. The RAM image selects
+	  the loopback configuration first. The host must echo-check a
+	  fresh payload after each configuration. Use only on a wired test
+	  host with no other gadget drivers compiled in.
+
 config SHIBA_RAM_USB_UDC
-	bool "Allow an idle DWC3 peripheral in the Shiba RAM sleep test"
+	bool "Allow a DWC3 peripheral in the Shiba RAM sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !NET && !PCI
 	depends on USB_SUPPORT && USB_GADGET=y && !USB && USB_DWC3_GADGET=y
 	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y
-	depends on !USB_CONFIGFS && !USB_LIBCOMPOSITE && !USB_ROLE_SWITCH && !TYPEC
+	depends on !USB_CONFIGFS && !USB_ROLE_SWITCH && !TYPEC
+	depends on !USB_LIBCOMPOSITE || SHIBA_RAM_USB_LOOPBACK
 	help
-	  Exercise DWC3 system PM with no function driver attached. Keep
+	  Exercise DWC3 system PM unbound or with Gadget Zero. Keep
 	  the high-speed USB device controller in peripheral mode while
 	  checking the read-only UFS device and the serial watchdog.
 	  Only for the isolated RAM init with the USB handoff enabled.

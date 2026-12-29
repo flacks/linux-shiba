@@ -2495,11 +2495,11 @@ static int dwc3_probe(struct platform_device *pdev)
 		return ret;
 
 #ifdef CONFIG_SHIBA_RAM_USB_UDC
-	if (!dwc3_shiba_idle(dwc)) {
+	if (!dwc3_shiba_ready(dwc)) {
 		dwc3_core_remove(dwc);
 		return dev_err_probe(&pdev->dev, -EINVAL, "unexpected RAM test UDC state\n");
 	}
-	pr_info("shiba-ram-usb: ready\n");
+	pr_info(SHIBA_UDC_LOG "ready\n");
 #endif
 	if (IS_ENABLED(CONFIG_SHIBA_USB_RECONNECT) &&
 	    of_device_is_compatible(pdev->dev.of_node, "google,shiba-dwc3-handoff") &&
