@@ -178,6 +178,10 @@ struct zuma_hsi2c_xfer;
 
 struct exynos5_i2c {
 	struct zuma_hsi2c_xfer *zuma_xfer;
+#ifdef CONFIG_SHIBA_RAM_USB_TCPM
+	unsigned int shiba_cycles;
+	bool shiba_suspended;
+#endif
 	struct i2c_adapter	adap;
 
 	struct i2c_msg		*msg;
@@ -1046,7 +1050,11 @@ static int zuma_hsi2c_probe(struct platform_device *pdev)
 
 	if (!shiba_hsi2c11_adapter_ready() ||
 	    !of_machine_is_compatible("google,ZUMA SHIBA") ||
-	    IS_ENABLED(CONFIG_PM_SLEEP) || IS_ENABLED(CONFIG_I2C_CHARDEV) ||
+	    (IS_ENABLED(CONFIG_PM_SLEEP) &&
+	     !(IS_ENABLED(CONFIG_SHIBA_RAM_USB_TCPM) &&
+	       IS_ENABLED(CONFIG_SHIBA_HSI2C11_TRANSFERS) &&
+	       IS_ENABLED(CONFIG_SHIBA_USB_RECONNECT))) ||
+	    IS_ENABLED(CONFIG_I2C_CHARDEV) ||
 	    of_get_child_count(np) ||
 	    !of_device_is_compatible(np->parent, "google,zuma-usi"))
 		return -ENODEV;
@@ -1280,9 +1288,71 @@ static void exynos5_i2c_remove(struct platform_device *pdev)
 	clk_unprepare(i2c->pclk);
 }
 
+#if defined(CONFIG_SHIBA_RAM_USB_TCPM) && defined(CONFIG_SHIBA_HSI2C11_TRANSFERS)
+/*
+ * The inherited clocks stay prepared and enabled for the entire lifetime
+ * of this adapter. Only suspend-to-idle is supported. Block the I2C core
+ * while the client IRQ is masked and verify retention without resetting
+ * the controller or running the generic clock setup in the noirq phase.
+ */
+static bool zuma_hsi2c_idle(struct exynos5_i2c *i2c)
+{
+	struct zuma_hsi2c_xfer *xfer = i2c->zuma_xfer;
+	unsigned long flags;
+	bool idle;
+
+	spin_lock_irqsave(&i2c->lock, flags);
+	idle = !xfer->active && !xfer->busy && !xfer->poisoned &&
+		!readl(i2c->regs + HSI2C_INT_ENABLE) &&
+		!readl(i2c->regs + HSI2C_INT_STATUS) &&
+		readl(i2c->regs + HSI2C_CTL) == HSI2C_MASTER &&
+		zuma_hsi2c_mode_valid(i2c) &&
+		!(readl(i2c->regs + HSI2C_AUTO_CONF) & HSI2C_MASTER_RUN) &&
+		!(readl(i2c->regs + HSI2C_TRANS_STATUS) &
+		  (HSI2C_MASTER_BUSY | HSI2C_SLAVE_BUSY)) &&
+		(readl(i2c->regs + HSI2C_FIFO_STATUS) & 0x01ff01ff) == 0x01000100;
+	spin_unlock_irqrestore(&i2c->lock, flags);
+	return idle;
+}
+
+static int zuma_hsi2c_suspend(struct device *dev)
+{
+	struct exynos5_i2c *i2c = dev_get_drvdata(dev);
+
+	if (!shiba_ram_s2idle_active() || i2c->variant != &zuma_hsi2c_data ||
+	    !i2c->zuma_xfer || i2c->shiba_suspended || i2c->shiba_cycles >= 5)
+		return -EBUSY;
+
+	i2c_mark_adapter_suspended(&i2c->adap);
+	if (!zuma_hsi2c_idle(i2c)) {
+		i2c_mark_adapter_resumed(&i2c->adap);
+		return -EBUSY;
+	}
+	i2c->shiba_suspended = true;
+	i2c->shiba_cycles++;
+	pr_info("shiba-ram-hsi2c: suspend cycle=%u\n", i2c->shiba_cycles);
+	return 0;
+}
+
+static int zuma_hsi2c_resume(struct device *dev)
+{
+	struct exynos5_i2c *i2c = dev_get_drvdata(dev);
+
+	if (!i2c->shiba_suspended || !zuma_hsi2c_idle(i2c))
+		return -EIO;
+	i2c_mark_adapter_resumed(&i2c->adap);
+	i2c->shiba_suspended = false;
+	pr_info("shiba-ram-hsi2c: resume cycle=%u\n", i2c->shiba_cycles);
+	return 0;
+}
+#endif
+
 static int exynos5_i2c_suspend_noirq(struct device *dev)
 {
 	struct exynos5_i2c *i2c = dev_get_drvdata(dev);
+
+	if (i2c->variant == &zuma_hsi2c_data)
+		return 0;
 
 	i2c_mark_adapter_suspended(&i2c->adap);
 	clk_unprepare(i2c->clk);
@@ -1295,6 +1365,9 @@ static int exynos5_i2c_resume_noirq(struct device *dev)
 {
 	struct exynos5_i2c *i2c = dev_get_drvdata(dev);
 	int ret = 0;
+
+	if (i2c->variant == &zuma_hsi2c_data)
+		return 0;
 
 	ret = clk_prepare_enable(i2c->pclk);
 	if (ret)
@@ -1323,8 +1396,17 @@ err_pclk:
 }
 
 static const struct dev_pm_ops exynos5_i2c_dev_pm_ops = {
+#if defined(CONFIG_SHIBA_RAM_USB_TCPM) && defined(CONFIG_SHIBA_HSI2C11_TRANSFERS)
+	SYSTEM_SLEEP_PM_OPS(zuma_hsi2c_suspend, zuma_hsi2c_resume)
+#endif
 	NOIRQ_SYSTEM_SLEEP_PM_OPS(exynos5_i2c_suspend_noirq,
 				  exynos5_i2c_resume_noirq)
+};
+
+/* Match only the USI11 child before driver core applies default pins. */
+static const struct of_device_id shiba_ram_i2c_match[] = {
+	{ .compatible = "google,zuma-hsi2c", .data = &zuma_hsi2c_data },
+	{}
 };
 
 static struct platform_driver exynos5_i2c_driver = {
@@ -1333,7 +1415,8 @@ static struct platform_driver exynos5_i2c_driver = {
 	.driver		= {
 		.name	= "exynos5-hsi2c",
 		.pm	= pm_sleep_ptr(&exynos5_i2c_dev_pm_ops),
-		.of_match_table = exynos5_i2c_match,
+		.of_match_table = IS_ENABLED(CONFIG_SHIBA_RAM_USB_TCPM) ?
+				  shiba_ram_i2c_match : exynos5_i2c_match,
 	},
 };
 

@@ -209,6 +209,9 @@ static int __init shiba_add_usi(struct device_node *root,
 	ret = of_changeset_add_prop_string_array(cs, i2c, "clock-names", i2c_names, 2);
 	if (ret)
 		goto out;
+	/* Retain the bootloader's pad setup in the restricted RAM test. */
+	if (IS_ENABLED(CONFIG_SHIBA_RAM_USB_TCPM))
+		goto out;
 	ret = of_changeset_add_prop_string(cs, i2c, "pinctrl-names", "default");
 	if (ret)
 		goto out;

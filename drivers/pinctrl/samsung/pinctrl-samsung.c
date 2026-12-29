@@ -1480,11 +1480,12 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 			}
 #endif
 			/*
-			 * Without direction_input gpiolib registers GPN0 as
+			 * Without direction_input gpiolib registers an IRQ bank as
 			 * output-only and refuses gpiochip_lock_as_irq(). Both
 			 * the key input and GPIO request guards still deny it.
 			 */
-			if (shiba_ram_key_mask(bank) || shiba_ram_touch_bank(bank))
+			if (shiba_ram_key_mask(bank) || shiba_ram_touch_bank(bank) ||
+			    shiba_ram_tcpm_bank(bank))
 				gc->direction_input = samsung_gpio_ram_key_input;
 			if (shiba_ram_wlan_bank(bank)) {
 				gc->request = shiba_ram_wlan_request;
@@ -1733,8 +1734,8 @@ static int samsung_pinctrl_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_unregister;
 
-	/* Install the one touch parent only after gpiolib is ready. */
-	if (providers_only && shiba_ram_touch_ctrl(dev)) {
+	/* Install the dedicated IRQ parent only after gpiolib is ready. */
+	if (providers_only && (shiba_ram_touch_ctrl(dev) || shiba_ram_tcpm_ctrl(dev))) {
 		if (!ctrl->eint_wkup_init) {
 			ret = -ENODEV;
 			goto err_unregister;

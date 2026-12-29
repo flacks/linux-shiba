@@ -583,7 +583,8 @@ config SHIBA_HSI0_CLOCK_SNAPSHOT
 
 config SHIBA_HSI2C11_ADAPTER
 	bool "Shiba HSI2C11 adapter-only qualification"
-	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL && !PM_SLEEP
+	depends on ARM64 && ARCH_EXYNOS && OF && DEBUG_KERNEL
+	depends on !PM_SLEEP || SHIBA_RAM_USB_TCPM
 	depends on SHIBA_PERIC1_INHERITED_CLOCKS && I2C_EXYNOS5=y
 	depends on !I2C_CHARDEV && !SHIBA_HSI2C11_SNAPSHOT
 	select OF_DYNAMIC
@@ -1071,11 +1072,24 @@ config SHIBA_RAM_USB_LOOPBACK
 	  fresh payload after each configuration. Use only on a wired test
 	  host with no other gadget drivers compiled in.
 
+config SHIBA_RAM_USB_TCPM
+	bool "Exercise the Shiba inherited USB-C attachment during RAM sleep"
+	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI && !MODULES
+	depends on USB=y && USB_DWC3_GADGET=y && USB_CONFIGFS_RNDIS
+	depends on TYPEC_TCPCI=y && USB_ROLE_SWITCH=y && !USB_OTG
+	depends on I2C_EXYNOS5=y && !I2C_CHARDEV
+	help
+	  Permit the fixed-sink reconnect driver and the inherited USI11
+	  clocks during a read-only RAM suspend-to-idle test. Use only on
+	  Shiba with a dedicated wired RNDIS peer. Leave the cable attached.
+	  The alert line does not act as a wake source in this test.
+
 config SHIBA_RAM_USB_RNDIS
 	bool "Allow configfs RNDIS in the Shiba RAM USB sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI
 	depends on USB_CONFIGFS_RNDIS && USB_F_RNDIS=y && USB_CONFIGFS=y
-	depends on !USB_ZERO && !USB_OTG && !USB_ROLE_SWITCH && !TYPEC
+	depends on !USB_ZERO && !USB_OTG
+	depends on (!USB_ROLE_SWITCH && !TYPEC) || SHIBA_RAM_USB_TCPM
 	depends on NET && INET && UNIX && !PACKET && !IPV6 && !NETFILTER
 	help
 	  Use the inherited high-speed peripheral with one RNDIS function
@@ -1086,9 +1100,9 @@ config SHIBA_RAM_USB_RNDIS
 config SHIBA_RAM_USB_UDC
 	bool "Allow a DWC3 peripheral in the Shiba RAM sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && !DEBUG_FS && !PCI
-	depends on USB_SUPPORT && USB_GADGET=y && !USB && USB_DWC3_GADGET=y
+	depends on USB_SUPPORT && USB_GADGET=y && USB_DWC3_GADGET=y
 	depends on PHY_EXYNOS5_USBDRD=y && PHY_SNPS_EUSB2=y
-	depends on !USB_ROLE_SWITCH && !TYPEC
+	depends on (!USB && !USB_ROLE_SWITCH && !TYPEC) || SHIBA_RAM_USB_TCPM
 	depends on (!NET && !USB_CONFIGFS) || SHIBA_RAM_USB_RNDIS
 	depends on !USB_LIBCOMPOSITE || SHIBA_RAM_USB_LOOPBACK || SHIBA_RAM_USB_RNDIS
 	help

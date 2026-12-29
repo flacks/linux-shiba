@@ -165,6 +165,9 @@ static int exynos_irq_set_type(struct irq_data *irqd, unsigned int type)
 	if (shiba_ram_touch_ctrl(bank->drvdata->dev) &&
 	    (irqd->hwirq || !shiba_ram_touch_bank(bank) || type != IRQ_TYPE_EDGE_FALLING))
 		return -EINVAL;
+	if (shiba_ram_tcpm_ctrl(bank->drvdata->dev) &&
+	    (irqd->hwirq != 3 || !shiba_ram_tcpm_bank(bank) || type != IRQ_TYPE_LEVEL_LOW))
+		return -EINVAL;
 
 	switch (type) {
 	case IRQ_TYPE_EDGE_RISING:
@@ -330,6 +333,8 @@ static int exynos_eint_irq_map(struct irq_domain *h, unsigned int virq,
 	    (hw >= b->nr_pins || !(shiba_ram_key_mask(b) & BIT(hw))))
 		return -EPERM;
 	if (shiba_ram_touch_ctrl(b->drvdata->dev) && (hw || !shiba_ram_touch_bank(b)))
+		return -EPERM;
+	if (shiba_ram_tcpm_ctrl(b->drvdata->dev) && (hw != 3 || !shiba_ram_tcpm_bank(b)))
 		return -EPERM;
 
 	irq_set_chip_data(virq, b);
@@ -818,25 +823,24 @@ out:
 }
 
 /*
- * The RAM consumer needs GPN0-0 only. Validate its dedicated route before
+ * Each RAM consumer needs one line. Validate its dedicated route before
  * publishing a domain. A missing parent must never fall back to muxed EINTs.
  */
-static int __init shiba_ram_touch_eint(struct samsung_pinctrl_drv_data *d,
-				       const struct exynos_irq_chip *chip)
+static int __init shiba_ram_single_eint(struct samsung_pinctrl_drv_data *d,
+				       const struct exynos_irq_chip *chip,
+				       struct samsung_pin_bank *bank, unsigned int hwirq)
 {
-	struct samsung_pin_bank *bank = d->pin_banks;
 	struct exynos_weint_data *data;
 	struct device_node *np;
 	int irq;
 
-	if (!d->nr_banks || !shiba_ram_touch_bank(bank))
-		return -ENODEV;
 	np = to_of_node(bank->fwnode);
-	if (!of_device_is_available(np) || !of_node_name_eq(np, "gpn0") ||
+	if (hwirq >= bank->nr_pins || !of_device_is_available(np) ||
+	    !of_node_name_eq(np, bank->name) ||
 	    !of_property_present(np, "interrupts") ||
-	    of_property_present(np, "interrupts-extended") || of_irq_count(np) != 1)
+	    of_property_present(np, "interrupts-extended") || of_irq_count(np) != bank->nr_pins)
 		return -EINVAL;
-	irq = of_irq_get(np, 0);
+	irq = of_irq_get(np, hwirq);
 	if (irq <= 0)
 		return irq ?: -ENXIO;
 	if (irq_has_action(irq) || irq_get_handler_data(irq))
@@ -847,14 +851,46 @@ static int __init shiba_ram_touch_eint(struct samsung_pinctrl_drv_data *d,
 	if (!data || !bank->irq_chip)
 		return -ENOMEM;
 	bank->irq_chip->chip.name = bank->name;
-	bank->irq_domain = irq_domain_create_linear(bank->fwnode, 1, &exynos_eint_irqd_ops, bank);
+	bank->irq_domain = irq_domain_create_linear(bank->fwnode, bank->nr_pins,
+						    &exynos_eint_irqd_ops, bank);
 	if (!bank->irq_domain)
 		return -ENXIO;
 
 	data->bank = bank;
+	data->irq = hwirq;
 	irq_set_chained_handler_and_data(irq, exynos_irq_eint0_15, data);
-	pr_info("shiba-ram-irq: GPN0-0 parent installed\n");
 	return 0;
+}
+
+static int __init shiba_ram_touch_eint(struct samsung_pinctrl_drv_data *d,
+				       const struct exynos_irq_chip *chip)
+{
+	int ret;
+
+	if (!d->nr_banks || !shiba_ram_touch_bank(d->pin_banks))
+		return -ENODEV;
+	ret = shiba_ram_single_eint(d, chip, d->pin_banks, 0);
+	if (!ret)
+		pr_info("shiba-ram-irq: GPN0-0 parent installed\n");
+	return ret;
+}
+
+static int __init shiba_ram_tcpm_eint(struct samsung_pinctrl_drv_data *d,
+				      const struct exynos_irq_chip *chip)
+{
+	struct samsung_pin_bank *bank = d->pin_banks;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < d->nr_banks; i++, bank++) {
+		if (!shiba_ram_tcpm_bank(bank))
+			continue;
+		ret = shiba_ram_single_eint(d, chip, bank, 3);
+		if (!ret)
+			pr_info("shiba-ram-irq: GPA8-3 parent installed\n");
+		return ret;
+	}
+	return -ENODEV;
 }
 
 static int eint_num;
@@ -887,6 +923,8 @@ static int __init exynos_eint_wkup_init_match(struct samsung_pinctrl_drv_data *d
 		return -ENODEV;
 	if (shiba_ram_touch_ctrl(dev))
 		return shiba_ram_touch_eint(d, irq_chip);
+	if (shiba_ram_tcpm_ctrl(dev))
+		return shiba_ram_tcpm_eint(d, irq_chip);
 
 	bank = d->pin_banks;
 	for (i = 0; i < d->nr_banks; ++i, ++bank) {

@@ -379,6 +379,20 @@ static inline bool shiba_ram_touch_bank(struct samsung_pin_bank *bank)
 	       !strcmp(bank->name, "gpn0");
 }
 
+static inline bool shiba_ram_tcpm_ctrl(struct device *dev)
+{
+	return IS_ENABLED(CONFIG_SHIBA_RAM_USB_TCPM) &&
+	       !strcmp(dev_name(dev), "154d0000.pinctrl") &&
+	       of_device_is_compatible(dev->of_node, "google,zuma-pinctrl");
+}
+
+static inline bool shiba_ram_tcpm_bank(struct samsung_pin_bank *bank)
+{
+	return shiba_ram_tcpm_ctrl(bank->drvdata->dev) &&
+	       bank->eint_type == EINT_TYPE_WKUP && bank->nr_pins == 4 &&
+	       !strcmp(bank->name, "gpa8");
+}
+
 /**
  * struct samsung_pinctrl_of_match_data: OF match device specific configuration data.
  * @ctrl: array of pin controller data.

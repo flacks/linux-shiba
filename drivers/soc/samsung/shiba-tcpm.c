@@ -19,6 +19,7 @@
 #include <linux/regmap.h>
 #include <linux/mutex.h>
 #include <linux/usb/tcpm.h>
+#include <linux/soc/samsung/shiba.h>
 
 #define SHIBA_VENDOR_TOP	BIT(15)
 #define SHIBA_BC_FLAGS		GENMASK(5, 0)
@@ -584,10 +585,50 @@ static const struct i2c_device_id shiba_tcpm_ids[] = {
 };
 MODULE_DEVICE_TABLE(i2c, shiba_tcpm_ids);
 
+#ifdef CONFIG_SHIBA_RAM_USB_TCPM
+/* The attached-cable RAM test has no USB wake source. Drain the alert
+ * thread before the parent I2C adapter stops accepting transfers.
+ */
+static int shiba_tcpm_suspend(struct device *dev)
+{
+	struct shiba_attach *a = dev_get_drvdata(dev);
+	bool ready;
+
+	if (!shiba_ram_s2idle_active())
+		return -EBUSY;
+
+	disable_irq(a->irq);
+	mutex_lock(&a->lock);
+	ready = a->phase == ATTACH_ARMED && !a->tcpci && !a->stopping &&
+		a->irq_enabled && !a->irq_faulted && !a->irq_calls && !a->io_errors;
+	mutex_unlock(&a->lock);
+	if (!ready) {
+		enable_irq(a->irq);
+		return -EBUSY;
+	}
+	pr_info("shiba-ram-tcpm: alert paused\n");
+	return 0;
+}
+
+static int shiba_tcpm_resume(struct device *dev)
+{
+	struct shiba_attach *a = dev_get_drvdata(dev);
+
+	enable_irq(a->irq);
+	pr_info("shiba-ram-tcpm: alert resumed\n");
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(shiba_tcpm_pm, shiba_tcpm_suspend, shiba_tcpm_resume);
+#endif
+
 static struct i2c_driver shiba_tcpm_driver = {
 	.driver = {
 		.name = "shiba-tcpm",
 		.dev_groups = shiba_tcpm_groups,
+#ifdef CONFIG_SHIBA_RAM_USB_TCPM
+		.pm = &shiba_tcpm_pm,
+#endif
 	},
 	.probe = shiba_tcpm_probe,
 	.remove = shiba_tcpm_stop,
