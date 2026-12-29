@@ -492,6 +492,26 @@ static const struct pinmux_ops samsung_pinmux_ops = {
 static bool shiba_ram_wlan_pin(struct samsung_pin_bank *bank, u32 offset,
 			       enum pincfg_type type, bool set, u32 value);
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
+static bool shiba_ram_reset_line(struct gpio_chip *gc, unsigned int offset)
+{
+	return offset == 2 && gc->ngpio == 8 && gc->parent && gc->label &&
+	       !strcmp(dev_name(gc->parent), "10c40000.pinctrl") &&
+	       !strcmp(gc->label, "gpp21");
+}
+#endif
+
+static bool shiba_ram_reset_read(struct samsung_pin_bank *bank, u32 offset,
+				 enum pincfg_type type, bool set)
+{
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+	return !set && type == PINCFG_TYPE_FUNC &&
+	       shiba_ram_reset_line(&bank->gpio_chip, offset);
+#else
+	return false;
+#endif
+}
+
 /* set or get the pin config settings for a specified pin */
 static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 				unsigned long *config, bool set)
@@ -510,6 +530,7 @@ static int samsung_pinconf_rw(struct pinctrl_dev *pctldev, unsigned int pin,
 	pin_to_reg_bank(drvdata, pin, &reg_base, &pin_offset, &bank);
 	if (samsung_zuma_ram_test(drvdata->dev) &&
 	    (!set || !shiba_ram_ufs_pin(bank, pin_offset, cfg_type, cfg_value)) &&
+	    !shiba_ram_reset_read(bank, pin_offset, cfg_type, set) &&
 	    !shiba_ram_wlan_pin(bank, pin_offset, cfg_type, set, cfg_value))
 		return -EBUSY;
 	type = bank->type;
@@ -1350,9 +1371,7 @@ static bool shiba_ram_key(struct gpio_chip *gc, unsigned int offset)
 static int samsung_gpio_ram_request(struct gpio_chip *gc, unsigned int offset)
 {
 #ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
-	/* Acquire reset as inherited. No direction or drive permission. */
-	if (!strcmp(dev_name(gc->parent), "10c40000.pinctrl") &&
-	    !strcmp(gc->label, "gpp21") && gc->ngpio == 8 && offset == 2)
+	if (shiba_ram_reset_line(gc, offset))
 		return gpiochip_generic_request(gc, offset);
 #endif
 	/* Fixed regulators treat -EBUSY as a shared line. */
@@ -1367,6 +1386,25 @@ static int samsung_gpio_ram_key_input(struct gpio_chip *gc, unsigned int offset)
 		return -EPERM;
 	return samsung_gpio_direction_input(gc, offset);
 }
+
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+static int samsung_gpio_ram_assert_reset(struct gpio_chip *gc, unsigned int offset, int value)
+{
+	static bool attempted;
+	int direction;
+
+	if (!shiba_ram_reset_line(gc, offset) || value || !shiba_ram_acpm_ready(0) ||
+	    attempted)
+		return -EPERM;
+	/* Only PID 1 can reach this point, once before the first sleep. */
+	attempted = true;
+	direction = samsung_gpio_get_direction(gc, offset);
+	if ((direction != GPIO_LINE_DIRECTION_IN && direction != GPIO_LINE_DIRECTION_OUT) ||
+	    samsung_gpio_get(gc, offset) != 0 || !shiba_ram_acpm_ready(0))
+		return -EIO;
+	return samsung_gpio_direction_output(gc, offset, 0);
+}
+#endif
 
 static int samsung_gpio_ram_high(struct gpio_chip *gc, unsigned int offset, int value)
 {
@@ -1409,6 +1447,12 @@ static int samsung_gpiolib_register(struct platform_device *pdev,
 			gc->direction_output = samsung_gpio_ram_high;
 			gc->set = samsung_gpio_ram_high;
 			gc->set_config = NULL;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+			if (shiba_ram_reset_line(gc, 2)) {
+				gc->get_direction = samsung_gpio_get_direction;
+				gc->direction_output = samsung_gpio_ram_assert_reset;
+			}
+#endif
 			if (shiba_ram_key_mask(bank))
 				gc->direction_input = samsung_gpio_ram_key_input;
 			if (shiba_ram_wlan_bank(bank)) {

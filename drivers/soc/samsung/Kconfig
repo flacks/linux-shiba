@@ -783,6 +783,15 @@ config SHIBA_RAM_TOUCH_CONSUMER
 	  Leave the SPI peripheral absent and both supplies disabled.
 	  Reject changes in reset level or configured voltage on wake.
 
+config SHIBA_RAM_TOUCH_RESET
+	bool "Hold Shiba touch reset low across RAM suspend"
+	depends on SHIBA_RAM_TOUCH_CONSUMER
+	help
+	  After checking both supplies are off and the inherited GPIO
+	  level is low, allow RAM init to assert reset once. Verify that
+	  GPP21-2 remains a low output across both timer wakes. Do not
+	  allow reset release or any change to either supply.
+
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST
 	default y if SHIBA_RAM_SPI_HOST

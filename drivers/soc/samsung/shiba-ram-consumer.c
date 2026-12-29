@@ -18,6 +18,33 @@ struct shiba_ram_consumer {
 	bool failed;
 };
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+static int shiba_ram_check_reset(struct shiba_ram_consumer *test, int raw)
+{
+	unsigned int step = test->step;
+	int before, after;
+
+	if (raw)
+		return -EIO;
+	before = gpiod_get_direction(test->reset);
+	if (before != 0 && (step || before != 1))
+		return -EIO;
+	/* Logical assertion drives active-low reset to the sampled level. */
+	if (!step && (!shiba_ram_acpm_ready(step) ||
+		      gpiod_direction_output(test->reset, 1)))
+		return -EIO;
+	if (!shiba_ram_acpm_ready(step))
+		return -EIO;
+	after = gpiod_get_direction(test->reset);
+	if (after || !shiba_ram_acpm_ready(step) ||
+	    gpiod_get_raw_value_cansleep(test->reset) != 0 ||
+	    !shiba_ram_acpm_ready(step))
+		return -EIO;
+	pr_info("reset step=%u before=%d after=0 raw=0\n", step, before);
+	return 0;
+}
+#endif
+
 static ssize_t shiba_ram_consumer_show(struct device *dev,
 				       struct device_attribute *attr, char *buf)
 {
@@ -42,13 +69,21 @@ static ssize_t shiba_ram_consumer_show(struct device *dev,
 	vddio = regulator_get_voltage(test->vddio);
 	if (vddio != 1800000 || !shiba_ram_acpm_ready(step))
 		return -EIO;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+	if (shiba_ram_check_reset(test, raw))
+		return -EIO;
+#endif
 
 	pr_info("step=%u reset_raw=%d avdd_uv=%d vddio_uv=%d enabled=0\n",
 		step, raw, avdd, vddio);
 	test->raw = raw;
 	test->step++;
 	test->failed = false;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RESET
+	return sysfs_emit(buf, "output-low\n");
+#else
 	return sysfs_emit(buf, "match\n");
+#endif
 }
 static DEVICE_ATTR_RO(shiba_ram_consumer);
 
