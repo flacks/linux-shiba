@@ -2,7 +2,7 @@
 #ifndef SHIBA_WLAN_HOST_H
 #define SHIBA_WLAN_HOST_H
 
-#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
+#if defined(CONFIG_SHIBA_UFS_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 #include <linux/capability.h>
 #include <linux/delay.h>
 #include <linux/freezer.h>
@@ -63,6 +63,9 @@ struct shiba_host {
 	bool selector;
 	bool online;
 	bool closing;
+#ifdef CONFIG_SHIBA_PHOSH_FREEZER_TEST
+	bool freeze_attempted;
+#endif
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 	unsigned int ram_stops;
 #endif
@@ -754,6 +757,10 @@ static int shiba_host_start(struct device *dev, struct shiba_host *h)
 {
 	static atomic_t started = ATOMIC_INIT(0);
 
+#ifdef CONFIG_SHIBA_PHOSH_FREEZER_TEST
+	if (of_machine_is_compatible("google,ZUMA SHIBA"))
+		return -EOPNOTSUPP;
+#endif
 	if (h->closing)
 		return -ESHUTDOWN;
 	if (!IS_ENABLED(CONFIG_PCIEASPM) || pcie_aspm_support_enabled())
@@ -912,7 +919,7 @@ static ssize_t ram_idle_show(struct device *dev, struct device_attribute *attr, 
 static DEVICE_ATTR_RO(ram_idle);
 #endif
 
-#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
+#if defined(CONFIG_SHIBA_UFS_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 /*
  * The installed-root test runs the powered UFS callbacks directly.
  * The RAM comparison only holds the freezer. Neither enters system sleep.
@@ -943,6 +950,20 @@ static int shiba_freeze_tasks(void)
 	return ret;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_FREEZER_TEST
+/* No cold start, including while the driver mutex is dropped for thaw. */
+static bool shiba_phosh_host_idle(struct device *dev, struct shiba_host *h)
+{
+	u32 word;
+
+	return !h->closing && !shiba_host_active(h) && !h->link.attempted &&
+	       !h->link.port && !h->link.ufs && !h->root && !h->child &&
+	       !h->client && !h->master_attempted && !h->fault && !h->quarantined &&
+	       !irq_find_matching_host(dev->of_node, DOMAIN_BUS_PCI_MSI) &&
+	       !shiba_wlan_check(to_platform_device(dev), &word) && word == SHIBA_PHY_ISOLATED;
+}
+#endif
+
 static ssize_t freezer_test_store(struct device *dev, struct device_attribute *attr,
 				  const char *buf, size_t len)
 {
@@ -956,6 +977,22 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	if (!mutex_trylock(&system_transition_mutex))
 		return -EBUSY;
 
+#ifdef CONFIG_SHIBA_PHOSH_FREEZER_TEST
+	mutex_lock(&h->lock);
+	if (h->freeze_attempted || !shiba_phosh_host_idle(dev, h))
+		goto out;
+	h->freeze_attempted = true;
+	mutex_unlock(&h->lock);
+
+	dev_info(dev, "phosh freezer begin host idle\n");
+	ret = shiba_freeze_tasks();
+
+	mutex_lock(&h->lock);
+	if (!ret && !shiba_phosh_host_idle(dev, h))
+		ret = -EIO;
+	if (!ret)
+		dev_info(dev, "phosh freezer thawed host idle\n");
+#else
 	/*
 	 * Do not hold the driver lock across the freezer. The transition
 	 * mutex excludes reboot and another test. Until thawed advances,
@@ -979,6 +1016,7 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 		h->thawed++;
 		dev_info(dev, "task freezer cycle=%u thawed host idle\n", h->thawed);
 	}
+#endif
 out:
 	mutex_unlock(&h->lock);
 	mutex_unlock(&system_transition_mutex);
@@ -988,7 +1026,7 @@ static DEVICE_ATTR_WO(freezer_test);
 #endif
 
 static struct attribute *shiba_host_attrs[] = {
-#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
+#if defined(CONFIG_SHIBA_UFS_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 	&dev_attr_freezer_test.attr,
 #endif
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)

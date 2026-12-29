@@ -1172,7 +1172,7 @@ struct ufs_hba {
 	unsigned long outstanding_tasks;
 	spinlock_t outstanding_lock;
 	unsigned long outstanding_reqs;
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 	struct shiba_ufs_counts {
 		u64 scsi;
 		u64 mgmt;

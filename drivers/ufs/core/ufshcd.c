@@ -293,7 +293,7 @@ static bool ufshcd_is_ufs_dev_busy(struct ufs_hba *hba)
 		ufshcd_has_pending_tasks(hba);
 }
 
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 /*
  * Observe the boot controller without changing its runtime PM state or
  * waiting for any I/O. Refuse MCQ: the transfer counter and bitmap below
@@ -2606,7 +2606,7 @@ static inline void ufshcd_send_command(struct ufs_hba *hba,
 			hba->vops->setup_xfer_req(hba, tag,
 						  ufshcd_is_scsi_cmd(cmd));
 		__set_bit(tag, &hba->outstanding_reqs);
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 		if (ufshcd_is_scsi_cmd(cmd))
 			hba->shiba_submitted.scsi++;
 		else
@@ -2773,7 +2773,7 @@ ufshcd_dispatch_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 	WARN_ON_ONCE(uic_cmd->argument2 & MASK_UIC_COMMAND_RESULT);
 
 	hba->active_uic_cmd = uic_cmd;
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 	hba->shiba_submitted.uic++;
 #endif
 
@@ -8198,7 +8198,7 @@ static int __ufshcd_issue_tm_cmd(struct ufs_hba *hba,
 	ufshcd_vops_setup_task_mgmt(hba, task_tag, tm_function);
 
 	__set_bit(task_tag, &hba->outstanding_tasks);
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 	hba->shiba_submitted.tm++;
 #endif
 
@@ -11382,11 +11382,11 @@ static int ufshcd_wl_runtime_resume(struct device *dev)
 }
 #endif
 
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 static struct task_struct *shiba_ufs_callback_owner;
 #endif
 
-#if defined(CONFIG_PM_SLEEP) || defined(CONFIG_SHIBA_WLAN_FREEZER_TEST)
+#if defined(CONFIG_PM_SLEEP) || defined(CONFIG_SHIBA_UFS_FREEZER_TEST)
 /*
  * On Zuma even PM level zero invokes the vendor reset hook. Keep the
  * controller and device powered during the test. Check for an
@@ -11396,7 +11396,7 @@ static struct task_struct *shiba_ufs_callback_owner;
 static int shiba_ufs_retained(struct ufs_hba *hba, const char *phase,
 			      bool suspended, bool asleep)
 {
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 	if (READ_ONCE(shiba_ufs_callback_owner) != current || asleep ||
 	    !shiba_ufs_root_write_enabled() || !shiba_ufs_host_ready(hba) ||
 	    hba->pm_op_in_progress || hba->shutting_down || !hba->is_irq_enabled ||
@@ -11428,7 +11428,7 @@ static int shiba_ufs_retained(struct ufs_hba *hba, const char *phase,
 			return -EBUSY;
 	}
 
-	if (phase && !IS_ENABLED(CONFIG_SHIBA_WLAN_FREEZER_TEST))
+	if (phase && !IS_ENABLED(CONFIG_SHIBA_UFS_FREEZER_TEST))
 		pr_info("shiba-ram-ufs: %s %s and idle\n", phase, asleep ? "sleep" : "active");
 	return 0;
 }
@@ -11560,7 +11560,7 @@ static int ufshcd_wl_suspend(struct device *dev)
 	ktime_t start = ktime_get();
 
 	hba = shost_priv(sdev->host);
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 	/* Never wait for frozen work. Reject pending work in the callback. */
 	if (down_trylock(&hba->host_sem))
 		return -EBUSY;
@@ -11569,8 +11569,8 @@ static int ufshcd_wl_suspend(struct device *dev)
 #endif
 
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) ||
-	    IS_ENABLED(CONFIG_SHIBA_WLAN_FREEZER_TEST)) {
-#ifndef CONFIG_SHIBA_WLAN_FREEZER_TEST
+	    IS_ENABLED(CONFIG_SHIBA_UFS_FREEZER_TEST)) {
+#ifndef CONFIG_SHIBA_UFS_FREEZER_TEST
 		flush_work(&hba->eeh_work);
 #endif
 		ret = shiba_ufs_retained(hba, "device suspend", false, false);
@@ -11611,7 +11611,7 @@ static int ufshcd_wl_resume(struct device *dev)
 	hba = shost_priv(sdev->host);
 
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) ||
-	    IS_ENABLED(CONFIG_SHIBA_WLAN_FREEZER_TEST)) {
+	    IS_ENABLED(CONFIG_SHIBA_UFS_FREEZER_TEST)) {
 #ifdef CONFIG_SHIBA_RAM_UFS_DEVICE_SLEEP
 		ret = shiba_ufs_device_power(hba, false);
 		if (!ret)
@@ -11637,7 +11637,7 @@ out:
 	/* The freezer path never powers off. Undo even a failed check
 	 * before error handling can observe the flag under host_sem.
 	 */
-	if (!ret || IS_ENABLED(CONFIG_SHIBA_WLAN_FREEZER_TEST))
+	if (!ret || IS_ENABLED(CONFIG_SHIBA_UFS_FREEZER_TEST))
 		hba->is_sys_suspended = false;
 	up(&hba->host_sem);
 	return ret;
@@ -11726,7 +11726,7 @@ out:
 }
 #endif /* CONFIG_PM */
 
-#if defined(CONFIG_PM_SLEEP) || defined(CONFIG_SHIBA_WLAN_FREEZER_TEST)
+#if defined(CONFIG_PM_SLEEP) || defined(CONFIG_SHIBA_UFS_FREEZER_TEST)
 /**
  * ufshcd_system_suspend - system suspend callback
  * @dev: Device associated with the UFS controller.
@@ -11743,7 +11743,7 @@ int ufshcd_system_suspend(struct device *dev)
 	ktime_t start = ktime_get();
 
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) ||
-	    IS_ENABLED(CONFIG_SHIBA_WLAN_FREEZER_TEST)) {
+	    IS_ENABLED(CONFIG_SHIBA_UFS_FREEZER_TEST)) {
 		ret = shiba_ufs_retained(hba, "host suspend", true,
 					 IS_ENABLED(CONFIG_SHIBA_RAM_UFS_DEVICE_SLEEP));
 #ifdef CONFIG_SHIBA_RAM_UFS_HIBERN8
@@ -11783,7 +11783,7 @@ int ufshcd_system_resume(struct device *dev)
 	int ret = 0;
 
 	if (IS_ENABLED(CONFIG_SHIBA_RAM_UFS_TEST) ||
-	    IS_ENABLED(CONFIG_SHIBA_WLAN_FREEZER_TEST)) {
+	    IS_ENABLED(CONFIG_SHIBA_UFS_FREEZER_TEST)) {
 #ifdef CONFIG_SHIBA_RAM_UFS_HIBERN8
 		ret = shiba_h8_resume(hba);
 		if (!ret)
@@ -11810,9 +11810,9 @@ out:
 	return ret;
 }
 EXPORT_SYMBOL(ufshcd_system_resume);
-#endif /* CONFIG_PM_SLEEP || CONFIG_SHIBA_WLAN_FREEZER_TEST */
+#endif /* CONFIG_PM_SLEEP || CONFIG_SHIBA_UFS_FREEZER_TEST */
 
-#ifdef CONFIG_SHIBA_WLAN_FREEZER_TEST
+#ifdef CONFIG_SHIBA_UFS_FREEZER_TEST
 /*
  * Dispatch only the powered UFS callbacks, with the four data disks in
  * SDEV_QUIESCE. As on the SCSI bus, quiesce the device WLUN before its

@@ -403,6 +403,22 @@ config SHIBA_WLAN_FREEZER_TEST
 	  before freezing and a clean thaw before link retraining. This
 	  does not enable device suspend, CPU hotplug or system sleep.
 
+config SHIBA_PHOSH_FREEZER_TEST
+	bool "One Shiba task freeze with the installed desktop and Wi-Fi off"
+	depends on SHIBA_WLAN_CLIENT && !SHIBA_WLAN_CLIENT_PREFLIGHT && !SHIBA_WLAN_AWAKE_TEST
+	depends on SHIBA_DEVELOPMENT_UNLOCK && SHIBA_UFS_ROOT_WRITE && !SHIBA_SLOT_CONFIRM
+	depends on SHIBA_USB_RECONNECT && SHIBA_BOOTLOADER_REBOOT && !MODULES
+	depends on PM && !PM_SLEEP && !HOTPLUG_CPU && !CGROUP_FREEZER
+	select FREEZER
+	help
+	  Test the userspace and kernel freezers once on a temporary USB
+	  boot. Refuse Wi-Fi startup for this whole boot. Exercise the UFS
+	  queues and callbacks with the controller powered and the link
+	  active. Leave disabled on the normal installed system.
+
+config SHIBA_UFS_FREEZER_TEST
+	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
+
 config SHIBA_BOOTLOADER_REBOOT
 	bool "Shiba bootloader reboot on the inherited device tree"
 	depends on SHIBA_USB_HANDOFF && SYSCON_REBOOT_MODE=y
