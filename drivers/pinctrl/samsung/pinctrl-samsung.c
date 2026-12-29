@@ -1349,6 +1349,12 @@ static bool shiba_ram_key(struct gpio_chip *gc, unsigned int offset)
 
 static int samsung_gpio_ram_request(struct gpio_chip *gc, unsigned int offset)
 {
+#ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
+	/* Acquire reset as inherited. No direction or drive permission. */
+	if (!strcmp(dev_name(gc->parent), "10c40000.pinctrl") &&
+	    !strcmp(gc->label, "gpp21") && gc->ngpio == 8 && offset == 2)
+		return gpiochip_generic_request(gc, offset);
+#endif
 	/* Fixed regulators treat -EBUSY as a shared line. */
 	if (!shiba_ram_vcc(gc, offset) && !shiba_ram_key(gc, offset))
 		return -EPERM;

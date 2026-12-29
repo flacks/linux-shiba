@@ -774,6 +774,15 @@ config SHIBA_RAM_TOUCH_RAILS
 config SHIBA_RAM_TOUCH_PROVIDER
 	def_bool SHIBA_RAM_TOUCH_RAILS && REGULATOR_S2MPG14
 
+config SHIBA_RAM_TOUCH_CONSUMER
+	bool "Acquire Shiba touch resources without driving them in the RAM test"
+	depends on SHIBA_RAM_TOUCH_PROVIDER && SHIBA_SPI_ADAPTER && GPIOLIB
+	help
+	  Claim GPP21-2 as inherited and read both supplies through the
+	  regulator consumer API around the two RAM suspend attempts.
+	  Leave the SPI peripheral absent and both supplies disabled.
+	  Reject changes in reset level or configured voltage on wake.
+
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST
 	default y if SHIBA_RAM_SPI_HOST

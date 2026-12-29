@@ -190,6 +190,63 @@ static int __init shiba_spi_add_touch(struct of_changeset *cs,
 	return ret;
 }
 
+#ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
+/* Keep the bus empty. Only publish the three validated consumer resources. */
+static int __init shiba_spi_add_consumer(struct of_changeset *cs,
+					 struct device_node *root, struct device_node *old)
+{
+	struct device_node *node __free(device_node) =
+		of_get_child_by_name(root, "shiba-ram-consumer");
+	struct device_node *stock __free(device_node) =
+		of_get_compatible_child(old, "goodix,brl-d");
+	struct device_node *bank __free(device_node) =
+		of_find_node_by_path("/pinctrl@10C40000/gpp21");
+	struct device_node *rails __free(device_node) =
+		of_find_node_by_path("/acpm_mfd_bus@15500000/s2mpg14mfd@0/regulators");
+	struct device_node *vddio __free(device_node) = NULL;
+	struct device_node *avdd __free(device_node) = NULL;
+	u32 reset[3], cells, reg;
+	int ret;
+
+	if (node || !of_device_is_available(stock) ||
+	    of_property_count_u32_elems(stock, "reg") != 1 ||
+	    of_property_read_u32(stock, "reg", &reg) || reg ||
+	    !of_device_is_available(bank) || !of_property_present(bank, "gpio-controller") ||
+	    of_property_read_u32(bank, "#gpio-cells", &cells) || cells != 2 ||
+	    of_property_present(stock, "goodix,reset-gpios") ||
+	    of_property_count_u32_elems(stock, "goodix,reset-gpio") != ARRAY_SIZE(reset) ||
+	    of_property_read_u32_array(stock, "goodix,reset-gpio", reset, ARRAY_SIZE(reset)) ||
+	    !reset[0] || reset[0] != bank->phandle || reset[1] != SHIBA_TOUCH_RESET_PIN ||
+	    reset[2])
+		return -EINVAL;
+	if (!of_device_is_available(rails) ||
+	    of_property_count_u32_elems(stock, "vdd-supply") != 1 ||
+	    of_property_count_u32_elems(stock, "avdd-supply") != 1)
+		return -EINVAL;
+	vddio = of_parse_phandle(stock, "vdd-supply", 0);
+	avdd = of_parse_phandle(stock, "avdd-supply", 0);
+	if (!of_device_is_available(vddio) || vddio->parent != rails ||
+	    !of_node_name_eq(vddio, "LDO25M") ||
+	    !of_device_is_available(avdd) || avdd->parent != rails ||
+	    !of_node_name_eq(avdd, "LDO4M"))
+		return -EINVAL;
+
+	node = of_changeset_create_node(cs, root, "shiba-ram-consumer");
+	if (!node)
+		return -ENOMEM;
+	reset[2] = GPIO_ACTIVE_LOW;
+	ret = of_changeset_add_prop_string(cs, node, "compatible", "google,shiba-ram-consumer");
+	if (!ret)
+		ret = of_changeset_add_prop_u32_array(cs, node, "reset-gpios",
+						     reset, ARRAY_SIZE(reset));
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, node, "avdd-supply", avdd->phandle);
+	if (!ret)
+		ret = of_changeset_add_prop_u32(cs, node, "vddio-supply", vddio->phandle);
+	return ret;
+}
+#endif
+
 static int __init shiba_spi_add_usi(struct device_node *root,
 				    struct device_node *old,
 				    struct device_node *sysreg,
@@ -330,6 +387,11 @@ static int __init shiba_spi20_adapter_init(void)
 	ret = shiba_spi_add_usi(root, old, sysreg, clock, irq_spi);
 	if (ret)
 		goto destroy;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_CONSUMER
+	ret = shiba_spi_add_consumer(&shiba_spi_changes, root, old);
+	if (ret)
+		goto destroy;
+#endif
 	/* A failed apply leaves an uncertain tree: stop this RAM boot. */
 	ret = of_changeset_apply(&shiba_spi_changes);
 	if (ret)
