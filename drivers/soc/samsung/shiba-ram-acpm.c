@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Fixed S2MPG14 identity checks in the isolated Shiba timer test. */
+/* Fixed S2MPG14 register checks in the isolated Shiba timer test. */
 #include <linux/device.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/mfd/samsung/core.h>
@@ -12,12 +12,51 @@
 struct shiba_ram_acpm {
 #ifdef CONFIG_SHIBA_RAM_ACPM_MFD
 	struct regmap *common;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RAILS
+	struct regmap *pmic;
+	unsigned int ldo4;
+	unsigned int ldo25;
+#endif
 #else
 	struct acpm_handle *handle;
 #endif
 	unsigned int step;
 	bool failed;
 };
+
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RAILS
+/* Bits 7:6 select the mode and 5:0 select the voltage on both supplies. */
+static noinline int shiba_ram_touch_rails(struct shiba_ram_acpm *test)
+{
+	unsigned int ldo4, ldo25;
+	int ret;
+
+	if (!shiba_ram_acpm_ready(test->step))
+		return -EBUSY;
+	ret = regmap_read(test->pmic, S2MPG14_PMIC_L4CTRL, &ldo4);
+	if (ret)
+		return ret;
+	if (!shiba_ram_acpm_ready(test->step))
+		return -EBUSY;
+	ret = regmap_read(test->pmic, S2MPG14_PMIC_L25CTRL, &ldo25);
+	if (ret)
+		return ret;
+	if (!shiba_ram_acpm_ready(test->step))
+		return -EBUSY;
+
+	pr_info("shiba-ram-acpm: touch step=%u ldo4=0x%02x ldo25=0x%02x\n",
+		test->step, ldo4, ldo25);
+	if (ldo4 > 0xff || ldo25 > 0xff)
+		return -EIO;
+	if (!test->step) {
+		test->ldo4 = ldo4;
+		test->ldo25 = ldo25;
+	} else if (test->ldo4 != ldo4 || test->ldo25 != ldo25) {
+		return -EIO;
+	}
+	return 0;
+}
+#endif
 
 static ssize_t shiba_ram_acpm_id_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
@@ -46,8 +85,18 @@ static ssize_t shiba_ram_acpm_id_show(struct device *dev,
 		test->failed = true;
 		return ret ?: -ENODEV;
 	}
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RAILS
+	ret = shiba_ram_touch_rails(test);
+	if (ret) {
+		test->failed = true;
+		return ret;
+	}
+	test->step++;
+	return sysfs_emit(buf, "match rails\n");
+#else
 	test->step++;
 	return sysfs_emit(buf, "match\n");
+#endif
 }
 static DEVICE_ATTR_RO(shiba_ram_acpm_id);
 
@@ -102,6 +151,11 @@ static int shiba_ram_acpm_probe(struct platform_device *pdev)
 	test->common = dev_get_regmap(dev->parent, "common");
 	if (!test->common)
 		return -ENODEV;
+#ifdef CONFIG_SHIBA_RAM_TOUCH_RAILS
+	test->pmic = parent->regmap_pmic;
+	if (!test->pmic || test->pmic == test->common)
+		return -ENODEV;
+#endif
 	pr_info("shiba-ram-acpm: S2MPG14 common map ready\n");
 #else
 	test->handle = devm_acpm_get_by_node(dev, ipc);

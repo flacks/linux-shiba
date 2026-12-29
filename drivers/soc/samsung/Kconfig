@@ -761,6 +761,15 @@ config SHIBA_RAM_ACPM_MFD
 	  Read only the chip ID from the uncached common register map
 	  before suspend and after each of two timer wakes.
 
+config SHIBA_RAM_TOUCH_RAILS
+	bool "Compare Shiba touchscreen supply controls across RAM suspend"
+	depends on SHIBA_RAM_ACPM_MFD
+	help
+	  Read the LDO4M and LDO25M control bytes through the S2MPG14
+	  PMIC register map after each successful chip ID check. Compare
+	  the programmed mode and voltage selector after both timer wakes.
+	  Keep the regulator and touchscreen drivers disabled.
+
 config SHIBA_SPI_ADAPTER
 	bool "Shiba USI2_HSI0 SPI topology for touch" if !SHIBA_RAM_SPI_HOST
 	default y if SHIBA_RAM_SPI_HOST
