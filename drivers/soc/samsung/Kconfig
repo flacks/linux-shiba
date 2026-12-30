@@ -384,6 +384,7 @@ config SHIBA_WLAN_AWAKE_TEST
 	depends on SHIBA_UFS_ROOT_WRITE && !SHIBA_SLOT_CONFIRM
 	depends on !SUSPEND && !MODULES && PCIEASPM && !PCI_ENDPOINT
 	depends on INET && PACKET
+	depends on !SHIBA_PHOSH_FREEZER_TEST || (SHIBA_PHOSH_IDLE_CYCLES_TEST && !SHIBA_PHOSH_THAW_PCIE_TEST)
 	help
 	  Test up to eight Wi-Fi station lifetimes from a temporary USB
 	  boot with the installed root mounted. Stop the station and
@@ -406,14 +407,14 @@ config SHIBA_WLAN_FREEZER_TEST
 
 config SHIBA_PHOSH_FREEZER_TEST
 	bool "One Shiba task freeze with the installed desktop and Wi-Fi off"
-	depends on SHIBA_WLAN_CLIENT && !SHIBA_WLAN_CLIENT_PREFLIGHT && !SHIBA_WLAN_AWAKE_TEST
+	depends on SHIBA_WLAN_CLIENT && !SHIBA_WLAN_CLIENT_PREFLIGHT
 	depends on SHIBA_DEVELOPMENT_UNLOCK && SHIBA_UFS_ROOT_WRITE && !SHIBA_SLOT_CONFIRM
 	depends on SHIBA_USB_RECONNECT && SHIBA_BOOTLOADER_REBOOT && !MODULES
 	depends on PM && (!PM_SLEEP || SHIBA_PHOSH_PREPARE_TEST) && !HOTPLUG_CPU && !CGROUP_FREEZER
 	select FREEZER
 	help
 	  Test the userspace and kernel freezers once on a temporary USB
-	  boot. Refuse Wi-Fi startup for this whole boot. Exercise the UFS
+	  boot. Only the dedicated radio tests permit Wi-Fi. Exercise the UFS
 	  queues and callbacks with the controller powered and the link
 	  active. Leave disabled on the normal installed system.
 
@@ -507,6 +508,13 @@ config SHIBA_PHOSH_THAW_WIFI_TEST
 	  enumeration after the last thaw. Verify that it used MSI and
 	  entered DMA shutdown before accepting a successful link stop.
 	  No further freezes or link starts are available on this boot.
+
+config SHIBA_PHOSH_WIFI_RESUME_TEST
+	def_bool SHIBA_PHOSH_IDLE_CYCLES_TEST && SHIBA_WLAN_AWAKE_TEST
+	help
+	  Combine the restartable radio with the powered Phosh test.
+	  Require a verified radio stop before freezing and permit one
+	  restart on the same host only after all three timer wakes.
 
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST

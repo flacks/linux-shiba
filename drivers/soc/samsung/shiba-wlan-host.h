@@ -66,7 +66,7 @@ struct shiba_host {
 #ifdef CONFIG_SHIBA_PHOSH_FREEZER_TEST
 	bool freeze_attempted;
 #endif
-#ifdef CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST
+#if defined(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST) || defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
 	bool phosh_pcie_ready;
 #endif
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
@@ -614,7 +614,9 @@ static bool shiba_host_active(struct shiba_host *h)
 
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST) || \
 	defined(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST)
-#if defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST
+#define SHIBA_RAM_LINK_CYCLES 2U
+#elif defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 #define SHIBA_RAM_LINK_CYCLES 8U
 #endif
 
@@ -791,7 +793,7 @@ static int shiba_host_start(struct device *dev, struct shiba_host *h)
 	h->phosh_pcie_ready = false;
 	if (!shiba_phosh_host_idle(dev, h))
 		return -EBUSY;
-#elif defined(CONFIG_SHIBA_PHOSH_FREEZER_TEST)
+#elif defined(CONFIG_SHIBA_PHOSH_FREEZER_TEST) && !defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
 	if (of_machine_is_compatible("google,ZUMA SHIBA"))
 		return -EOPNOTSUPP;
 #endif
@@ -827,7 +829,11 @@ static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 #endif
 	if (h->ram_stops != 1U + h->ram_restarted)
 		return -EBUSY;
-#if defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST
+	/* The freezer drops h->lock while the host must remain off. */
+	if (!h->phosh_pcie_ready)
+		return -EBUSY;
+#elif defined(CONFIG_SHIBA_WLAN_FREEZER_TEST) || defined(CONFIG_SHIBA_RAM_WLAN_COMPARE)
 	if (h->thawed != h->ram_stops)
 		return -EBUSY;
 #elif defined(CONFIG_SHIBA_RAM_WLAN_INTERLEAVE)
@@ -842,6 +848,10 @@ static int shiba_host_restart(struct device *dev, struct shiba_host *h)
 		return -EBUSY;
 
 	/* Consume the attempt before clearing any previous proof or training. */
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST
+	h->phosh_pcie_ready = false;
+	dev_info(dev, "phosh Wi-Fi restart after thaw\n");
+#endif
 	h->ram_restarted = h->ram_stops;
 #if defined(CONFIG_SHIBA_RAM_WLAN_ATTACH) || defined(CONFIG_SHIBA_RAM_WLAN_RADIO) || \
 	defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
@@ -994,9 +1004,12 @@ static int shiba_freeze_tasks(void)
 }
 
 #ifdef CONFIG_SHIBA_PHOSH_FREEZER_TEST
-/* No cold start, including while the driver mutex is dropped for thaw. */
+/* Require the same idle state on both sides of the freezer. */
 static bool shiba_phosh_host_idle(struct device *dev, struct shiba_host *h)
 {
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST
+	return h->ram_stops == 1 && !h->ram_restarted && shiba_ram_host_idle(dev, h);
+#else
 	u32 word;
 
 	return !h->closing && !shiba_host_active(h) && !h->link.attempted &&
@@ -1004,6 +1017,7 @@ static bool shiba_phosh_host_idle(struct device *dev, struct shiba_host *h)
 	       !h->client && !h->master_attempted && !h->fault && !h->quarantined &&
 	       !irq_find_matching_host(dev->of_node, DOMAIN_BUS_PCI_MSI) &&
 	       !shiba_wlan_check(to_platform_device(dev), &word) && word == SHIBA_PHY_ISOLATED;
+#endif
 }
 #endif
 
@@ -1059,7 +1073,7 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 #endif
 	if (!ret)
 		dev_info(dev, "phosh freezer thawed host idle\n");
-#ifdef CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST
+#if defined(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST) || defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
 	if (!ret && cycle == 3)
 		h->phosh_pcie_ready = true;
 #endif
