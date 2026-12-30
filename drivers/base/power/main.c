@@ -91,6 +91,12 @@ static struct {
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 	unsigned int noirq, restored, noirq_calls, restore_calls;
 	int irqs, masked, unmasked;
+#ifdef CONFIG_SHIBA_PHOSH_IRQ_TIMER_TEST
+	struct completion timer_done;
+	u64 timer_ns;
+	unsigned int fired_us, completed_us;
+	int still_masked;
+#endif
 #endif
 #endif
 #endif
@@ -2583,6 +2589,47 @@ int shiba_dpm_pinctrl(struct device *dev, bool resume)
 	return 0;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_IRQ_TIMER_TEST
+static void shiba_dpm_timer_fire(struct timer_list *timer)
+{
+	WRITE_ONCE(shiba_dpm.timer_ns, ktime_get_boottime_ns());
+	complete(&shiba_dpm.timer_done);
+}
+
+static int shiba_dpm_timer_wait(void)
+{
+	struct timer_list timer;
+	unsigned long done;
+	u64 start, fired, end;
+
+	/* Leave room for the timeout and resume inside the device PM deadline. */
+	if (shiba_dpm.masked != shiba_dpm.irqs || shiba_dpm.noirq_calls ||
+	    shiba_dpm.noirq + shiba_dpm.syscore != shiba_dpm.late ||
+	    time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline))
+		return -EIO;
+
+	init_completion(&shiba_dpm.timer_done);
+	timer_setup_on_stack(&timer, shiba_dpm_timer_fire, 0);
+	start = ktime_get_boottime_ns();
+	/* Allow for the fraction of the current tick already elapsed. */
+	mod_timer(&timer, jiffies + msecs_to_jiffies(200) + 1);
+	done = wait_for_completion_timeout(&shiba_dpm.timer_done, msecs_to_jiffies(500));
+	/* A callback can race a timeout. Drain it before the stack unwinds. */
+	timer_delete_sync(&timer);
+	timer_destroy_on_stack(&timer);
+	end = ktime_get_boottime_ns();
+	fired = READ_ONCE(shiba_dpm.timer_ns);
+	shiba_dpm.still_masked = shiba_dpm_irqs(true);
+	if (!done || fired < start + 200 * NSEC_PER_MSEC || end < fired ||
+	    end - start >= 500 * NSEC_PER_MSEC || shiba_dpm.still_masked != shiba_dpm.irqs)
+		return -EIO;
+
+	shiba_dpm.fired_us = (fired - start) / NSEC_PER_USEC;
+	shiba_dpm.completed_us = (end - start) / NSEC_PER_USEC;
+	return 0;
+}
+#endif
+
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 /* Exercise IRQ suspension and the lists with pm_noirq_op() still closed. */
 static int shiba_dpm_noirq_cycle(void)
@@ -2609,6 +2656,9 @@ static int shiba_dpm_noirq_cycle(void)
 	/* On failure the core has already resumed devices and interrupts. */
 	if (!ret) {
 		shiba_dpm.masked = shiba_dpm_irqs(true);
+#ifdef CONFIG_SHIBA_PHOSH_IRQ_TIMER_TEST
+		ret = shiba_dpm_timer_wait();
+#endif
 		dpm_resume_noirq(PMSG_RESUME);
 	}
 	shiba_dpm.unmasked = shiba_dpm_irqs(false);
@@ -2708,6 +2758,10 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 #endif
 	if (ret)
 		return ret;
+#ifdef CONFIG_SHIBA_PHOSH_IRQ_TIMER_TEST
+	pr_info("shiba-dpm: timer_ms=%u fired_us=%u completed_us=%u still_masked=%u\n",
+		200U, shiba_dpm.fired_us, shiba_dpm.completed_us, shiba_dpm.still_masked);
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 	pr_info("shiba-dpm: noirq=%u restored=%u suspend_noirq=%u resume_noirq=%u\n",
 		shiba_dpm.noirq, shiba_dpm.restored,

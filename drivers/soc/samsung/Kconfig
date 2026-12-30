@@ -454,6 +454,15 @@ config SHIBA_PHOSH_NOIRQ_TEST
 	  connection and retain the powered hardware configuration. Leave
 	  driver noirq callbacks and system sleep disabled.
 
+config SHIBA_PHOSH_IRQ_TIMER_TEST
+	bool "Verify timer delivery with Shiba device IRQs suspended"
+	depends on SHIBA_PHOSH_NOIRQ_TEST
+	help
+	  Wait once for a 200 ms kernel timer while device interrupts
+	  are suspended on the USB-only Phosh test kernel. Require a
+	  matching IRQ inventory on both sides of the wait. Leave the
+	  CPUs online and system sleep disabled.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 
