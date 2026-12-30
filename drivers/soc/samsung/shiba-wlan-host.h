@@ -666,9 +666,16 @@ static bool shiba_phosh_host_stopped(struct device *dev, struct shiba_host *h)
 {
 	u32 word;
 
+#ifdef CONFIG_SHIBA_PHOSH_THAW_WIFI_TEST
+	/* A failed DMA drain pins the host and prevents this checkpoint. */
+	if (!h->master_attempted || !h->draining || !h->msi.event)
+		return false;
+#else
+	if (h->master_attempted || h->msi.event)
+		return false;
+#endif
 	return shiba_ram_host_off(h) && !h->client && !h->client_driver &&
-	       !h->master_attempted && !h->fault && !h->quarantined &&
-	       !h->msi.armed && !h->msi.event &&
+	       !h->fault && !h->quarantined && !h->msi.armed &&
 	       !irq_find_matching_host(dev->of_node, DOMAIN_BUS_PCI_MSI) &&
 	       !shiba_wlan_check(to_platform_device(dev), &word) &&
 	       word == (SHIBA_PHY_ISOLATED | BIT(10));
@@ -1223,7 +1230,8 @@ int shiba_wlan_client_begin(struct pci_dev *ep)
 	struct device *parent;
 	int ret = -ENODEV;
 
-	if (IS_ENABLED(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST))
+	if (IS_ENABLED(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST) &&
+	    !IS_ENABLED(CONFIG_SHIBA_PHOSH_THAW_WIFI_TEST))
 		return -EOPNOTSUPP;
 	if (ep->bus->ops != &shiba_host_ops || !port || ep->devfn ||
 	    !ep->driver || strcmp(ep->driver->name, "pcieh") ||
@@ -1272,6 +1280,9 @@ int shiba_wlan_client_begin(struct pci_dev *ep)
 	smp_store_release(&h->client, pci_dev_get(ep));
 	h->root->bus_flags &= ~PCI_BUS_FLAGS_NO_MSI;
 	h->child->bus_flags &= ~PCI_BUS_FLAGS_NO_MSI;
+#ifdef CONFIG_SHIBA_PHOSH_THAW_WIFI_TEST
+	dev_info(parent, "phosh Wi-Fi client accepted after thaw\n");
+#endif
 unlock:
 	mutex_unlock(&h->lock);
 	return ret;
