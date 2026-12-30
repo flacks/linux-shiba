@@ -690,6 +690,23 @@ static const struct exynos_irq_chip gs101_wkup_irq_chip __initconst = {
 };
 
 #ifdef CONFIG_PINCTRL_ZUMA
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+/* The chained ALIVE parent stays live in s2idle. Only grant IRQ core
+ * wake bookkeeping for the Power child, without touching the PMU.
+ */
+static int zuma_phosh_power_wake(struct irq_data *d, unsigned int on)
+{
+	struct samsung_pin_bank *bank = irq_data_get_irq_chip_data(d);
+	struct device *dev = bank->drvdata->dev;
+
+	if (d->hwirq || strcmp(bank->name, "gpa4") || bank->nr_pins != 2 ||
+	    bank->eint_type != EINT_TYPE_WKUP || strcmp(dev_name(dev), "154d0000.pinctrl") ||
+	    !of_device_is_compatible(dev->of_node, "google,zuma-pinctrl"))
+		return -EINVAL;
+	return 0;
+}
+#endif
+
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
 static int zuma_ram_key_wake(struct irq_data *irqd, unsigned int on)
 {
@@ -709,6 +726,9 @@ static int zuma_ram_key_wake(struct irq_data *irqd, unsigned int on)
 static const struct exynos_irq_chip zuma_irq_chip __initconst = {
 	.chip = {
 		.name = "zuma_irq_chip",
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+		.irq_set_wake = zuma_phosh_power_wake,
+#endif
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
 		.irq_set_wake = zuma_ram_key_wake,
 #endif

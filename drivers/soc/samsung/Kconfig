@@ -472,6 +472,15 @@ config SHIBA_PHOSH_IDLE_LOOP_TEST
 	  observed the entered state and retain a second wake timer for
 	  recovery. Keep system suspend entry points disabled.
 
+config SHIBA_PHOSH_POWER_WAKE_TEST
+	bool "Test Shiba Power wake during the Phosh idle loop"
+	depends on SHIBA_PHOSH_IDLE_LOOP_TEST && PINCTRL_ZUMA && KEYBOARD_GPIO=y
+	help
+	  Arm only the existing Power interrupt for one synchronous
+	  suspend-to-idle rehearsal. Keep its GPIO controller powered
+	  and allow a seven-second rescue timer. Do not change firmware
+	  wake masks or enable general system sleep.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 

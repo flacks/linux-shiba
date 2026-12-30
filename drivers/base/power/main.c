@@ -99,6 +99,10 @@ static struct {
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
 	struct shiba_idle_report idle;
 	int idle_masked;
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	struct shiba_idle_report power;
+	int power_irq, power_masked;
+#endif
 #endif
 #endif
 #endif
@@ -2634,6 +2638,28 @@ static int shiba_dpm_timer_wait(void)
 }
 #endif
 
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+static int shiba_dpm_power_cycle(void)
+{
+	unsigned long start, elapsed;
+	int ret;
+
+	if (time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline))
+		return -ETIMEDOUT;
+	start = jiffies;
+	ret = shiba_dpm_power_wait(shiba_dpm.power_irq, &shiba_dpm.power);
+	elapsed = jiffies - start;
+	/* Exclude only this bounded wait from the two-second device budget. */
+	if (elapsed > msecs_to_jiffies(7500))
+		return -ETIMEDOUT;
+	shiba_dpm.deadline += elapsed;
+	shiba_dpm.power_masked = shiba_dpm_irqs(true);
+	if (shiba_dpm.power_masked != shiba_dpm.irqs)
+		return -EIO;
+	return ret;
+}
+#endif
+
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 /* Exercise IRQ suspension and the lists with pm_noirq_op() still closed. */
 static int shiba_dpm_noirq_cycle(void)
@@ -2652,7 +2678,16 @@ static int shiba_dpm_noirq_cycle(void)
 
 	if (shiba_tcpm_quiesce(true))
 		return -EBUSY;
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	shiba_dpm.power_irq = shiba_dpm_power_arm();
+	if (shiba_dpm.power_irq <= 0)
+		goto out;
+#endif
 	shiba_dpm.irqs = shiba_dpm_irqs(false);
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	if (shiba_dpm.irqs != 13)
+		goto out;
+#endif
 	if (shiba_dpm.irqs <= 0 || time_after_eq(jiffies, shiba_dpm.deadline))
 		goto out;
 
@@ -2673,6 +2708,10 @@ static int shiba_dpm_noirq_cycle(void)
 				ret = -EIO;
 		}
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+		if (!ret)
+			ret = shiba_dpm_power_cycle();
+#endif
 		dpm_resume_noirq(PMSG_RESUME);
 	}
 	shiba_dpm.unmasked = shiba_dpm_irqs(false);
@@ -2682,6 +2721,12 @@ static int shiba_dpm_noirq_cycle(void)
 	    shiba_dpm.unmasked != shiba_dpm.irqs)
 		ret = -EIO;
 out:
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	if (shiba_dpm.power_irq > 0 && shiba_dpm_power_disarm())
+		ret = -EIO;
+	if (pm_wakeup_irq() || pm_wakeup_pending())
+		ret = -EIO;
+#endif
 	if (shiba_tcpm_quiesce(false))
 		ret = -EIO;
 	return ret;
@@ -2753,6 +2798,11 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	if (shiba_dpm.direct_restored != shiba_dpm.direct)
 		ret = -EIO;
 	if (ret) {
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+		pr_warn("shiba-dpm: power-check=%d entered=%u fallback=%u returned_us=%u masked=%d\n",
+			shiba_dpm.power_irq, shiba_dpm.power.entered, shiba_dpm.power.fallback,
+			shiba_dpm.power.returned_us, shiba_dpm.power_masked);
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
 		pr_warn("shiba-dpm: idle-check=%u/%u entered=%u fallback=%u irqs=%d\n",
 			shiba_dpm.idle.fired_us, shiba_dpm.idle.returned_us,
@@ -2785,6 +2835,11 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	pr_info("shiba-dpm: idle_ms=%u fired_us=%u returned_us=%u entered=%u fallback=%u masked=%u\n",
 		200U, shiba_dpm.idle.fired_us, shiba_dpm.idle.returned_us,
 		shiba_dpm.idle.entered, shiba_dpm.idle.fallback, shiba_dpm.idle_masked);
+#endif
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	pr_info("shiba-dpm: power_irq=%u entered=%u fallback=%u returned_us=%u masked=%u\n",
+		shiba_dpm.power_irq, shiba_dpm.power.entered, shiba_dpm.power.fallback,
+		shiba_dpm.power.returned_us, shiba_dpm.power_masked);
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 	pr_info("shiba-dpm: noirq=%u restored=%u suspend_noirq=%u resume_noirq=%u\n",

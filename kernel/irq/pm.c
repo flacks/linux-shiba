@@ -16,8 +16,88 @@
 
 #include "internals.h"
 
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+/* Only the frozen Phosh test may acquire this wake reference. */
+static unsigned int shiba_power_irq;
+static bool shiba_power_edge;
+
+static bool shiba_power_line(struct irq_desc *desc)
+{
+	struct irq_chip *chip = irq_desc_get_chip(desc);
+
+	return chip && chip->name && !strcmp(chip->name, "gpa4") && !desc->irq_data.hwirq &&
+	       irqd_get_trigger_type(&desc->irq_data) == IRQ_TYPE_EDGE_BOTH &&
+	       desc->nr_actions == 1 && desc->action && desc->action->name &&
+	       !strcmp(desc->action->name, "gpio-keys: KEY_POWER") &&
+	       !irq_settings_is_nested_thread(desc) && !irq_desc_is_chained(desc) &&
+	       !desc->no_suspend_depth;
+}
+
+static bool shiba_power_ready(struct irq_desc *desc)
+{
+	return !desc->wake_depth && !desc->depth && !(desc->istate & IRQS_SUSPENDED) &&
+	       !irqd_is_wakeup_set(&desc->irq_data) && !irqd_is_wakeup_armed(&desc->irq_data) &&
+	       !irqd_irq_disabled(&desc->irq_data);
+}
+
+int shiba_dpm_power_arm(void)
+{
+	struct irq_desc *desc;
+	int irq, ret, power = 0;
+
+	lockdep_assert_held(&system_transition_mutex);
+	if (shiba_power_irq)
+		return -EBUSY;
+	for_each_irq_desc(irq, desc) {
+		guard(raw_spinlock_irqsave)(&desc->lock);
+		if (!shiba_power_line(desc))
+			continue;
+		if (!irq || power || !shiba_power_ready(desc))
+			return -EBUSY;
+		power = irq;
+	}
+	if (!power)
+		return -ENXIO;
+	ret = enable_irq_wake(power);
+	if (ret)
+		return ret;
+	WRITE_ONCE(shiba_power_edge, false);
+	WRITE_ONCE(shiba_power_irq, power);
+	return power;
+}
+
+int shiba_dpm_power_disarm(void)
+{
+	struct irq_desc *desc;
+	int ret;
+
+	lockdep_assert_held(&system_transition_mutex);
+	if (!shiba_power_irq)
+		return -EINVAL;
+	ret = disable_irq_wake(shiba_power_irq);
+	if (ret)
+		return ret;
+	desc = irq_to_desc(shiba_power_irq);
+	WRITE_ONCE(shiba_power_irq, 0);
+	if (!desc)
+		return -ENXIO;
+	guard(raw_spinlock_irqsave)(&desc->lock);
+	return shiba_power_line(desc) && shiba_power_ready(desc) ? 0 : -EIO;
+}
+
+bool shiba_dpm_power_entered(void)
+{
+	return READ_ONCE(shiba_power_edge);
+}
+#endif
+
 void irq_pm_handle_wakeup(struct irq_desc *desc)
 {
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	if (irq_desc_get_irq(desc) && irq_desc_get_irq(desc) == READ_ONCE(shiba_power_irq) &&
+	    irqd_is_wakeup_armed(&desc->irq_data))
+		WRITE_ONCE(shiba_power_edge, READ_ONCE(s2idle_state) == S2IDLE_STATE_ENTER);
+#endif
 	irqd_clear(&desc->irq_data, IRQD_WAKEUP_ARMED);
 	desc->istate |= IRQS_SUSPENDED | IRQS_PENDING;
 	desc->depth++;
@@ -72,6 +152,9 @@ int shiba_dpm_irqs(bool masked)
 	struct irq_desc *desc;
 	bool usb = false, ufs = false, alert = false;
 	int irq, count = 0;
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	bool power = false;
+#endif
 
 	for_each_irq_desc(irq, desc) {
 		struct irq_data *d = &desc->irq_data;
@@ -82,6 +165,20 @@ int shiba_dpm_irqs(bool masked)
 		guard(raw_spinlock_irqsave)(&desc->lock);
 		if (!desc->action || irq_desc_is_chained(desc) || desc->no_suspend_depth)
 			continue;
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+		if (irq && irq == shiba_power_irq) {
+			bool suspended = desc->istate & IRQS_SUSPENDED;
+
+			/* The first edge consumes ARMED and suspends the line. */
+			if (!shiba_power_line(desc) || desc->wake_depth != 1 ||
+			    !irqd_is_wakeup_set(d) || (suspended && !masked) ||
+			    irqd_is_wakeup_armed(d) != (masked && !suspended) ||
+			    desc->depth != suspended || irqd_irq_disabled(d) != suspended)
+				return -EBUSY;
+			power = true;
+			continue;
+		}
+#endif
 		if (irqd_is_wakeup_set(d) || irqd_is_wakeup_armed(d) ||
 		    !!(desc->istate & IRQS_SUSPENDED) != masked ||
 		    (masked && !irqd_irq_disabled(d)))
@@ -97,6 +194,10 @@ int shiba_dpm_irqs(bool masked)
 		if (!strcmp(name, "shiba-max77759-alert"))
 			alert = desc->depth == 1 + masked && irqd_irq_disabled(d);
 	}
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+	if (!power)
+		return -EIO;
+#endif
 	return usb && ufs && alert ? count : -EIO;
 }
 #endif

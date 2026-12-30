@@ -16,4 +16,11 @@ struct shiba_idle_report {
 int shiba_dpm_idle_wait(struct shiba_idle_report *report);
 #endif
 
+#ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+int shiba_dpm_power_arm(void);
+int shiba_dpm_power_disarm(void);
+bool shiba_dpm_power_entered(void);
+int shiba_dpm_power_wait(unsigned int irq, struct shiba_idle_report *report);
+#endif
+
 #endif
