@@ -516,6 +516,15 @@ config SHIBA_PHOSH_WIFI_RESUME_TEST
 	  Require a verified radio stop before freezing and permit one
 	  restart on the same host only after all three timer wakes.
 
+config SHIBA_PHOSH_WIFI_CYCLES_TEST
+	bool "Restart Shiba Wi-Fi after each powered Phosh idle cycle"
+	depends on SHIBA_PHOSH_WIFI_RESUME_TEST
+	help
+	  Test three independent stop, idle and restart cycles on a
+	  temporary boot. Match each numbered freeze to its radio stop
+	  and allow exactly one restart after the matching thaw.
+	  Keep disabled for the batch test and on the installed system.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 

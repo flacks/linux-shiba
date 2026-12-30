@@ -614,7 +614,9 @@ static bool shiba_host_active(struct shiba_host *h)
 
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST) || \
 	defined(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST)
-#ifdef CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST
+#define SHIBA_RAM_LINK_CYCLES 4U
+#elif defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
 #define SHIBA_RAM_LINK_CYCLES 2U
 #elif defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
 #define SHIBA_RAM_LINK_CYCLES 8U
@@ -1007,7 +1009,10 @@ static int shiba_freeze_tasks(void)
 /* Require the same idle state on both sides of the freezer. */
 static bool shiba_phosh_host_idle(struct device *dev, struct shiba_host *h)
 {
-#ifdef CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST
+	return !h->phosh_pcie_ready && h->ram_stops == h->ram_restarted + 1 &&
+	       shiba_ram_host_idle(dev, h);
+#elif defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
 	return h->ram_stops == 1 && !h->ram_restarted && shiba_ram_host_idle(dev, h);
 #else
 	u32 word;
@@ -1053,6 +1058,10 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
 	if (cycle != next_cycle)
 		goto out;
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST
+	if (cycle != h->ram_stops)
+		goto out;
+#endif
 	next_cycle = 0;
 	dev_info(dev, "phosh idle cycle=%u begin\n", cycle);
 #endif
@@ -1065,6 +1074,11 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	mutex_lock(&h->lock);
 	if (!ret && !shiba_phosh_host_idle(dev, h))
 		ret = -EIO;
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST
+	/* The host mutex was dropped. Check the same stop before rearming. */
+	if (!ret && cycle != h->ram_stops)
+		ret = -EIO;
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
 	if (!ret && cycle < 3) {
 		next_cycle = cycle + 1;
@@ -1074,7 +1088,7 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	if (!ret)
 		dev_info(dev, "phosh freezer thawed host idle\n");
 #if defined(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST) || defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
-	if (!ret && cycle == 3)
+	if (!ret && (IS_ENABLED(CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST) || cycle == 3))
 		h->phosh_pcie_ready = true;
 #endif
 #else
