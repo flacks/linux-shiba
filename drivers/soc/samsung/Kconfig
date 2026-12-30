@@ -463,6 +463,15 @@ config SHIBA_PHOSH_IRQ_TIMER_TEST
 	  matching IRQ inventory on both sides of the wait. Leave the
 	  CPUs online and system sleep disabled.
 
+config SHIBA_PHOSH_IDLE_LOOP_TEST
+	bool "Verify the suspend-to-idle loop on the Shiba Phosh root"
+	depends on SHIBA_PHOSH_IRQ_TIMER_TEST && !CPU_IDLE
+	help
+	  Exercise the kernel's suspend-to-idle wait and wake functions
+	  after the device IRQ timer control. Check that the primary timer
+	  observed the entered state and retain a second wake timer for
+	  recovery. Keep system suspend entry points disabled.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 

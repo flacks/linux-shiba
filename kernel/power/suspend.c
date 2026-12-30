@@ -31,9 +31,14 @@
 #include <linux/compiler.h>
 #include <linux/moduleparam.h>
 #include <linux/fs.h>
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#include <linux/timer.h>
+#endif
 
 #include "power.h"
 
+#ifdef CONFIG_SUSPEND
 const char * const pm_labels[] = {
 	[PM_SUSPEND_TO_IDLE] = "freeze",
 	[PM_SUSPEND_STANDBY] = "standby",
@@ -56,12 +61,15 @@ unsigned int pm_suspend_global_flags;
 EXPORT_SYMBOL_GPL(pm_suspend_global_flags);
 
 static const struct platform_suspend_ops *suspend_ops;
+#endif
+
 static const struct platform_s2idle_ops *s2idle_ops;
 static DECLARE_SWAIT_QUEUE_HEAD(s2idle_wait_head);
 
 enum s2idle_states __read_mostly s2idle_state;
 static DEFINE_RAW_SPINLOCK(s2idle_lock);
 
+#ifdef CONFIG_SUSPEND
 /**
  * pm_suspend_default_s2idle - Check if suspend-to-idle is the default suspend.
  *
@@ -82,6 +90,7 @@ void s2idle_set_ops(const struct platform_s2idle_ops *ops)
 	s2idle_ops = ops;
 	unlock_system_sleep(sleep_flags);
 }
+#endif
 
 static void s2idle_begin(void)
 {
@@ -173,6 +182,78 @@ void s2idle_wake(void)
 }
 EXPORT_SYMBOL_GPL(s2idle_wake);
 
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
+struct shiba_idle_probe {
+	struct timer_list primary, backup;
+	u64 fired_ns;
+	bool entered, fallback;
+};
+
+static void shiba_idle_fire(struct timer_list *timer)
+{
+	struct shiba_idle_probe *probe = timer_container_of(probe, timer, primary);
+
+	probe->fired_ns = ktime_get_boottime_ns();
+	probe->entered = READ_ONCE(s2idle_state) == S2IDLE_STATE_ENTER;
+	pm_system_wakeup();
+}
+
+static void shiba_idle_fallback(struct timer_list *timer)
+{
+	struct shiba_idle_probe *probe = timer_container_of(probe, timer, backup);
+
+	probe->fallback = true;
+	pm_system_wakeup();
+}
+
+/* Reuse the normal wait loop without exposing a system sleep entry point. */
+int shiba_dpm_idle_wait(struct shiba_idle_report *report)
+{
+	struct shiba_idle_probe probe = {};
+	unsigned long base;
+	u64 start, end;
+
+	lockdep_assert_held(&system_transition_mutex);
+	if (s2idle_ops || READ_ONCE(s2idle_state) != S2IDLE_STATE_NONE ||
+	    pm_wakeup_pending() || pm_wakeup_irq())
+		return -EBUSY;
+
+	s2idle_begin();
+	timer_setup_on_stack(&probe.primary, shiba_idle_fire, 0);
+	timer_setup_on_stack(&probe.backup, shiba_idle_fallback, 0);
+	start = ktime_get_boottime_ns();
+	base = jiffies;
+	mod_timer(&probe.backup, base + msecs_to_jiffies(420) + 1);
+	mod_timer(&probe.primary, base + msecs_to_jiffies(200) + 1);
+	s2idle_loop();
+
+	/* Join both handlers before inspecting their results or resuming IRQs. */
+	timer_delete_sync(&probe.primary);
+	timer_delete_sync(&probe.backup);
+	timer_destroy_on_stack(&probe.primary);
+	timer_destroy_on_stack(&probe.backup);
+	end = ktime_get_boottime_ns();
+
+	/* Balance only the requests made by these timers. */
+	if (probe.fired_ns)
+		pm_system_cancel_wakeup();
+	if (probe.fallback)
+		pm_system_cancel_wakeup();
+	report->entered = probe.entered;
+	report->fallback = probe.fallback;
+	if (probe.fired_ns >= start)
+		report->fired_us = (probe.fired_ns - start) / NSEC_PER_USEC;
+	report->returned_us = (end - start) / NSEC_PER_USEC;
+	if (!probe.entered || probe.fallback || probe.fired_ns < start + 200 * NSEC_PER_MSEC ||
+	    end < probe.fired_ns || end - start >= 420 * NSEC_PER_MSEC ||
+	    READ_ONCE(s2idle_state) != S2IDLE_STATE_NONE || pm_wakeup_pending() ||
+	    pm_wakeup_irq())
+		return -EIO;
+	return 0;
+}
+#endif
+
+#ifdef CONFIG_SUSPEND
 static bool valid_state(suspend_state_t state)
 {
 	/*
@@ -651,3 +732,4 @@ int pm_suspend(suspend_state_t state)
 	return error;
 }
 EXPORT_SYMBOL(pm_suspend);
+#endif /* CONFIG_SUSPEND */

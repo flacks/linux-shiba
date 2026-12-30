@@ -96,6 +96,10 @@ static struct {
 	u64 timer_ns;
 	unsigned int fired_us, completed_us;
 	int still_masked;
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
+	struct shiba_idle_report idle;
+	int idle_masked;
+#endif
 #endif
 #endif
 #endif
@@ -2659,6 +2663,16 @@ static int shiba_dpm_noirq_cycle(void)
 #ifdef CONFIG_SHIBA_PHOSH_IRQ_TIMER_TEST
 		ret = shiba_dpm_timer_wait();
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
+		if (!ret && time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline))
+			ret = -EIO;
+		if (!ret) {
+			ret = shiba_dpm_idle_wait(&shiba_dpm.idle);
+			shiba_dpm.idle_masked = shiba_dpm_irqs(true);
+			if (shiba_dpm.idle_masked != shiba_dpm.irqs)
+				ret = -EIO;
+		}
+#endif
 		dpm_resume_noirq(PMSG_RESUME);
 	}
 	shiba_dpm.unmasked = shiba_dpm_irqs(false);
@@ -2739,6 +2753,11 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	if (shiba_dpm.direct_restored != shiba_dpm.direct)
 		ret = -EIO;
 	if (ret) {
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
+		pr_warn("shiba-dpm: idle-check=%u/%u entered=%u fallback=%u irqs=%d\n",
+			shiba_dpm.idle.fired_us, shiba_dpm.idle.returned_us,
+			shiba_dpm.idle.entered, shiba_dpm.idle.fallback, shiba_dpm.idle_masked);
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 		pr_warn("shiba-dpm: irq-check=%d/%d/%d devices=%u/%u\n",
 			shiba_dpm.irqs, shiba_dpm.masked, shiba_dpm.unmasked,
@@ -2761,6 +2780,11 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 #ifdef CONFIG_SHIBA_PHOSH_IRQ_TIMER_TEST
 	pr_info("shiba-dpm: timer_ms=%u fired_us=%u completed_us=%u still_masked=%u\n",
 		200U, shiba_dpm.fired_us, shiba_dpm.completed_us, shiba_dpm.still_masked);
+#endif
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
+	pr_info("shiba-dpm: idle_ms=%u fired_us=%u returned_us=%u entered=%u fallback=%u masked=%u\n",
+		200U, shiba_dpm.idle.fired_us, shiba_dpm.idle.returned_us,
+		shiba_dpm.idle.entered, shiba_dpm.idle.fallback, shiba_dpm.idle_masked);
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 	pr_info("shiba-dpm: noirq=%u restored=%u suspend_noirq=%u resume_noirq=%u\n",

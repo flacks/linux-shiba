@@ -237,7 +237,10 @@ static inline bool pm_suspend_no_platform(void)
 	return !!(pm_suspend_global_flags & PM_SUSPEND_FLAG_NO_PLATFORM);
 }
 
-/* Suspend-to-idle state machnine. */
+#endif /* CONFIG_SUSPEND */
+
+#if defined(CONFIG_SUSPEND) || defined(CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST)
+/* Suspend-to-idle state machine. */
 enum s2idle_states {
 	S2IDLE_STATE_NONE,      /* Not suspended/suspending. */
 	S2IDLE_STATE_ENTER,     /* Enter suspend-to-idle. */
@@ -251,10 +254,16 @@ static inline bool idle_should_enter_s2idle(void)
 	return unlikely(s2idle_state == S2IDLE_STATE_ENTER);
 }
 
+extern void s2idle_wake(void);
+#else
+static inline bool idle_should_enter_s2idle(void) { return false; }
+static inline void s2idle_wake(void) {}
+#endif
+
+#ifdef CONFIG_SUSPEND
 extern bool pm_suspend_default_s2idle(void);
 extern void __init pm_states_init(void);
 extern void s2idle_set_ops(const struct platform_s2idle_ops *ops);
-extern void s2idle_wake(void);
 
 /**
  * arch_suspend_disable_irqs - disable IRQs for suspend
@@ -292,10 +301,8 @@ static inline bool pm_suspend_default_s2idle(void) { return false; }
 static inline void suspend_set_ops(const struct platform_suspend_ops *ops) {}
 static inline int pm_suspend(suspend_state_t state) { return -ENOSYS; }
 static inline bool sync_on_suspend_enabled(void) { return true; }
-static inline bool idle_should_enter_s2idle(void) { return false; }
 static inline void __init pm_states_init(void) {}
 static inline void s2idle_set_ops(const struct platform_s2idle_ops *ops) {}
-static inline void s2idle_wake(void) {}
 #endif /* !CONFIG_SUSPEND */
 
 static inline bool pm_suspend_in_progress(void)
