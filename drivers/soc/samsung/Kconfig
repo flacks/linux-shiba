@@ -445,6 +445,15 @@ config SHIBA_PHOSH_LATE_TEST
 	  their pads powered and untouched. Check each runtime PM disable
 	  depth on return. Do not enter the noirq phase.
 
+config SHIBA_PHOSH_NOIRQ_TEST
+	bool "Exercise Shiba IRQ suspension with the Phosh root active"
+	depends on SHIBA_PHOSH_LATE_TEST && !SUSPEND && !HIBERNATE_CALLBACKS
+	help
+	  Run the PM core noirq list walks and suspend device interrupts
+	  once between late suspend and early resume. Require a fresh USB
+	  connection and retain the powered hardware configuration. Leave
+	  driver noirq callbacks and system sleep disabled.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 

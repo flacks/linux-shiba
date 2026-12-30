@@ -8,6 +8,9 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 #include <linux/unaligned.h>
 #include <linux/usb/tcpci.h>
 #include <dt-bindings/gpio/gpio.h>
@@ -656,6 +659,38 @@ static struct i2c_driver shiba_tcpm_driver = {
 	.id_table = shiba_tcpm_ids,
 };
 module_i2c_driver(shiba_tcpm_driver);
+
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+/* The alert thread needs the I2C IRQ. Drain it before suspending that IRQ. */
+int shiba_tcpm_quiesce(bool hold)
+{
+	static struct device *paused;
+	struct shiba_attach *a;
+	bool ready;
+
+	/* Called only by the synchronous test under system_transition_mutex. */
+	if (hold) {
+		if (paused)
+			return -EBUSY;
+		paused = driver_find_next_device(&shiba_tcpm_driver.driver, NULL);
+	}
+	if (!paused)
+		return -ENODEV;
+	a = dev_get_drvdata(paused);
+	if (hold)
+		disable_irq(a->irq);
+	mutex_lock(&a->lock);
+	ready = a->phase == ATTACH_ARMED && !a->tcpci && !a->stopping &&
+		a->irq_enabled && !a->irq_faulted && !a->irq_calls && !a->io_errors;
+	mutex_unlock(&a->lock);
+	if (!hold || !ready) {
+		enable_irq(a->irq);
+		put_device(paused);
+		paused = NULL;
+	}
+	return ready ? 0 : -EBUSY;
+}
+#endif
 
 MODULE_DESCRIPTION("Shiba MAX77759 fixed-sink peripheral handoff");
 MODULE_LICENSE("GPL");

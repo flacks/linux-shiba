@@ -28,6 +28,9 @@
 #include <linux/interrupt.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 #include <linux/sysctl.h>
 #include <linux/async.h>
 #include <linux/suspend.h>
@@ -85,6 +88,10 @@ static struct {
 	int late_error, early_error;
 	bool late_checked, early_checked;
 	struct device *pins[13];
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+	unsigned int noirq, restored, noirq_calls, restore_calls;
+	int irqs, masked, unmasked;
+#endif
 #endif
 #endif
 } shiba_dpm;
@@ -893,10 +900,17 @@ static void device_resume_noirq(struct device *dev, pm_message_t state, bool asy
 	}
 
 Run:
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+	if (callback)
+		shiba_dpm.restore_calls++;
+#endif
 	error = dpm_run_callback(callback, dev, state, info);
 
 Skip:
 	dev->power.is_noirq_suspended = false;
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+	shiba_dpm.restored++;
+#endif
 
 Out:
 	complete_all(&dev->power.completion);
@@ -1599,6 +1613,12 @@ static void device_suspend_noirq(struct device *dev, pm_message_t state, bool as
 	if (dev->power.syscore || dev->power.direct_complete)
 		goto Complete;
 
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+	if (current != shiba_dpm.owner || time_after_eq(jiffies, shiba_dpm.deadline)) {
+		WRITE_ONCE(async_error, -EBUSY);
+		goto Complete;
+	}
+#endif
 	if (dev->pm_domain) {
 		info = "noirq power domain ";
 		callback = pm_noirq_op(&dev->pm_domain->ops, state);
@@ -1624,6 +1644,10 @@ static void device_suspend_noirq(struct device *dev, pm_message_t state, bool as
 	}
 
 Run:
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+	if (callback)
+		shiba_dpm.noirq_calls++;
+#endif
 	error = dpm_run_callback(callback, dev, state, info);
 	if (error) {
 		WRITE_ONCE(async_error, error);
@@ -1634,6 +1658,9 @@ Run:
 
 Skip:
 	dev->power.is_noirq_suspended = true;
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+	shiba_dpm.noirq++;
+#endif
 
 	/*
 	 * Devices must be resumed unless they are explicitly allowed to be left
@@ -2556,6 +2583,47 @@ int shiba_dpm_pinctrl(struct device *dev, bool resume)
 	return 0;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+/* Exercise IRQ suspension and the lists with pm_noirq_op() still closed. */
+static int shiba_dpm_noirq_cycle(void)
+{
+	struct device *dev;
+	int ret = -EBUSY;
+
+	mutex_lock(&dpm_list_mtx);
+	list_for_each_entry(dev, &dpm_late_early_list, power.entry) {
+		if (dev->power.wakeirq || dev->power.is_noirq_suspended) {
+			mutex_unlock(&dpm_list_mtx);
+			return -EBUSY;
+		}
+	}
+	mutex_unlock(&dpm_list_mtx);
+
+	if (shiba_tcpm_quiesce(true))
+		return -EBUSY;
+	shiba_dpm.irqs = shiba_dpm_irqs(false);
+	if (shiba_dpm.irqs <= 0 || time_after_eq(jiffies, shiba_dpm.deadline))
+		goto out;
+
+	ret = dpm_suspend_noirq(PMSG_SUSPEND);
+	/* On failure the core has already resumed devices and interrupts. */
+	if (!ret) {
+		shiba_dpm.masked = shiba_dpm_irqs(true);
+		dpm_resume_noirq(PMSG_RESUME);
+	}
+	shiba_dpm.unmasked = shiba_dpm_irqs(false);
+	if (READ_ONCE(async_error) || shiba_dpm.noirq + shiba_dpm.syscore != shiba_dpm.late ||
+	    shiba_dpm.restored != shiba_dpm.noirq || shiba_dpm.noirq_calls ||
+	    shiba_dpm.restore_calls || shiba_dpm.masked != shiba_dpm.irqs ||
+	    shiba_dpm.unmasked != shiba_dpm.irqs)
+		ret = -EIO;
+out:
+	if (shiba_tcpm_quiesce(false))
+		ret = -EIO;
+	return ret;
+}
+#endif
+
 static int shiba_dpm_late_cycle(bool (*check)(void *, bool), void *context)
 {
 	int ret = dpm_suspend_late(PMSG_SUSPEND);
@@ -2569,6 +2637,10 @@ static int shiba_dpm_late_cycle(bool (*check)(void *, bool), void *context)
 		    shiba_dpm.pins_pending != ARRAY_SIZE(shiba_dpm.pins) ||
 		    shiba_dpm.late_calls != shiba_dpm.pins_pending || !shiba_dpm.late_checked)
 			ret = -EIO;
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+		if (!ret)
+			ret = shiba_dpm_noirq_cycle();
+#endif
 		dpm_resume_early(PMSG_RESUME);
 	}
 	/* Normal resume resets async_error. Sample it before returning. */
@@ -2617,6 +2689,11 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	if (shiba_dpm.direct_restored != shiba_dpm.direct)
 		ret = -EIO;
 	if (ret) {
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+		pr_warn("shiba-dpm: irq-check=%d/%d/%d devices=%u/%u\n",
+			shiba_dpm.irqs, shiba_dpm.masked, shiba_dpm.unmasked,
+			shiba_dpm.noirq, shiba_dpm.restored);
+#endif
 		pr_warn("shiba-dpm: restored=%u sync=%u\n",
 			shiba_dpm.direct_restored, shiba_dpm.sync_preserved);
 		pr_warn("shiba-dpm: reject=%d prepared=%u suspended=%u resumed=%u direct=%u skipped=%u endpoints=%x/%x\n",
@@ -2631,6 +2708,13 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 #endif
 	if (ret)
 		return ret;
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+	pr_info("shiba-dpm: noirq=%u restored=%u suspend_noirq=%u resume_noirq=%u\n",
+		shiba_dpm.noirq, shiba_dpm.restored,
+		shiba_dpm.noirq_calls, shiba_dpm.restore_calls);
+	pr_info("shiba-dpm: irqs=%u masked=%u unmasked=%u\n",
+		shiba_dpm.irqs, shiba_dpm.masked, shiba_dpm.unmasked);
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_LATE_TEST
 	pr_info("shiba-dpm: direct_restored=%u sync_preserved=%u\n",
 		shiba_dpm.direct_restored, shiba_dpm.sync_preserved);

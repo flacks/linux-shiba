@@ -8,6 +8,9 @@
 #include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/interrupt.h>
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 #include <linux/suspend.h>
 #include <linux/syscore_ops.h>
 
@@ -61,6 +64,42 @@ void irq_pm_remove_action(struct irq_desc *desc, struct irqaction *action)
 	else if (action->flags & IRQF_COND_SUSPEND)
 		desc->cond_suspend_depth--;
 }
+
+#ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+/* Check the same set as suspend_device_irqs(), including already disabled lines. */
+int shiba_dpm_irqs(bool masked)
+{
+	struct irq_desc *desc;
+	bool usb = false, ufs = false, alert = false;
+	int irq, count = 0;
+
+	for_each_irq_desc(irq, desc) {
+		struct irq_data *d = &desc->irq_data;
+		const char *name;
+
+		if (irq_settings_is_nested_thread(desc))
+			continue;
+		guard(raw_spinlock_irqsave)(&desc->lock);
+		if (!desc->action || irq_desc_is_chained(desc) || desc->no_suspend_depth)
+			continue;
+		if (irqd_is_wakeup_set(d) || irqd_is_wakeup_armed(d) ||
+		    !!(desc->istate & IRQS_SUSPENDED) != masked ||
+		    (masked && !irqd_irq_disabled(d)))
+			return -EBUSY;
+		count++;
+		name = desc->action->name;
+		if (!name)
+			continue;
+		if (!strcmp(name, "dwc3"))
+			usb = desc->depth == masked && irqd_irq_disabled(d) == masked;
+		if (!strcmp(name, "ufshcd"))
+			ufs = desc->depth == masked && irqd_irq_disabled(d) == masked;
+		if (!strcmp(name, "shiba-max77759-alert"))
+			alert = desc->depth == 1 + masked && irqd_irq_disabled(d);
+	}
+	return usb && ufs && alert ? count : -EIO;
+}
+#endif
 
 static bool suspend_device_irq(struct irq_desc *desc)
 {
