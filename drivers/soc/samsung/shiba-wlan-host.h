@@ -969,11 +969,23 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 {
 	struct shiba_host *h = dev_get_drvdata(dev);
 	int ret = -EBUSY;
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
+	/* Boot-wide, serialized by system_transition_mutex even on rebind. */
+	static unsigned int next_cycle = 1;
+	unsigned int cycle;
+#endif
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
+	if (len != 9 || memcmp(buf, "freeze-", 7) || buf[8] != '\n' ||
+	    buf[7] < '1' || buf[7] > '3')
+		return -EINVAL;
+	cycle = buf[7] - '0';
+#else
 	if (len != 7 || memcmp(buf, "freeze\n", 7))
 		return -EINVAL;
+#endif
 	if (!mutex_trylock(&system_transition_mutex))
 		return -EBUSY;
 
@@ -981,6 +993,12 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	mutex_lock(&h->lock);
 	if (h->freeze_attempted || !shiba_phosh_host_idle(dev, h))
 		goto out;
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
+	if (cycle != next_cycle)
+		goto out;
+	next_cycle = 0;
+	dev_info(dev, "phosh idle cycle=%u begin\n", cycle);
+#endif
 	h->freeze_attempted = true;
 	mutex_unlock(&h->lock);
 
@@ -990,6 +1008,12 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	mutex_lock(&h->lock);
 	if (!ret && !shiba_phosh_host_idle(dev, h))
 		ret = -EIO;
+#ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
+	if (!ret && cycle < 3) {
+		next_cycle = cycle + 1;
+		h->freeze_attempted = false;
+	}
+#endif
 	if (!ret)
 		dev_info(dev, "phosh freezer thawed host idle\n");
 #else
