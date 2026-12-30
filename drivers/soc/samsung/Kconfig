@@ -490,6 +490,15 @@ config SHIBA_PHOSH_IDLE_CYCLES_TEST
 	  refuse further requests after a failed cycle, even on rebind.
 	  This does not enable general system suspend.
 
+config SHIBA_PHOSH_THAW_PCIE_TEST
+	bool "Check the Shiba Wi-Fi PCIe host after three Phosh thaws"
+	depends on SHIBA_PHOSH_IDLE_CYCLES_TEST && SHIBA_WLAN_MSI
+	help
+	  Permit one cold PCIe enumeration after three successful idle
+	  cycles. Reject Wi-Fi client attachment and check the isolated
+	  PHY and released host resources after stopping the link. Keep
+	  this test disabled on the normal installed system.
+
 config SHIBA_UFS_FREEZER_TEST
 	def_bool SHIBA_WLAN_FREEZER_TEST || SHIBA_PHOSH_FREEZER_TEST
 
