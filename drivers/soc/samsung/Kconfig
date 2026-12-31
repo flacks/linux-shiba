@@ -455,6 +455,15 @@ config SHIBA_PHOSH_NOIRQ_TEST
 	  connection and retain the powered hardware configuration. Leave
 	  driver noirq callbacks and system sleep disabled.
 
+config SHIBA_PHOSH_CALLBACKS_TEST
+	bool "Run checked Shiba driver noirq callbacks on the wired Phosh root"
+	depends on SHIBA_PHOSH_NOIRQ_TEST && !SHIBA_PHOSH_IRQ_TIMER_TEST
+	help
+	  Exercise the PMU, HSI2C11, both USI controllers and the four
+	  transparent buses with USB attached and Wi-Fi stopped. Check
+	  callbacks before masking interrupts and resume immediately.
+	  Keep disabled on the installed kernel.
+
 config SHIBA_PHOSH_IRQ_TIMER_TEST
 	bool "Verify timer delivery with Shiba device IRQs suspended"
 	depends on SHIBA_PHOSH_NOIRQ_TEST

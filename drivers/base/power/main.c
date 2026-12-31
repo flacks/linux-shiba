@@ -30,6 +30,10 @@
 #include <linux/sched/debug.h>
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 #include <linux/soc/samsung/shiba-noirq.h>
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#endif
 #endif
 #include <linux/sysctl.h>
 #include <linux/async.h>
@@ -50,6 +54,26 @@
 #define MODULE_PARAM_PREFIX "pm."
 
 typedef int (*pm_callback_t)(struct device *);
+
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+/* Only the immediate wired test can select driver noirq callbacks. */
+enum shiba_callback_id {
+	SHIBA_PMU, SHIBA_HSI2C, SHIBA_USI_I2C, SHIBA_USI_SPI,
+	SHIBA_AMBA, SHIBA_ODM, SHIBA_UFS_BUS, SHIBA_USB_BUS, SHIBA_NR_CALLBACKS
+};
+
+struct shiba_callback_set {
+	struct device *devices[SHIBA_NR_CALLBACKS];
+	const struct dev_pm_ops *ops[SHIBA_NR_CALLBACKS];
+	unsigned int done[2];
+	bool failed;
+};
+
+#define SHIBA_BUS_MASK GENMASK(SHIBA_USB_BUS, SHIBA_AMBA)
+#define SHIBA_SUSPEND_MASK (BIT(SHIBA_PMU) | BIT(SHIBA_HSI2C) | SHIBA_BUS_MASK)
+#define SHIBA_RESUME_MASK GENMASK(SHIBA_NR_CALLBACKS - 1, 0)
+
+#endif
 
 /*
  * The entries in the dpm_list list are in a depth first order, simply
@@ -90,6 +114,9 @@ static struct {
 	struct device *pins[13];
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 	unsigned int noirq, restored, noirq_calls, restore_calls;
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	struct shiba_callback_set callbacks;
+#endif
 	int irqs, masked, unmasked;
 #ifdef CONFIG_SHIBA_PHOSH_IRQ_TIMER_TEST
 	struct completion timer_done;
@@ -485,7 +512,7 @@ static pm_callback_t pm_late_early_op(const struct dev_pm_ops *ops,
 static pm_callback_t pm_noirq_op(const struct dev_pm_ops *ops, pm_message_t state)
 {
 	switch (state.event) {
-#ifdef CONFIG_SUSPEND
+#if defined(CONFIG_SUSPEND) || defined(CONFIG_SHIBA_PHOSH_CALLBACKS_TEST)
 	case PM_EVENT_SUSPEND:
 		return ops->suspend_noirq;
 	case PM_EVENT_RESUME:
@@ -564,6 +591,110 @@ static int dpm_run_callback(pm_callback_t cb, struct device *dev,
 
 	return error;
 }
+
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+/*
+ * Mirror the PM core's first applicable middle layer. A domain or bus
+ * wrapper can do more than invoke the driver's own method. Refuse any
+ * such wrapper before any of the devices lose their interrupts.
+ */
+static int shiba_noirq_check(struct shiba_callback_set *set, struct device *dev)
+{
+	static const struct {
+		const char *device, *driver, *compatible;
+	} allow[] = {
+		[SHIBA_PMU] = { "15460000.system-controller", "exynos-pmu", "google,zuma-pmu" },
+		[SHIBA_HSI2C] = { "10cb0000.i2c", "exynos5-hsi2c", "google,zuma-hsi2c" },
+		[SHIBA_USI_I2C] = { "10cb00c0.usi", "exynos-usi", "google,zuma-usi" },
+		[SHIBA_USI_SPI] = { "111d00c0.usi", "exynos-usi", "google,zuma-usi" },
+		[SHIBA_AMBA] = { "amba", "simple-pm-bus", "arm,amba-bus" },
+		[SHIBA_ODM] = { "odm", "simple-pm-bus", "simple-bus" },
+		[SHIBA_UFS_BUS] = { "shiba-ufs-handoff", "simple-pm-bus", "simple-bus" },
+		[SHIBA_USB_BUS] = { "shiba-usb-handoff", "simple-pm-bus", "simple-bus" },
+	};
+	const struct dev_pm_ops *ops = NULL;
+	unsigned int i;
+
+	if (dev->power.syscore || dev->power.direct_complete)
+		return 0;
+
+	if (dev->pm_domain)
+		ops = &dev->pm_domain->ops;
+	else if (dev->type && dev->type->pm)
+		ops = dev->type->pm;
+	else if (dev->class && dev->class->pm)
+		ops = dev->class->pm;
+	else if (dev->bus)
+		ops = dev->bus->pm;
+	if (ops && (ops->suspend_noirq || ops->resume_noirq))
+		return -EOPNOTSUPP;
+
+	ops = dev->driver ? dev->driver->pm : NULL;
+	if (!ops || !(ops->suspend_noirq || ops->resume_noirq))
+		return 0;
+	if (dev->bus != &platform_bus_type || !dev->of_node || dev_pm_skip_suspend(dev))
+		return -ENODEV;
+
+	for (i = 0; i < ARRAY_SIZE(allow); i++) {
+		if (strcmp(dev_name(dev), allow[i].device))
+			continue;
+		if (set->devices[i] || strcmp(dev->driver->name, allow[i].driver) ||
+		    !of_device_is_compatible(dev->of_node, allow[i].compatible) ||
+		    !ops->resume_noirq ||
+		    !!ops->suspend_noirq != !!(SHIBA_SUSPEND_MASK & BIT(i)))
+			return -EINVAL;
+		/* Only transparent buses take the no-op path in simple-pm-bus. */
+		if ((SHIBA_BUS_MASK & BIT(i)) &&
+		    (dev_get_drvdata(dev) ||
+		     of_property_match_string(dev->of_node, "compatible", allow[i].compatible) != 0))
+			return -EINVAL;
+		set->devices[i] = dev;
+		set->ops[i] = ops;
+		return 0;
+	}
+	return -ENODEV;
+}
+
+static bool shiba_noirq_ready(const struct shiba_callback_set *set)
+{
+	unsigned int i;
+
+	for (i = 0; i < SHIBA_NR_CALLBACKS; i++)
+		if (!set->devices[i])
+			return false;
+	return set->devices[SHIBA_HSI2C]->parent == set->devices[SHIBA_USI_I2C];
+}
+
+/* Resume must still unwind every validated device after an earlier error. */
+static int shiba_noirq_run(pm_callback_t cb, struct device *dev,
+			   pm_message_t state, const char *info)
+{
+	struct shiba_callback_set *set = &shiba_dpm.callbacks;
+	bool resume = state.event == PM_EVENT_RESUME;
+	unsigned int i;
+	int ret = -EBUSY;
+
+	if (!cb)
+		return 0;
+	if (current != shiba_dpm.owner || (!resume && state.event != PM_EVENT_SUSPEND))
+		goto failed;
+	for (i = 0; i < SHIBA_NR_CALLBACKS; i++)
+		if (set->devices[i] == dev)
+			break;
+	if (i == SHIBA_NR_CALLBACKS || !dev->driver || dev->driver->pm != set->ops[i] ||
+	    ((SHIBA_BUS_MASK & BIT(i)) && dev_get_drvdata(dev)) ||
+	    pm_noirq_op(set->ops[i], state) != cb || (set->done[resume] & BIT(i)))
+		goto failed;
+	ret = dpm_run_callback(cb, dev, state, info);
+	if (!ret) {
+		set->done[resume] |= BIT(i);
+		return 0;
+	}
+failed:
+	set->failed = true;
+	return ret;
+}
+#endif
 
 #ifdef CONFIG_DPM_WATCHDOG
 struct dpm_watchdog {
@@ -918,7 +1049,11 @@ Run:
 	if (callback)
 		shiba_dpm.restore_calls++;
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	error = shiba_noirq_run(callback, dev, state, info);
+#else
 	error = dpm_run_callback(callback, dev, state, info);
+#endif
 
 Skip:
 	dev->power.is_noirq_suspended = false;
@@ -1662,7 +1797,11 @@ Run:
 	if (callback)
 		shiba_dpm.noirq_calls++;
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	error = shiba_noirq_run(callback, dev, state, info);
+#else
 	error = dpm_run_callback(callback, dev, state, info);
+#endif
 	if (error) {
 		WRITE_ONCE(async_error, error);
 		dpm_save_failed_dev(dev_name(dev));
@@ -2661,7 +2800,7 @@ static int shiba_dpm_power_cycle(void)
 #endif
 
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
-/* Exercise IRQ suspension and the lists with pm_noirq_op() still closed. */
+/* Exercise IRQ suspension and check the list walk in both directions. */
 static int shiba_dpm_noirq_cycle(void)
 {
 	struct device *dev;
@@ -2673,8 +2812,21 @@ static int shiba_dpm_noirq_cycle(void)
 			mutex_unlock(&dpm_list_mtx);
 			return -EBUSY;
 		}
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+		if (shiba_noirq_check(&shiba_dpm.callbacks, dev)) {
+			dev_warn(dev, "unexpected noirq callback on %s\n", dev_driver_string(dev));
+			mutex_unlock(&dpm_list_mtx);
+			return -EBUSY;
+		}
+#endif
 	}
 	mutex_unlock(&dpm_list_mtx);
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	if (!shiba_noirq_ready(&shiba_dpm.callbacks)) {
+		pr_warn("shiba-callbacks: incomplete device inventory\n");
+		return -ENODEV;
+	}
+#endif
 
 	if (shiba_tcpm_quiesce(true))
 		return -EBUSY;
@@ -2716,8 +2868,16 @@ static int shiba_dpm_noirq_cycle(void)
 	}
 	shiba_dpm.unmasked = shiba_dpm_irqs(false);
 	if (READ_ONCE(async_error) || shiba_dpm.noirq + shiba_dpm.syscore != shiba_dpm.late ||
-	    shiba_dpm.restored != shiba_dpm.noirq || shiba_dpm.noirq_calls ||
-	    shiba_dpm.restore_calls || shiba_dpm.masked != shiba_dpm.irqs ||
+	    shiba_dpm.restored != shiba_dpm.noirq ||
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	    shiba_dpm.callbacks.failed || shiba_dpm.noirq_calls != 6 ||
+	    shiba_dpm.restore_calls != 8 ||
+	    shiba_dpm.callbacks.done[0] != SHIBA_SUSPEND_MASK ||
+	    shiba_dpm.callbacks.done[1] != SHIBA_RESUME_MASK ||
+#else
+	    shiba_dpm.noirq_calls || shiba_dpm.restore_calls ||
+#endif
+	    shiba_dpm.masked != shiba_dpm.irqs ||
 	    shiba_dpm.unmasked != shiba_dpm.irqs)
 		ret = -EIO;
 out:
@@ -2842,6 +3002,9 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 		shiba_dpm.power.returned_us, shiba_dpm.power_masked);
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	pr_info("shiba-callbacks: pmu=1/1 i2c=1/1 usi=2 buses=4/4\n");
+#endif
 	pr_info("shiba-dpm: noirq=%u restored=%u suspend_noirq=%u resume_noirq=%u\n",
 		shiba_dpm.noirq, shiba_dpm.restored,
 		shiba_dpm.noirq_calls, shiba_dpm.restore_calls);
