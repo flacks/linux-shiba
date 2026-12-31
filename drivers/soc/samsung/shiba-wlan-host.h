@@ -1062,8 +1062,7 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 		return -EPERM;
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
 #ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
-	power = !IS_ENABLED(CONFIG_SHIBA_PHOSH_WIFI_UNPLUGGED_TEST) &&
-		len == sizeof("freeze-1-power") && buf[len - 1] == '\n' &&
+	power = len == sizeof("freeze-1-power") && buf[len - 1] == '\n' &&
 		sysfs_streq(buf, "freeze-1-power");
 	if (power) {
 		cycle = 1;
