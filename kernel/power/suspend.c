@@ -34,6 +34,9 @@
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
 #include <linux/interrupt.h>
 #include <linux/soc/samsung/shiba-noirq.h>
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+#include <linux/tick.h>
+#endif
 #include <linux/timer.h>
 #endif
 
@@ -261,12 +264,20 @@ int shiba_dpm_power_wait(unsigned int irq, struct shiba_idle_report *report)
 	struct shiba_idle_probe probe = {};
 	u64 start, end;
 	bool key;
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+	unsigned int before[SHIBA_TICK_CPUS], cpu;
+#endif
 
 	lockdep_assert_held(&system_transition_mutex);
 	if (!irq || s2idle_ops || READ_ONCE(s2idle_state) != S2IDLE_STATE_NONE ||
 	    pm_wakeup_pending() || pm_wakeup_irq())
 		return -EBUSY;
 
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+	report->tickless = tick_nohz_is_active();
+	if (report->tickless != tick_nohz_enabled || shiba_arch_timer_counts(before))
+		return -EIO;
+#endif
 	s2idle_begin();
 	timer_setup_on_stack(&probe.primary, shiba_idle_fire, 0);
 	start = ktime_get_boottime_ns();
@@ -286,6 +297,14 @@ int shiba_dpm_power_wait(unsigned int irq, struct shiba_idle_report *report)
 	if (probe.fired_ns)
 		pm_system_cancel_wakeup();
 
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+	if (report->tickless != tick_nohz_is_active() ||
+	    shiba_arch_timer_counts(report->timer_irqs))
+		return -EIO;
+	/* Unsigned subtraction also handles a 32-bit counter wrapping. */
+	for (cpu = 0; cpu < SHIBA_TICK_CPUS; cpu++)
+		report->timer_irqs[cpu] -= before[cpu];
+#endif
 	report->returned_us = (end - start) / NSEC_PER_USEC;
 	report->fallback = !!probe.fired_ns;
 	report->entered = key ? shiba_dpm_power_entered() : probe.entered;

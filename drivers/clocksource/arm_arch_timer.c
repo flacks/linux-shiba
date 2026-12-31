@@ -28,6 +28,10 @@
 #include <linux/acpi.h>
 #include <linux/arm-smccc.h>
 #include <linux/ptp_kvm.h>
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+#include <linux/kernel_stat.h>
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 
 #include <asm/arch_timer.h>
 #include <asm/virt.h>
@@ -60,6 +64,24 @@ static enum vdso_clock_mode vdso_default = VDSO_CLOCKMODE_ARCHTIMER;
 
 static cpumask_t evtstrm_available = CPU_MASK_NONE;
 static bool evtstrm_enable __ro_after_init = IS_ENABLED(CONFIG_ARM_ARCH_TIMER_EVTSTREAM);
+
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+/* Use the PPI selected by this boot, independent of Linux IRQ numbering. */
+int shiba_arch_timer_counts(unsigned int *counts)
+{
+	int irq = arch_timer_ppi[arch_timer_uses_ppi];
+	unsigned int cpu;
+
+	if (irq <= 0 || !arch_timer_evt || num_online_cpus() != SHIBA_TICK_CPUS)
+		return -ENODEV;
+	for (cpu = 0; cpu < SHIBA_TICK_CPUS; cpu++) {
+		if (per_cpu_ptr(arch_timer_evt, cpu)->irq != irq)
+			return -ENODEV;
+		counts[cpu] = kstat_irqs_cpu(irq, cpu);
+	}
+	return 0;
+}
+#endif
 
 static int __init early_evtstrm_cfg(char *buf)
 {

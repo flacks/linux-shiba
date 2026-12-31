@@ -13,9 +13,18 @@ bool shiba_tcpm_unplugged_idle(struct tcpm_port *port);
 #endif
 
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+#define SHIBA_TICK_CPUS 9
+int shiba_arch_timer_counts(unsigned int *counts);
+#endif
+
 struct shiba_idle_report {
 	unsigned int fired_us, returned_us;
 	bool entered, fallback;
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+	bool tickless;
+	unsigned int timer_irqs[SHIBA_TICK_CPUS];
+#endif
 };
 
 int shiba_dpm_idle_wait(struct shiba_idle_report *report);

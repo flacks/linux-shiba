@@ -540,6 +540,15 @@ config SHIBA_PHOSH_WIFI_CYCLES_TEST
 	  and allow exactly one restart after the matching thaw.
 	  Keep disabled for the batch test and on the installed system.
 
+config SHIBA_PHOSH_TICK_TEST
+	bool "Count Shiba timer interrupts during the long idle wait"
+	depends on SHIBA_PHOSH_METER_LONG_TEST && ARM_ARCH_TIMER
+	depends on NO_HZ_IDLE && HZ_250 && NR_CPUS = 9 && !HOTPLUG_CPU
+	help
+	  Compare nohz=on and nohz=off using the same temporary kernel.
+	  Read each CPU's architected timer interrupt count around only
+	  the long wait. Keep all nine CPUs online in both runs.
+
 config SHIBA_PHOSH_METER_LONG_TEST
 	bool "Check CL0 before thaw after an 18-second Shiba idle interval"
 	depends on SHIBA_PHOSH_METER_TEST && SHIBA_WDT_DIAGNOSTICS

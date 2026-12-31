@@ -3021,6 +3021,15 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	pr_info("shiba-dpm: power_irq=%u entered=%u fallback=%u returned_us=%u masked=%u\n",
 		shiba_dpm.power_irq, shiba_dpm.power.entered, shiba_dpm.power.fallback,
 		shiba_dpm.power.returned_us, shiba_dpm.power_masked);
+#ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
+	{
+		const unsigned int *n = shiba_dpm.power.timer_irqs;
+
+		pr_info("shiba-dpm: tickless=%u arch_timer_irqs=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+			shiba_dpm.power.tickless, n[0], n[1], n[2], n[3], n[4],
+			n[5], n[6], n[7], n[8]);
+	}
+#endif
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST
 #ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
