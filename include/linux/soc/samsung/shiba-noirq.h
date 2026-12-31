@@ -17,6 +17,9 @@ bool shiba_tcpm_unplugged_idle(struct tcpm_port *port);
 #define SHIBA_TICK_CPUS 9
 int shiba_arch_timer_counts(unsigned int *counts);
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+int shiba_pmu_domains(void);
+#endif
 
 struct shiba_idle_report {
 	unsigned int fired_us, returned_us;
@@ -24,6 +27,9 @@ struct shiba_idle_report {
 #ifdef CONFIG_SHIBA_PHOSH_TICK_TEST
 	bool tickless;
 	unsigned int timer_irqs[SHIBA_TICK_CPUS];
+#endif
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	int domains_entry, domains_timer, domains_exit;
 #endif
 };
 

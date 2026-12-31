@@ -21,6 +21,9 @@
 
 #include <linux/soc/samsung/exynos-regs-pmu.h>
 #include <linux/soc/samsung/exynos-pmu.h>
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 
 #include "exynos-pmu.h"
 
@@ -514,6 +517,54 @@ static void destroy_cpuhp_and_cpuidle(void)
 		cpuhp_remove_state(pmu_context->cpuhp_online_state);
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+static DEFINE_RAW_SPINLOCK(shiba_domain_lock);
+static void __iomem *shiba_domain_base;
+
+static void shiba_domain_release(void *unused)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&shiba_domain_lock, flags);
+	shiba_domain_base = NULL;
+	raw_spin_unlock_irqrestore(&shiba_domain_lock, flags);
+}
+
+/* Only LOCAL_PWR_STATUS bit 0, in the order used by the trial report. */
+static int shiba_domain_sample(void __iomem *base)
+{
+	static const u16 status[] = {
+		0x1a84, 0x1c84, /* G3D, EMBEDDED_G3D */
+		0x1d04, 0x1d84, 0x1e04, /* DPUB, DPUF0, DPUF1 */
+		0x2284, 0x2a84, 0x2b04, /* AOC, HSI0, HSI1 */
+	};
+	unsigned int i, bit, mask = 0;
+
+	for (i = 0; i < ARRAY_SIZE(status); i++)
+		mask |= (readl(base + status[i]) & 1) << i;
+	/* Detect a changing bit without polling for a transition. */
+	for (i = ARRAY_SIZE(status); i > 0; i--) {
+		bit = readl(base + status[i - 1]) & 1;
+		if (bit != ((mask >> (i - 1)) & 1))
+			return -EAGAIN;
+	}
+	return mask;
+}
+
+/* Also called in timer context. Serialize against release of the mapping. */
+int shiba_pmu_domains(void)
+{
+	unsigned long flags;
+	int ret = -ENODEV;
+
+	raw_spin_lock_irqsave(&shiba_domain_lock, flags);
+	if (shiba_domain_base)
+		ret = shiba_domain_sample(shiba_domain_base);
+	raw_spin_unlock_irqrestore(&shiba_domain_lock, flags);
+	return ret;
+}
+#endif
+
 static int exynos_pmu_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -598,6 +649,18 @@ static int exynos_pmu_probe(struct platform_device *pdev)
 	if (devm_of_platform_populate(dev))
 		dev_err(dev, "Error populating children, reboot and poweroff might not work properly\n");
 
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	if (pmu_context->pmu_data == &zuma_pmu_data &&
+	    of_machine_is_compatible("google,ZUMA SHIBA") &&
+	    res->start == 0x15460000 && resource_size(res) == 0x10000 &&
+	    !devm_add_action(dev, shiba_domain_release, NULL)) {
+		unsigned long flags;
+
+		raw_spin_lock_irqsave(&shiba_domain_lock, flags);
+		shiba_domain_base = pmu_base_addr;
+		raw_spin_unlock_irqrestore(&shiba_domain_lock, flags);
+	}
+#endif
 	dev_dbg(dev, "Exynos PMU Driver probe done\n");
 	return 0;
 }

@@ -2799,9 +2799,21 @@ static int shiba_dpm_power_cycle(void)
 		return -EIO;
 	if (time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline))
 		return -ETIMEDOUT;
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	shiba_dpm.power.domains_entry = shiba_pmu_domains();
+	if (shiba_dpm.power.domains_entry < 0)
+		return -EIO;
+#endif
 	start = jiffies;
 	ret = shiba_dpm_power_wait(shiba_dpm.power_irq, &shiba_dpm.power);
 	elapsed = jiffies - start;
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	/* The timer has been joined and the device interrupts remain masked. */
+	shiba_dpm.power.domains_exit = shiba_pmu_domains();
+	if (shiba_dpm.power.domains_exit < 0 || shiba_dpm.power.domains_timer < 0 ||
+	    !shiba_dpm.power.tickless || !shiba_dpm.power.fallback)
+		ret = -EIO;
+#endif
 	/* Exclude only this bounded wait from the two-second device budget. */
 	if (elapsed > msecs_to_jiffies(SHIBA_PHOSH_POWER_WAIT_MS +
 				       SHIBA_PHOSH_POWER_MARGIN_MS))
@@ -2948,12 +2960,20 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 {
 	unsigned int all = BIT(SHIBA_DPM_PATHS) - 1;
 	int ret;
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	int domains_before, domains_after;
+#endif
 
 	lockdep_assert_held(&system_transition_mutex);
 	if (!pm_freezing || !pm_nosig_freezing || READ_ONCE(pm_async_enabled) ||
 	    shiba_dpm.owner || shiba_dpm.resuming || !shiba_dpm.prepared)
 		return -EBUSY;
 
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	domains_before = shiba_pmu_domains();
+	if (domains_before < 0)
+		return domains_before;
+#endif
 	WRITE_ONCE(shiba_dpm.owner, current);
 	console_suspend_all();
 	pm_restrict_gfp_mask();
@@ -2969,6 +2989,11 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	/* Even a failed suspend moves the unvisited entries to the resume list. */
 	shiba_dpm.resuming = true;
 	dpm_resume(PMSG_RESUME);
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	domains_after = shiba_pmu_domains();
+	if (domains_after < 0)
+		ret = -EIO;
+#endif
 	if (READ_ONCE(async_error) || shiba_dpm.resumed != shiba_dpm.suspended ||
 	    shiba_dpm.seen[1] != shiba_dpm.seen[0] || !check(context, false))
 		ret = -EIO;
@@ -3029,6 +3054,11 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 			shiba_dpm.power.tickless, n[0], n[1], n[2], n[3], n[4],
 			n[5], n[6], n[7], n[8]);
 	}
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	pr_info("shiba-dpm: domains=%02x,%02x,%02x,%02x,%02x\n",
+		domains_before, shiba_dpm.power.domains_entry, shiba_dpm.power.domains_timer,
+		shiba_dpm.power.domains_exit, domains_after);
+#endif
 #endif
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_NOIRQ_TEST

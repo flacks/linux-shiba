@@ -191,6 +191,9 @@ struct shiba_idle_probe {
 	struct timer_list primary, backup;
 	u64 fired_ns;
 	bool entered, fallback;
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	int *domains;
+#endif
 };
 
 static void shiba_idle_fire(struct timer_list *timer)
@@ -199,6 +202,11 @@ static void shiba_idle_fire(struct timer_list *timer)
 
 	probe->fired_ns = ktime_get_boottime_ns();
 	probe->entered = READ_ONCE(s2idle_state) == S2IDLE_STATE_ENTER;
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	/* Sample only the long timer. Even a failed read must wake the task. */
+	if (probe->domains)
+		*probe->domains = shiba_pmu_domains();
+#endif
 	pm_system_wakeup();
 }
 
@@ -277,6 +285,10 @@ int shiba_dpm_power_wait(unsigned int irq, struct shiba_idle_report *report)
 	report->tickless = tick_nohz_is_active();
 	if (report->tickless != tick_nohz_enabled || shiba_arch_timer_counts(before))
 		return -EIO;
+#endif
+#ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
+	report->domains_timer = -ENODATA;
+	probe.domains = &report->domains_timer;
 #endif
 	s2idle_begin();
 	timer_setup_on_stack(&probe.primary, shiba_idle_fire, 0);

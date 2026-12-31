@@ -540,6 +540,15 @@ config SHIBA_PHOSH_WIFI_CYCLES_TEST
 	  and allow exactly one restart after the matching thaw.
 	  Keep disabled for the batch test and on the installed system.
 
+config SHIBA_PHOSH_DOMAIN_TEST
+	bool "Observe Shiba power domains across the tickless idle test"
+	depends on SHIBA_PHOSH_TICK_TEST && EXYNOS_PMU
+	help
+	  Read eight fixed Zuma PMU status bits around device PM and at
+	  the existing wake timer. Reject inconsistent samples and report
+	  the masks after device resume. This leaves the PMU access tables
+	  and the power state of each domain unchanged.
+
 config SHIBA_PHOSH_TICK_TEST
 	bool "Count Shiba timer interrupts during the long idle wait"
 	depends on SHIBA_PHOSH_METER_LONG_TEST && ARM_ARCH_TIMER
