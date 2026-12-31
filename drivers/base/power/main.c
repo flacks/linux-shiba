@@ -2810,8 +2810,8 @@ static int shiba_dpm_power_cycle(void)
 	if (shiba_dpm.power_masked != shiba_dpm.irqs)
 		return -EIO;
 #ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
-	/* Never advance the numbered radio test on an early key wake. */
-	if (!ret && !shiba_dpm.power.fallback)
+	/* A timer cannot satisfy a key request or vice versa. */
+	if (!ret && shiba_dpm.power.fallback == shiba_phosh_power_requested())
 		return -EIO;
 #endif
 	return ret;

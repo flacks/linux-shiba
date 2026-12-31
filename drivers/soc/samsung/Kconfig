@@ -466,8 +466,8 @@ config SHIBA_PHOSH_CALLBACKS_TEST
 	  transparent buses with USB attached and Wi-Fi stopped. Check
 	  callbacks before masking interrupts. Resume immediately unless
 	  the wired timer and suspend-to-idle controls are both selected.
-	  With the Power IRQ armed, require a timer wake on each of the
-	  three Wi-Fi cycles before allowing the radio to restart.
+	  The first Wi-Fi cycle can request a Power wake instead of the
+	  timer. Check the source before allowing the radio to restart.
 	  Keep disabled on the installed kernel.
 
 config SHIBA_PHOSH_IRQ_TIMER_TEST

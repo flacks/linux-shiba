@@ -6,6 +6,7 @@
 #include <linux/capability.h>
 #include <linux/delay.h>
 #include <linux/freezer.h>
+#include <linux/soc/samsung/shiba-noirq.h>
 #include <linux/soc/samsung/shiba-ufs.h>
 #include <linux/suspend.h>
 #endif
@@ -1032,6 +1033,17 @@ static bool shiba_phosh_host_idle(struct device *dev, struct shiba_host *h)
 }
 #endif
 
+#if defined(CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST) && defined(CONFIG_SHIBA_PHOSH_CALLBACKS_TEST)
+/* Only the synchronous freezer can select the wake source for this pass. */
+static bool shiba_key_requested;
+
+bool shiba_phosh_power_requested(void)
+{
+	lockdep_assert_held(&system_transition_mutex);
+	return shiba_key_requested;
+}
+#endif
+
 static ssize_t freezer_test_store(struct device *dev, struct device_attribute *attr,
 				  const char *buf, size_t len)
 {
@@ -1041,23 +1053,35 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	/* Boot-wide, serialized by system_transition_mutex even on rebind. */
 	static unsigned int next_cycle = 1;
 	unsigned int cycle;
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	bool power;
+#endif
 #endif
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
-	/* Accept only canonical decimal numbers with a final newline. */
-	if ((len != 9 && len != 10) || memcmp(buf, "freeze-", 7) ||
-	    buf[len - 1] != '\n' || buf[7] < '1' || buf[7] > '9')
-		return -EINVAL;
-	cycle = buf[7] - '0';
-	if (len == 10) {
-		if (buf[8] < '0' || buf[8] > '9')
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	power = len == sizeof("freeze-1-power") && buf[len - 1] == '\n' &&
+		sysfs_streq(buf, "freeze-1-power");
+	if (power) {
+		cycle = 1;
+	} else
+#endif
+	{
+		/* Accept only canonical decimal numbers with a final newline. */
+		if ((len != 9 && len != 10) || memcmp(buf, "freeze-", 7) ||
+		    buf[len - 1] != '\n' || buf[7] < '1' || buf[7] > '9')
 			return -EINVAL;
-		cycle = 10 * cycle + (buf[8] - '0');
+		cycle = buf[7] - '0';
+		if (len == 10) {
+			if (buf[8] < '0' || buf[8] > '9')
+				return -EINVAL;
+			cycle = 10 * cycle + (buf[8] - '0');
+		}
+		if (cycle > SHIBA_PHOSH_IDLE_CYCLES)
+			return -EINVAL;
 	}
-	if (cycle > SHIBA_PHOSH_IDLE_CYCLES)
-		return -EINVAL;
 #else
 	if (len != 7 || memcmp(buf, "freeze\n", 7))
 		return -EINVAL;
@@ -1083,7 +1107,13 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	mutex_unlock(&h->lock);
 
 	dev_info(dev, "phosh freezer begin host idle\n");
+#if defined(CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST) && defined(CONFIG_SHIBA_PHOSH_CALLBACKS_TEST)
+	shiba_key_requested = power;
+#endif
 	ret = shiba_freeze_tasks();
+#if defined(CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST) && defined(CONFIG_SHIBA_PHOSH_CALLBACKS_TEST)
+	shiba_key_requested = false;
+#endif
 
 	mutex_lock(&h->lock);
 	if (!ret && !shiba_phosh_host_idle(dev, h))
