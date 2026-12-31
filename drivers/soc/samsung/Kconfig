@@ -545,11 +545,12 @@ config SHIBA_PHOSH_GPU_METER_TEST
 	depends on SHIBA_PHOSH_DOMAIN_TEST
 	depends on I2C_SHIBA_ACPM=y && EXYNOS_ACPM_PROTOCOL=y
 	help
-	  For a temporary Shiba test boot only. Require the idle S2MPG15
-	  power meter with its original sensor routing. Enable and latch
-	  it around device PM, read G3D, G3D L2 and an AoC control, then
-	  disable it and verify the configuration. Latches consume the
-	  accumulations of all channels. Leave off for installed images.
+	  For a temporary Shiba test boot only. Require an idle S2MPG15
+	  power meter with either known sensor routes or all routes off.
+	  Set up three channels if needed, measure G3D, G3D L2 and AoC
+	  around device PM, then restore and verify the initial settings.
+	  Latches consume the accumulations of all channels. Leave off
+	  for installed images.
 
 config SHIBA_PHOSH_DOMAIN_TEST
 	bool "Observe Shiba power domains across the tickless idle test"
