@@ -612,10 +612,16 @@ static bool shiba_host_active(struct shiba_host *h)
 	return h->online;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_ENDURANCE_TEST
+#define SHIBA_PHOSH_IDLE_CYCLES 30U
+#else
+#define SHIBA_PHOSH_IDLE_CYCLES 3U
+#endif
+
 #if defined(CONFIG_SHIBA_RAM_WLAN_TEST) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST) || \
 	defined(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST)
 #ifdef CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST
-#define SHIBA_RAM_LINK_CYCLES 4U
+#define SHIBA_RAM_LINK_CYCLES (SHIBA_PHOSH_IDLE_CYCLES + 1U)
 #elif defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
 #define SHIBA_RAM_LINK_CYCLES 2U
 #elif defined(CONFIG_SHIBA_RAM_WLAN_REPEAT) || defined(CONFIG_SHIBA_WLAN_AWAKE_TEST)
@@ -1040,10 +1046,18 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
-	if (len != 9 || memcmp(buf, "freeze-", 7) || buf[8] != '\n' ||
-	    buf[7] < '1' || buf[7] > '3')
+	/* Accept only canonical decimal numbers with a final newline. */
+	if ((len != 9 && len != 10) || memcmp(buf, "freeze-", 7) ||
+	    buf[len - 1] != '\n' || buf[7] < '1' || buf[7] > '9')
 		return -EINVAL;
 	cycle = buf[7] - '0';
+	if (len == 10) {
+		if (buf[8] < '0' || buf[8] > '9')
+			return -EINVAL;
+		cycle = 10 * cycle + (buf[8] - '0');
+	}
+	if (cycle > SHIBA_PHOSH_IDLE_CYCLES)
+		return -EINVAL;
 #else
 	if (len != 7 || memcmp(buf, "freeze\n", 7))
 		return -EINVAL;
@@ -1080,7 +1094,7 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 		ret = -EIO;
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_CYCLES_TEST
-	if (!ret && cycle < 3) {
+	if (!ret && cycle < SHIBA_PHOSH_IDLE_CYCLES) {
 		next_cycle = cycle + 1;
 		h->freeze_attempted = false;
 	}
@@ -1088,7 +1102,8 @@ static ssize_t freezer_test_store(struct device *dev, struct device_attribute *a
 	if (!ret)
 		dev_info(dev, "phosh freezer thawed host idle\n");
 #if defined(CONFIG_SHIBA_PHOSH_THAW_PCIE_TEST) || defined(CONFIG_SHIBA_PHOSH_WIFI_RESUME_TEST)
-	if (!ret && (IS_ENABLED(CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST) || cycle == 3))
+	if (!ret && (IS_ENABLED(CONFIG_SHIBA_PHOSH_WIFI_CYCLES_TEST) ||
+		     cycle == SHIBA_PHOSH_IDLE_CYCLES))
 		h->phosh_pcie_ready = true;
 #endif
 #else
