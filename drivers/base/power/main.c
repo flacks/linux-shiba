@@ -56,7 +56,7 @@
 typedef int (*pm_callback_t)(struct device *);
 
 #ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
-/* Only the immediate wired test can select driver noirq callbacks. */
+/* Only wired tests with Wi-Fi off can select driver noirq callbacks. */
 enum shiba_callback_id {
 	SHIBA_PMU, SHIBA_HSI2C, SHIBA_USI_I2C, SHIBA_USI_SPI,
 	SHIBA_AMBA, SHIBA_ODM, SHIBA_UFS_BUS, SHIBA_USB_BUS, SHIBA_NR_CALLBACKS
@@ -2743,6 +2743,18 @@ static void shiba_dpm_timer_fire(struct timer_list *timer)
 	complete(&shiba_dpm.timer_done);
 }
 
+/* Enter either timed wait only with the entire suspend pass complete. */
+static bool shiba_dpm_wait_ready(void)
+{
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	return !shiba_dpm.callbacks.failed && shiba_dpm.noirq_calls == 6 &&
+	       shiba_dpm.callbacks.done[0] == SHIBA_SUSPEND_MASK &&
+	       !shiba_dpm.restore_calls && !shiba_dpm.callbacks.done[1];
+#else
+	return !shiba_dpm.noirq_calls;
+#endif
+}
+
 static int shiba_dpm_timer_wait(void)
 {
 	struct timer_list timer;
@@ -2750,7 +2762,7 @@ static int shiba_dpm_timer_wait(void)
 	u64 start, fired, end;
 
 	/* Leave room for the timeout and resume inside the device PM deadline. */
-	if (shiba_dpm.masked != shiba_dpm.irqs || shiba_dpm.noirq_calls ||
+	if (shiba_dpm.masked != shiba_dpm.irqs || !shiba_dpm_wait_ready() ||
 	    shiba_dpm.noirq + shiba_dpm.syscore != shiba_dpm.late ||
 	    time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline))
 		return -EIO;
@@ -2851,7 +2863,8 @@ static int shiba_dpm_noirq_cycle(void)
 		ret = shiba_dpm_timer_wait();
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_IDLE_LOOP_TEST
-		if (!ret && time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline))
+		if (!ret && (!shiba_dpm_wait_ready() ||
+			     time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline)))
 			ret = -EIO;
 		if (!ret) {
 			ret = shiba_dpm_idle_wait(&shiba_dpm.idle);

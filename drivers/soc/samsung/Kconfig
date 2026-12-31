@@ -457,11 +457,13 @@ config SHIBA_PHOSH_NOIRQ_TEST
 
 config SHIBA_PHOSH_CALLBACKS_TEST
 	bool "Run checked Shiba driver noirq callbacks on the wired Phosh root"
-	depends on SHIBA_PHOSH_NOIRQ_TEST && !SHIBA_PHOSH_IRQ_TIMER_TEST
+	depends on SHIBA_PHOSH_NOIRQ_TEST && !SHIBA_PHOSH_POWER_WAKE_TEST
+	depends on !SHIBA_PHOSH_IRQ_TIMER_TEST || SHIBA_PHOSH_IDLE_LOOP_TEST
 	help
 	  Exercise the PMU, HSI2C11, both USI controllers and the four
 	  transparent buses with USB attached and Wi-Fi stopped. Check
-	  callbacks before masking interrupts and resume immediately.
+	  callbacks before masking interrupts. Resume immediately unless
+	  the wired timer and suspend-to-idle controls are both selected.
 	  Keep disabled on the installed kernel.
 
 config SHIBA_PHOSH_IRQ_TIMER_TEST
