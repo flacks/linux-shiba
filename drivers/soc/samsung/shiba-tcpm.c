@@ -695,9 +695,14 @@ int shiba_tcpm_quiesce(bool hold)
 		a->cc_events && a->cc_events <= a->irq_calls &&
 		a->power_events && a->power_events <= a->irq_calls &&
 		(!unplugged_irqs || unplugged_irqs == a->irq_calls);
-	detached = a->cc == 0x10 && (a->power & TCPC_POWER_STATUS_VBUS_DET) &&
-		!(a->power & (TCPC_POWER_STATUS_VBUS_PRES | TCPC_POWER_STATUS_SINKING_VBUS |
-			      TCPC_POWER_STATUS_SOURCING_VBUS | TCPC_POWER_STATUS_UNINIT));
+	/*
+	 * After the fixed-sink handoff the MAX77759 can set LOOK4CONNECTION
+	 * with Rd on both pins and no partner. As in tcpci_get_cc(), decode
+	 * the two open pins independently of that bit. Keep the initial
+	 * handoff strict and require the TCPM sink to be idle below.
+	 */
+	detached = (a->cc & ~TCPC_CC_STATUS_TOGGLING) == TCPC_CC_STATUS_TERM &&
+		a->power == TCPC_POWER_STATUS_VBUS_DET;
 	if (managed && detached && !unplugged_irqs)
 		unplugged_irqs = a->irq_calls;
 	mutex_unlock(&a->lock);
