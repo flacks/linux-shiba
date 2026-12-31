@@ -22,6 +22,9 @@
 #include <linux/sched/clock.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 #include <linux/soc/samsung/shiba.h>
 #include <linux/spinlock.h>
 #include <linux/string_choices.h>
@@ -6592,6 +6595,39 @@ bool shiba_tcpm_sink_idle(struct tcpm_port *port)
 		port->vbus_present && port->vbus_status == 1 && !port->vbus_source &&
 		!port->pd_supported && !port->pd_capable && !port->explicit_contract &&
 		!port->swap_pending && !port->state_machine_running &&
+		port->delayed_state == INVALID_STATE && port->queued_message == PD_MSG_NONE &&
+		!hrtimer_active(&port->state_machine_timer) &&
+		!hrtimer_active(&port->vdm_state_machine_timer) &&
+		!hrtimer_active(&port->enable_frs_timer) &&
+		!hrtimer_active(&port->vdm_discovery_timer);
+	mutex_unlock(&port->lock);
+	return idle;
+}
+#endif
+
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
+/*
+ * The caller drained the alert IRQ. Finish any remaining work before
+ * taking the port lock, while the adapter IRQ can still service transfers.
+ */
+bool shiba_tcpm_unplugged_idle(struct tcpm_port *port)
+{
+	unsigned long flags;
+	bool idle;
+
+	kthread_flush_worker(port->wq);
+	mutex_lock(&port->lock);
+	spin_lock_irqsave(&port->pd_event_lock, flags);
+	idle = !port->pd_events;
+	spin_unlock_irqrestore(&port->pd_event_lock, flags);
+	idle = idle && port->registered && port->state == SNK_UNATTACHED &&
+		!port->attached && !port->connected && !port->partner &&
+		port->port_type == TYPEC_PORT_SNK && port->pwr_role == TYPEC_SINK &&
+		port->data_role == TYPEC_DEVICE && port->cc1 == TYPEC_CC_OPEN &&
+		port->cc2 == TYPEC_CC_OPEN && port->vbus_status == 0 &&
+		!port->vbus_present && !port->vbus_source && !port->vbus_charge &&
+		!port->pd_supported && !port->pd_capable && !port->explicit_contract &&
+		!port->swap_pending && !port->state_machine_running && !port->vdm_sm_running &&
 		port->delayed_state == INVALID_STATE && port->queued_message == PD_MSG_NONE &&
 		!hrtimer_active(&port->state_machine_timer) &&
 		!hrtimer_active(&port->vdm_state_machine_timer) &&

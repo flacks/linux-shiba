@@ -525,9 +525,19 @@ config SHIBA_PHOSH_WIFI_CYCLES_TEST
 	  and allow exactly one restart after the matching thaw.
 	  Keep disabled for the batch test and on the installed system.
 
+config SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
+	bool "Test three Shiba Phosh Wi-Fi idle cycles after USB-C detach"
+	depends on SHIBA_PHOSH_WIFI_CYCLES_TEST && SHIBA_USB_RECONNECT
+	help
+	  Use only on a temporary boot after a physical unplug has handed
+	  the fixed sink to TCPM. Retain the powered USB controller with
+	  its gadget bound and halted. Require a quiet detached port across
+	  each of the three numbered freezes. Keep disabled on installed kernels.
+
 config SHIBA_PHOSH_WIFI_ENDURANCE_TEST
 	bool "Run thirty powered Phosh Wi-Fi idle cycles on Shiba"
 	depends on SHIBA_PHOSH_WIFI_CYCLES_TEST
+	depends on !SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
 	help
 	  Extend the temporary three-cycle test to thirty numbered
 	  freezes and thirty-one radio lifetimes. Each restart still

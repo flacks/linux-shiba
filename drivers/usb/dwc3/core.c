@@ -2904,7 +2904,48 @@ int dwc3_pm_prepare(struct dwc3 *dwc)
 EXPORT_SYMBOL_GPL(dwc3_pm_prepare);
 
 #ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
-/* Keep the connected console transport on its inherited USB2 link. */
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
+static int dwc3_shiba_unplugged(struct dwc3 *dwc, bool resume)
+{
+	unsigned long flags;
+	bool detached, halted, idle;
+	int ret;
+
+	/* TCPM must have finished dropping the pullup through the role switch. */
+	if (IS_ERR_OR_NULL(dwc->role_sw) ||
+	    usb_role_switch_get_role(dwc->role_sw) != USB_ROLE_NONE ||
+	    !mutex_trylock(&dwc->connect_mutex)) {
+		pr_warn("shiba-unplugged: dwc3 role busy resume=%u\n", resume);
+		return -EBUSY;
+	}
+
+	spin_lock_irqsave(&dwc->lock, flags);
+	/* A soft disconnect can leave the last enumerated speed cached. */
+	detached = dwc->gadget_driver && !dwc->gadget_connect_failed &&
+		!dwc->connected && !dwc->softconnect && !dwc->pullups_connected &&
+		!dwc->gadget->connected && dwc->gadget->state == USB_STATE_NOTATTACHED;
+	halted = !(dwc3_readl(dwc, DWC3_DCTL) & DWC3_DCTL_RUN_STOP) &&
+		(dwc3_readl(dwc, DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) &&
+		!dwc3_readl(dwc, DWC3_DEVTEN);
+	idle = dwc->ev_buf && !dwc->pending_events && !dwc->ev_buf->count &&
+		!(dwc->ev_buf->flags & DWC3_EVENT_PENDING) &&
+		!(dwc3_readl(dwc, DWC3_GEVNTCOUNT(0)) & DWC3_GEVNTCOUNT_MASK);
+	spin_unlock_irqrestore(&dwc->lock, flags);
+	mutex_unlock(&dwc->connect_mutex);
+
+	if (!detached || !halted || !idle) {
+		pr_warn("shiba-unplugged: dwc3 reject resume=%u detached=%u halted=%u idle=%u\n",
+			resume, detached, halted, idle);
+		return -EBUSY;
+	}
+	ret = shiba_dpm_mark(SHIBA_DPM_USB, resume);
+	if (!ret)
+		pr_info("shiba-unplugged: dwc3 retained resume=%u\n", resume);
+	return ret;
+}
+#endif
+
+/* Keep the inherited USB2 controller powered in both test profiles. */
 static int dwc3_shiba_retain(struct device *dev, bool resume)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
@@ -2914,12 +2955,17 @@ static int dwc3_shiba_retain(struct device *dev, bool resume)
 	    strcmp(of_node_full_name(dev->of_node), "/shiba-usb-handoff/usb@11210000") ||
 	    dwc->dr_mode != USB_DR_MODE_PERIPHERAL ||
 	    dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE ||
-	    !pm_runtime_active(dev) || !dwc->gadget || !dwc->connected ||
-	    !dwc->softconnect || !dwc->pullups_connected ||
+	    !pm_runtime_active(dev) || !dwc->gadget)
+		return -EBUSY;
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
+	return dwc3_shiba_unplugged(dwc, resume);
+#else
+	if (!dwc->connected || !dwc->softconnect || !dwc->pullups_connected ||
 	    dwc->gadget->speed != USB_SPEED_HIGH ||
 	    dwc->gadget->state != USB_STATE_CONFIGURED)
 		return -EBUSY;
 	return shiba_dpm_mark(SHIBA_DPM_USB, resume);
+#endif
 }
 #endif
 

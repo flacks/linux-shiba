@@ -665,6 +665,10 @@ module_i2c_driver(shiba_tcpm_driver);
 int shiba_tcpm_quiesce(bool hold)
 {
 	static struct device *paused;
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
+	static unsigned int unplugged_irqs;
+	bool managed, detached;
+#endif
 	struct shiba_attach *a;
 	bool ready;
 
@@ -680,9 +684,35 @@ int shiba_tcpm_quiesce(bool hold)
 	if (hold)
 		disable_irq(a->irq);
 	mutex_lock(&a->lock);
+#ifdef CONFIG_SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
+	/*
+	 * First detach already passed shiba_attach_identity(a, false).
+	 * Pin the serviced IRQ count across all three freezes. Live status
+	 * reads belong outside the freezer since each resets the adapter.
+	 */
+	managed = a->phase == ATTACH_MANAGING && a->tcpci && !a->stopping &&
+		a->irq_enabled && !a->irq_faulted && !a->io_errors && a->have_sample &&
+		a->cc_events && a->cc_events <= a->irq_calls &&
+		a->power_events && a->power_events <= a->irq_calls &&
+		(!unplugged_irqs || unplugged_irqs == a->irq_calls);
+	detached = a->cc == 0x10 && (a->power & TCPC_POWER_STATUS_VBUS_DET) &&
+		!(a->power & (TCPC_POWER_STATUS_VBUS_PRES | TCPC_POWER_STATUS_SINKING_VBUS |
+			      TCPC_POWER_STATUS_SOURCING_VBUS | TCPC_POWER_STATUS_UNINIT));
+	if (managed && detached && !unplugged_irqs)
+		unplugged_irqs = a->irq_calls;
+	mutex_unlock(&a->lock);
+	ready = managed && detached &&
+		shiba_tcpm_unplugged_idle(tcpci_get_tcpm_port(a->tcpci));
+	if (ready)
+		pr_info("shiba-unplugged: tcpm idle hold=%u\n", hold);
+	else
+		pr_warn("shiba-unplugged: tcpm reject hold=%u managed=%u detached=%u\n",
+			hold, managed, detached);
+#else
 	ready = a->phase == ATTACH_ARMED && !a->tcpci && !a->stopping &&
 		a->irq_enabled && !a->irq_faulted && !a->irq_calls && !a->io_errors;
 	mutex_unlock(&a->lock);
+#endif
 	if (!hold || !ready) {
 		enable_irq(a->irq);
 		put_device(paused);
