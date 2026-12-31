@@ -22,10 +22,18 @@ int shiba_dpm_idle_wait(struct shiba_idle_report *report);
 #endif
 
 #ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+#ifdef CONFIG_SHIBA_PHOSH_METER_LONG_TEST
+int shiba_cl0_before_thaw(void);
+/* The 18 s timer can round up by 512 ticks at 250 Hz. */
+#define SHIBA_PHOSH_POWER_WAIT_MS 18000
+#define SHIBA_PHOSH_POWER_MARGIN_MS 2500
+#else
+#define SHIBA_PHOSH_POWER_MARGIN_MS 500
 #ifdef CONFIG_SHIBA_PHOSH_METER_TEST
 #define SHIBA_PHOSH_POWER_WAIT_MS 10000
 #else
 #define SHIBA_PHOSH_POWER_WAIT_MS 7000
+#endif
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
 bool shiba_phosh_power_requested(void);

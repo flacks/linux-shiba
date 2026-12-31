@@ -290,7 +290,8 @@ int shiba_dpm_power_wait(unsigned int irq, struct shiba_idle_report *report)
 	report->fallback = !!probe.fired_ns;
 	report->entered = key ? shiba_dpm_power_entered() : probe.entered;
 	if (key == report->fallback || !report->entered || end < start ||
-	    end - start >= (SHIBA_PHOSH_POWER_WAIT_MS + 500) * NSEC_PER_MSEC ||
+	    end - start >= (SHIBA_PHOSH_POWER_WAIT_MS +
+			    SHIBA_PHOSH_POWER_MARGIN_MS) * NSEC_PER_MSEC ||
 	    READ_ONCE(s2idle_state) != S2IDLE_STATE_NONE || pm_wakeup_pending() ||
 	    pm_wakeup_irq())
 		return -EIO;

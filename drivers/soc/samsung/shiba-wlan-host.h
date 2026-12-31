@@ -1005,6 +1005,10 @@ static int shiba_freeze_tasks(void)
 		msleep(6000);
 #else
 		ret = shiba_ufs_check_freeze();
+#ifdef CONFIG_SHIBA_PHOSH_METER_LONG_TEST
+		if (!ret)
+			ret = shiba_cl0_before_thaw();
+#endif
 #endif
 	}
 	/* On error freeze_kernel_threads() only thaws kernel work. */

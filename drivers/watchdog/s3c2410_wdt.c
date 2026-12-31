@@ -32,6 +32,11 @@
 #include <linux/timekeeping.h>
 #include <linux/soc/samsung/exynos-pmu.h>
 #include <linux/soc/samsung/shiba.h>
+#ifdef CONFIG_SHIBA_PHOSH_METER_LONG_TEST
+#include <linux/freezer.h>
+#include <linux/soc/samsung/shiba-noirq.h>
+#include <linux/suspend.h>
+#endif
 
 #define S3C2410_WTCON		0x00
 #define S3C2410_WTDAT		0x04
@@ -1163,6 +1168,10 @@ static int s3c2410wdt_zuma_sleep(struct s3c2410_wdt *wdt, bool resume)
 #ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
 	if (!resume && left < 56)
 		return -ETIME;
+#ifdef CONFIG_SHIBA_PHOSH_METER_LONG_TEST
+	if (resume)
+		return left >= 34 && left <= 60 ? 0 : -ETIME;
+#endif
 #endif
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
 	/* Require a fresh PID 1 feed before each freeze. Only the Power
@@ -1235,6 +1244,46 @@ static struct platform_driver s3c2410wdt_driver = {
 };
 
 module_platform_driver(s3c2410wdt_driver);
+
+#ifdef CONFIG_SHIBA_PHOSH_METER_LONG_TEST
+/* Read once after the UFS observation, before PID 1 can reload CL0. */
+int shiba_cl0_before_thaw(void)
+{
+	struct s3c2410_wdt *wdt;
+	struct watchdog_device *wdd;
+	struct device *dev;
+	unsigned int left;
+	int ret = -EBUSY;
+
+	lockdep_assert_held(&system_transition_mutex);
+	if (!pm_freezing || !pm_nosig_freezing)
+		return -EBUSY;
+
+	dev = bus_find_device_by_name(&platform_bus_type, NULL,
+				      "10060000.watchdog_cl0");
+	if (!dev)
+		return -ENODEV;
+	if (!device_trylock(dev))
+		goto put;
+	if (dev->driver != &s3c2410wdt_driver.driver)
+		goto unlock;
+	wdt = dev_get_drvdata(dev);
+	if (!wdt || wdt->drv_data != &drv_data_zuma_cl0)
+		goto unlock;
+	wdd = &wdt->wdt_device;
+	if (!watchdog_active(wdd) || !watchdog_hw_running(wdd) ||
+	    wdd->timeout != 60)
+		goto unlock;
+	left = s3c2410wdt_zuma_timeleft(wdd);
+	dev_info(dev, "shiba-cl0: pre-thaw left=%u\n", left);
+	ret = left >= 31 && left <= 41 ? 0 : -ETIME;
+unlock:
+	device_unlock(dev);
+put:
+	put_device(dev);
+	return ret;
+}
+#endif
 
 MODULE_AUTHOR("Ben Dooks <ben@simtec.co.uk>, Dimitry Andric <dimitry.andric@tomtom.com>");
 MODULE_DESCRIPTION("S3C2410 Watchdog Device Driver");
