@@ -540,6 +540,16 @@ config SHIBA_PHOSH_WIFI_CYCLES_TEST
 	  and allow exactly one restart after the matching thaw.
 	  Keep disabled for the batch test and on the installed system.
 
+config SHIBA_PHOSH_METER_TEST
+	bool "Sample Shiba battery current around three timed idle cycles"
+	depends on SHIBA_PHOSH_WIFI_UNPLUGGED_TEST && SHIBA_PHOSH_CALLBACKS_TEST
+	depends on SHIBA_MAX77759_AUTO
+	help
+	  Read the gauge before device preparation, after device completion
+	  and three seconds later. Move three seconds of the open-queue
+	  observation into the idle loop to keep the same watchdog budget.
+	  Use only on a temporary boot with USB disconnected.
+
 config SHIBA_PHOSH_WIFI_UNPLUGGED_TEST
 	bool "Test three Shiba Phosh Wi-Fi idle cycles after USB-C detach"
 	depends on SHIBA_PHOSH_WIFI_CYCLES_TEST && SHIBA_USB_RECONNECT

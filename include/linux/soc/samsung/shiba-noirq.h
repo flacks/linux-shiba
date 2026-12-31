@@ -22,6 +22,11 @@ int shiba_dpm_idle_wait(struct shiba_idle_report *report);
 #endif
 
 #ifdef CONFIG_SHIBA_PHOSH_POWER_WAKE_TEST
+#ifdef CONFIG_SHIBA_PHOSH_METER_TEST
+#define SHIBA_PHOSH_POWER_WAIT_MS 10000
+#else
+#define SHIBA_PHOSH_POWER_WAIT_MS 7000
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
 bool shiba_phosh_power_requested(void);
 #endif

@@ -2803,7 +2803,7 @@ static int shiba_dpm_power_cycle(void)
 	ret = shiba_dpm_power_wait(shiba_dpm.power_irq, &shiba_dpm.power);
 	elapsed = jiffies - start;
 	/* Exclude only this bounded wait from the two-second device budget. */
-	if (elapsed > msecs_to_jiffies(7500))
+	if (elapsed > msecs_to_jiffies(SHIBA_PHOSH_POWER_WAIT_MS + 500))
 		return -ETIMEDOUT;
 	shiba_dpm.deadline += elapsed;
 	shiba_dpm.power_masked = shiba_dpm_irqs(true);

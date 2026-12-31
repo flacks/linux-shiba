@@ -270,7 +270,7 @@ int shiba_dpm_power_wait(unsigned int irq, struct shiba_idle_report *report)
 	s2idle_begin();
 	timer_setup_on_stack(&probe.primary, shiba_idle_fire, 0);
 	start = ktime_get_boottime_ns();
-	mod_timer(&probe.primary, jiffies + msecs_to_jiffies(7000) + 1);
+	mod_timer(&probe.primary, jiffies + msecs_to_jiffies(SHIBA_PHOSH_POWER_WAIT_MS) + 1);
 	s2idle_loop();
 	timer_delete_sync(&probe.primary);
 	timer_destroy_on_stack(&probe.primary);
@@ -290,14 +290,14 @@ int shiba_dpm_power_wait(unsigned int irq, struct shiba_idle_report *report)
 	report->fallback = !!probe.fired_ns;
 	report->entered = key ? shiba_dpm_power_entered() : probe.entered;
 	if (key == report->fallback || !report->entered || end < start ||
-	    end - start >= 7500 * NSEC_PER_MSEC ||
+	    end - start >= (SHIBA_PHOSH_POWER_WAIT_MS + 500) * NSEC_PER_MSEC ||
 	    READ_ONCE(s2idle_state) != S2IDLE_STATE_NONE || pm_wakeup_pending() ||
 	    pm_wakeup_irq())
 		return -EIO;
 	if (key)
 		return end - start >= 250 * NSEC_PER_MSEC &&
-			end - start < 7000 * NSEC_PER_MSEC ? 0 : -EIO;
-	return probe.fired_ns >= start + 7000 * NSEC_PER_MSEC &&
+			end - start < SHIBA_PHOSH_POWER_WAIT_MS * NSEC_PER_MSEC ? 0 : -EIO;
+	return probe.fired_ns >= start + SHIBA_PHOSH_POWER_WAIT_MS * NSEC_PER_MSEC &&
 		probe.fired_ns <= end ? 0 : -EIO;
 }
 #endif

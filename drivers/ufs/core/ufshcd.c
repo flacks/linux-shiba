@@ -25,6 +25,7 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/pm_opp.h>
+#include <linux/power_supply.h>
 #include <linux/regulator/consumer.h>
 #include <linux/sched/clock.h>
 #include <linux/sizes.h>
@@ -339,6 +340,46 @@ unlock:
 
 #include "shiba-ufs-queues.h"
 
+#ifdef CONFIG_SHIBA_PHOSH_METER_TEST
+/*
+ * The gauge shares HSI2C11 with the port controller. Only read it
+ * outside device PM, with interrupts restored and no UFS locks held.
+ * Read Current first. Neither reading is an integral over the idle wait.
+ */
+static int shiba_meter_sample(const char *phase)
+{
+	union power_supply_propval now, avg, voltage;
+	struct power_supply *battery;
+	ktime_t start;
+	s64 elapsed;
+	int ret;
+
+	battery = power_supply_get_by_name("shiba-battery");
+	if (!battery)
+		return -ENODEV;
+
+	start = ktime_get();
+	ret = power_supply_get_property(battery, POWER_SUPPLY_PROP_CURRENT_NOW, &now);
+	if (!ret)
+		ret = power_supply_get_property(battery, POWER_SUPPLY_PROP_CURRENT_AVG, &avg);
+	if (!ret)
+		ret = power_supply_get_property(battery, POWER_SUPPLY_PROP_VOLTAGE_NOW, &voltage);
+	elapsed = ktime_us_delta(ktime_get(), start);
+	power_supply_put(battery);
+	if (ret)
+		return ret;
+	if (elapsed <= 0 || elapsed > 100000)
+		return -ETIMEDOUT;
+	if (voltage.intval < 3000000 || voltage.intval > 4600000 ||
+	    abs(now.intval) > 10000000 || abs(avg.intval) > 10000000)
+		return -ERANGE;
+
+	pr_info("shiba-meter: phase=%s current_ua=%d avg_ua=%d voltage_uv=%d elapsed_us=%lld\n",
+		phase, now.intval, avg.intval, voltage.intval, elapsed);
+	return 0;
+}
+#endif
+
 /* Called only after both freezer stages. The caller always thaws. */
 int shiba_ufs_check_freeze(void)
 {
@@ -361,6 +402,10 @@ int shiba_ufs_check_freeze(void)
 	/* No UFS locks held. Include PM preparation in the command count. */
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 
+#ifdef CONFIG_SHIBA_PHOSH_METER_TEST
+	if (shiba_meter_sample("before"))
+		return -EIO;
+#endif
 	if (!hba || shiba_dpm_rehearse(dev, &hba->complete_put)) {
 		pr_info("shiba-ufs: PM preparation or completion failed\n");
 		return -EBUSY;
@@ -374,12 +419,23 @@ int shiba_ufs_check_freeze(void)
 		pr_info("shiba-ufs: queue drain or release not verified\n");
 		return -EBUSY;
 	}
+#ifdef CONFIG_SHIBA_PHOSH_METER_TEST
+	if (shiba_meter_sample("resume"))
+		return -EIO;
+#endif
 	pr_info("shiba-ufs: retained device_suspend=1 host_suspend=1 host_resume=1 device_resume=1\n");
 	pr_info("shiba-ufs: wlun drained=1 quiesced=1 pm_only=1 resumed=1 released=1\n");
 	pr_info("shiba-ufs: queues drained=4 quiesced=4 pm_only=4 resumed=4 released=4\n");
 
+#ifdef CONFIG_SHIBA_PHOSH_METER_TEST
+	/* Spend the other three seconds in the idle loop. */
+	msleep(3000);
+	if (shiba_meter_sample("tail"))
+		return -EIO;
+#else
 	/* Observe background work with all queues open for a writeback interval. */
 	msleep(6000);
+#endif
 	if (shiba_ufs_sample(dev, &last)) {
 		pr_info("shiba-ufs: freezer exit not idle or unavailable\n");
 		return -EBUSY;
