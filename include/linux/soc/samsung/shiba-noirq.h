@@ -20,6 +20,15 @@ int shiba_arch_timer_counts(unsigned int *counts);
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 int shiba_pmu_domains(void);
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
+struct shiba_gpu_sample {
+	u64 elapsed_us, g3d, l2, aoc;
+	u32 count;
+};
+
+int shiba_gpu_meter_start(void);
+int shiba_gpu_meter_stop(struct shiba_gpu_sample *sample);
+#endif
 
 struct shiba_idle_report {
 	unsigned int fired_us, returned_us;

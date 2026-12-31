@@ -3100,6 +3100,12 @@ int shiba_dpm_rehearse(struct device *host, const bool *held)
 		return -EBUSY;
 
 	memset(&shiba_dpm, 0, sizeof(shiba_dpm));
+#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
+	/* ACPM may sleep. Bracket the entire transition outside UFS locks. */
+	ret = shiba_gpu_meter_start();
+	if (ret)
+		return ret;
+#endif
 	shiba_dpm.deadline = jiffies + msecs_to_jiffies(2000);
 	ret = dpm_prepare(PMSG_SUSPEND);
 	if (!ret && (!host->power.is_prepared || !READ_ONCE(*held)))
@@ -3115,12 +3121,19 @@ int shiba_dpm_rehearse(struct device *host, const bool *held)
 
 int shiba_dpm_finish(struct device *host, const bool *held, int ret)
 {
+#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
+	struct shiba_gpu_sample gpu;
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
 	if (!ret && (!READ_ONCE(*held) || !shiba_dpm.resuming))
 		ret = -EIO;
 #endif
 	/* Restore probing, thermal control and every partial success. */
 	dpm_complete(PMSG_RESUME);
+#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
+	if (shiba_gpu_meter_stop(ret ? NULL : &gpu))
+		return -EIO;
+#endif
 	if (ret)
 		return ret;
 	if (host->power.is_prepared || READ_ONCE(*held) ||
@@ -3128,6 +3141,10 @@ int shiba_dpm_finish(struct device *host, const bool *held, int ret)
 	    !shiba_dpm.complete_calls || time_after_eq(jiffies, shiba_dpm.deadline))
 		return -EIO;
 
+#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
+	pr_info("shiba-dpm: gpu_meter=%llu,%u,%llu,%llu,%llu\n",
+		gpu.elapsed_us, gpu.count, gpu.g3d, gpu.l2, gpu.aoc);
+#endif
 	pr_info("shiba-dpm: prepared=%u completed=%u prepare_calls=%u complete_calls=%u\n",
 		shiba_dpm.prepared, shiba_dpm.completed,
 		shiba_dpm.prepare_calls, shiba_dpm.complete_calls);
