@@ -2743,7 +2743,7 @@ static void shiba_dpm_timer_fire(struct timer_list *timer)
 	complete(&shiba_dpm.timer_done);
 }
 
-/* Enter either timed wait only with the entire suspend pass complete. */
+/* Enter each timed wait only with the entire suspend pass complete. */
 static bool shiba_dpm_wait_ready(void)
 {
 #ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
@@ -2795,6 +2795,8 @@ static int shiba_dpm_power_cycle(void)
 	unsigned long start, elapsed;
 	int ret;
 
+	if (!shiba_dpm_wait_ready())
+		return -EIO;
 	if (time_after_eq(jiffies + msecs_to_jiffies(750), shiba_dpm.deadline))
 		return -ETIMEDOUT;
 	start = jiffies;
@@ -2807,6 +2809,11 @@ static int shiba_dpm_power_cycle(void)
 	shiba_dpm.power_masked = shiba_dpm_irqs(true);
 	if (shiba_dpm.power_masked != shiba_dpm.irqs)
 		return -EIO;
+#ifdef CONFIG_SHIBA_PHOSH_CALLBACKS_TEST
+	/* Never advance the numbered radio test on an early key wake. */
+	if (!ret && !shiba_dpm.power.fallback)
+		return -EIO;
+#endif
 	return ret;
 }
 #endif
