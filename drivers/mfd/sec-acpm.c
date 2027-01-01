@@ -22,6 +22,9 @@
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/soc/samsung/shiba.h>
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 #include "sec-core.h"
 
 #define ACPM_ADDR_BITS       8
@@ -665,6 +668,11 @@ static int sec_pmic_acpm_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	if (pdata->device_type == S2MPG14 && pdata->regulators_only &&
+	    !pdata->regmap_cfg_meter && pdata->acpm_chan_id == 2 && !pdata->speedy_channel)
+		shiba_main_meter_attach(pdev);
+#endif
 	if (device_property_read_bool(dev, "wakeup-source"))
 		devm_device_init_wakeup(dev);
 
@@ -673,6 +681,9 @@ static int sec_pmic_acpm_probe(struct platform_device *pdev)
 
 static void sec_pmic_acpm_shutdown(struct platform_device *pdev)
 {
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	shiba_main_meter_shutdown(pdev);
+#endif
 	sec_pmic_shutdown(&pdev->dev);
 }
 

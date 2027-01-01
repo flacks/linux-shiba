@@ -20,14 +20,24 @@ int shiba_arch_timer_counts(unsigned int *counts);
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 int shiba_pmu_domains(void);
 #endif
-#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
-struct shiba_gpu_sample {
-	u64 elapsed_us, g3d, l2, aoc;
+#if defined(CONFIG_SHIBA_PHOSH_GPU_METER_TEST) || defined(CONFIG_SHIBA_PHOSH_MAIN_METER_TEST)
+struct shiba_rail_sample {
+	u64 elapsed_us;
 	u32 count;
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	u64 mif, cpucl0, vdd_int, cpucl0_m;
+#else
+	u64 g3d, l2, aoc;
+#endif
 };
 
-int shiba_gpu_meter_start(void);
-int shiba_gpu_meter_stop(struct shiba_gpu_sample *sample);
+int shiba_rail_meter_start(void);
+int shiba_rail_meter_stop(struct shiba_rail_sample *sample);
+#endif
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+struct platform_device;
+void shiba_main_meter_attach(struct platform_device *pdev);
+void shiba_main_meter_shutdown(struct platform_device *pdev);
 #endif
 
 struct shiba_idle_report {

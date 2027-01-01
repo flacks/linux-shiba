@@ -3100,9 +3100,9 @@ int shiba_dpm_rehearse(struct device *host, const bool *held)
 		return -EBUSY;
 
 	memset(&shiba_dpm, 0, sizeof(shiba_dpm));
-#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
+#if defined(CONFIG_SHIBA_PHOSH_GPU_METER_TEST) || defined(CONFIG_SHIBA_PHOSH_MAIN_METER_TEST)
 	/* ACPM may sleep. Bracket the entire transition outside UFS locks. */
-	ret = shiba_gpu_meter_start();
+	ret = shiba_rail_meter_start();
 	if (ret)
 		return ret;
 #endif
@@ -3121,8 +3121,8 @@ int shiba_dpm_rehearse(struct device *host, const bool *held)
 
 int shiba_dpm_finish(struct device *host, const bool *held, int ret)
 {
-#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
-	struct shiba_gpu_sample gpu;
+#if defined(CONFIG_SHIBA_PHOSH_GPU_METER_TEST) || defined(CONFIG_SHIBA_PHOSH_MAIN_METER_TEST)
+	struct shiba_rail_sample rails;
 #endif
 #ifdef CONFIG_SHIBA_PHOSH_DEVPM_TEST
 	if (!ret && (!READ_ONCE(*held) || !shiba_dpm.resuming))
@@ -3130,8 +3130,8 @@ int shiba_dpm_finish(struct device *host, const bool *held, int ret)
 #endif
 	/* Restore probing, thermal control and every partial success. */
 	dpm_complete(PMSG_RESUME);
-#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
-	if (shiba_gpu_meter_stop(ret ? NULL : &gpu))
+#if defined(CONFIG_SHIBA_PHOSH_GPU_METER_TEST) || defined(CONFIG_SHIBA_PHOSH_MAIN_METER_TEST)
+	if (shiba_rail_meter_stop(ret ? NULL : &rails))
 		return -EIO;
 #endif
 	if (ret)
@@ -3141,9 +3141,13 @@ int shiba_dpm_finish(struct device *host, const bool *held, int ret)
 	    !shiba_dpm.complete_calls || time_after_eq(jiffies, shiba_dpm.deadline))
 		return -EIO;
 
-#ifdef CONFIG_SHIBA_PHOSH_GPU_METER_TEST
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	pr_info("shiba-dpm: main_meter=%llu,%u,%llu,%llu,%llu,%llu\n",
+		rails.elapsed_us, rails.count, rails.mif, rails.cpucl0,
+		rails.vdd_int, rails.cpucl0_m);
+#elif defined(CONFIG_SHIBA_PHOSH_GPU_METER_TEST)
 	pr_info("shiba-dpm: gpu_meter=%llu,%u,%llu,%llu,%llu\n",
-		gpu.elapsed_us, gpu.count, gpu.g3d, gpu.l2, gpu.aoc);
+		rails.elapsed_us, rails.count, rails.g3d, rails.l2, rails.aoc);
 #endif
 	pr_info("shiba-dpm: prepared=%u completed=%u prepare_calls=%u complete_calls=%u\n",
 		shiba_dpm.prepared, shiba_dpm.completed,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Shiba suspend experiment. Only the S2MPG15 meter bank is accessible. */
+/* Shiba suspend experiment. One PMIC meter bank per test image. */
 #include <linux/delay.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/ktime.h>
@@ -19,6 +19,16 @@
 #define ACC_SUM(ch)	(0x63 + 6 * (ch))
 #define ACC_COUNT	0xab
 
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+#define METER_SPEEDY	0
+#define METER_BUS	"acpm_mfd_bus@15500000"
+#define METER_ADDR	0x1f
+#else
+#define METER_SPEEDY	1
+#define METER_BUS	"acpm_mfd_bus@15510000"
+#define METER_ADDR	0x2f
+#endif
+
 /* Only the freezer owner may start or stop. Serialize teardown as well. */
 static DEFINE_MUTEX(meter_lock);
 static struct acpm_handle *meter;
@@ -27,12 +37,14 @@ static bool restore_needed;
 
 static int meter_read(u8 reg, u8 len, u8 *bytes)
 {
-	return meter->ops->pmic.bulk_read(meter, 2, METER_BANK, reg, 1, len, bytes);
+	return meter->ops->pmic.bulk_read(meter, 2, METER_BANK, reg, METER_SPEEDY,
+					  len, bytes);
 }
 
 static int meter_update(u8 reg, u8 mask, u8 value)
 {
-	return meter->ops->pmic.update_reg(meter, 2, METER_BANK, reg, 1, value, mask);
+	return meter->ops->pmic.update_reg(meter, 2, METER_BANK, reg, METER_SPEEDY,
+					   value, mask);
 }
 
 /* Only these two idle states have been observed on Shiba. */
@@ -41,10 +53,17 @@ struct meter_config {
 };
 
 static const struct meter_config inherited = {
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	.ctrl = { 0x10, 0x3a },
+	.mode = { 0, 0, 0xff, 0x0f, 0xff, 0x01 },
+	.mux = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+		 0x07, 0x08, 0x36, 0x09, 0x5d, 0x5e },
+#else
 	.ctrl = { 0x30, 0x3a },
 	.mode = { 0, 0, 0xff, 0x0f, 0xbb, 0x09 },
 	.mux = { 0x01, 0x02, 0x04, 0x05, 0x08, 0x09,
 		 0x22, 0x06, 0x35, 0x5c, 0x5d, 0x0c },
+#endif
 };
 static const struct meter_config bare = {
 	.ctrl = { 0x0c, 0x3b },
@@ -52,8 +71,13 @@ static const struct meter_config bare = {
 };
 static const struct meter_config configured = {
 	.ctrl = { 0x10, 0x3b },
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	.mode = { 0xe6, 0x0d, 0xff, 0x0f, 0x19, 0x01 },
+	.mux = { [0] = 1, [3] = 4, [4] = 5, [9] = 9 },
+#else
 	.mode = { 0xcd, 0x0f, 0xff, 0x0f, 0x82, 0x01 },
 	.mux = { [1] = 2, [4] = 8, [5] = 9 },
+#endif
 };
 static const struct meter_config *baseline;
 static unsigned int modified;
@@ -64,12 +88,23 @@ static const struct {
 	u8 reg, mask, value, original;
 } setup[] = {
 	{ METER_CTRL1, 0x1c, 0x10, 0x0c },	/* Internal 125 Hz */
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	{ ACC_MODE, 0x19, 0, 0x19 },		/* Power on 0, 3, 4 */
+	{ ACC_MODE + 1, 0x02, 0, 0x02 },	/* Power on 9 */
+	{ MUXSEL0, 0x7f, 1, 0 },
+	{ MUXSEL0 + 3, 0x7f, 4, 0 },
+	{ MUXSEL0 + 4, 0x7f, 5, 0 },
+	{ MUXSEL0 + 9, 0x7f, 9, 0 },
+	{ 0x0f, 0x19, 0x19, 0 },		/* BUCK1M, BUCK4M, BUCK5M */
+	{ 0x10, 0x01, 0x01, 0 },		/* BUCK9M */
+#else
 	{ ACC_MODE, 0x32, 0, 0x32 },		/* Power on 1, 4, 5 */
 	{ MUXSEL0 + 1, 0x7f, 2, 0 },
 	{ MUXSEL0 + 4, 0x7f, 8, 0 },
 	{ MUXSEL0 + 5, 0x7f, 9, 0 },
 	{ 0x0f, 0x82, 0x82, 0 },		/* BUCK2S, BUCK8S */
 	{ 0x10, 0x01, 0x01, 0 },		/* BUCK9S */
+#endif
 };
 
 static int meter_config_read(struct meter_config *cfg)
@@ -84,13 +119,13 @@ static int meter_config_read(struct meter_config *cfg)
 	if (!ret)
 		ret = meter_read(MUXSEL0 + 8, 4, cfg->mux + 8);
 	if (ret)
-		pr_warn("shiba-gpu-meter: configuration read failed: %d\n", ret);
+		pr_warn("shiba-rail-meter: configuration read failed: %d\n", ret);
 	return ret;
 }
 
 static int meter_mismatch(const struct meter_config *cfg)
 {
-	pr_warn("shiba-gpu-meter: unexpected ctrl=%2phN mode=%6phN mux=%12phN\n",
+	pr_warn("shiba-rail-meter: unexpected ctrl=%2phN mode=%6phN mux=%12phN\n",
 		cfg->ctrl, cfg->mode, cfg->mux);
 	return -EBUSY;
 }
@@ -166,7 +201,7 @@ static int meter_sum(u8 channel, u64 *sum)
 	return 0;
 }
 
-static int meter_collect(struct shiba_gpu_sample *sample)
+static int meter_collect(struct shiba_rail_sample *sample)
 {
 	ktime_t closing;
 	u8 bytes[3];
@@ -188,6 +223,17 @@ static int meter_collect(struct shiba_gpu_sample *sample)
 	    sample->count * 800000ULL > sample->elapsed_us * 105)
 		return -ERANGE;
 
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+	ret = meter_sum(0, &sample->mif);
+	if (!ret)
+		ret = meter_sum(3, &sample->cpucl0);
+	if (!ret)
+		ret = meter_sum(4, &sample->vdd_int);
+	if (!ret)
+		ret = meter_sum(9, &sample->cpucl0_m);
+	if (!ret && (!sample->mif || !sample->vdd_int))
+		return -ENODATA;
+#else
 	ret = meter_sum(1, &sample->g3d);
 	if (!ret)
 		ret = meter_sum(4, &sample->l2);
@@ -195,6 +241,7 @@ static int meter_collect(struct shiba_gpu_sample *sample)
 		ret = meter_sum(5, &sample->aoc);
 	if (!ret && !sample->aoc)
 		return -ENODATA;
+#endif
 	return ret;
 }
 
@@ -246,7 +293,7 @@ static int meter_restore(void)
 	if (ret)
 		ret = meter_rollback();
 	if (ret)
-		pr_err("shiba-gpu-meter: restore failed: %d\n", ret);
+		pr_err("shiba-rail-meter: restore failed: %d\n", ret);
 	else
 		restore_needed = false;
 	return ret;
@@ -275,7 +322,7 @@ static int meter_enable(void)
 	return meter_check(meter_routes(), true);
 }
 
-int shiba_gpu_meter_start(void)
+int shiba_rail_meter_start(void)
 {
 	int ret;
 
@@ -297,7 +344,7 @@ int shiba_gpu_meter_start(void)
 	return ret;
 }
 
-int shiba_gpu_meter_stop(struct shiba_gpu_sample *sample)
+int shiba_rail_meter_stop(struct shiba_rail_sample *sample)
 {
 	int ret;
 
@@ -308,9 +355,11 @@ int shiba_gpu_meter_stop(struct shiba_gpu_sample *sample)
 	if (meter_restore())
 		return -EIO;
 	if (ret)
-		pr_warn("shiba-gpu-meter: sample failed: %d\n", ret);
+		pr_warn("shiba-rail-meter: sample failed: %d\n", ret);
 	return ret;
 }
+
+static struct platform_device *owner;
 
 static int shiba_meter_probe(struct platform_device *pdev)
 {
@@ -321,10 +370,11 @@ static int shiba_meter_probe(struct platform_device *pdev)
 	if (!of_machine_is_compatible("google,ZUMA SHIBA") ||
 	    !dev->parent || !dev->parent->driver ||
 	    strcmp(dev->parent->driver->name, "i2c-acpm") ||
-	    strcmp(dev_name(dev->parent), "acpm_mfd_bus@15510000") ||
-	    of_property_read_u32(dev->of_node, "reg", &reg) || reg != 0x2f ||
+	    strcmp(dev_name(dev->parent), METER_BUS) ||
+	    of_property_read_u32(dev->of_node, "reg", &reg) || reg != METER_ADDR ||
 	    of_property_read_u32(dev->of_node, "acpm-ipc-channel", &ipc) || ipc != 2 ||
-	    of_property_read_u32(dev->of_node, "acpm-speedy-channel", &speedy) || speedy != 1)
+	    of_property_read_u32(dev->of_node, "acpm-speedy-channel", &speedy) ||
+	    speedy != METER_SPEEDY)
 		return -ENODEV;
 
 	guard(mutex)(&meter_lock);
@@ -338,6 +388,7 @@ static int shiba_meter_probe(struct platform_device *pdev)
 		meter = NULL;
 		return dev_err_probe(dev, ret, "unexpected meter configuration\n");
 	}
+	owner = pdev;
 	dev_info(dev, "idle meter profile: %s\n", baseline == &bare ? "unrouted" : "inherited");
 	return 0;
 }
@@ -345,13 +396,40 @@ static int shiba_meter_probe(struct platform_device *pdev)
 static void shiba_meter_cleanup(struct platform_device *pdev)
 {
 	guard(mutex)(&meter_lock);
-	if (meter) {
+	if (owner == pdev) {
 		meter_restore();
+		owner = NULL;
 		meter = NULL;
 		baseline = NULL;
 	}
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_MAIN_METER_TEST
+static void shiba_main_meter_detach(void *data)
+{
+	shiba_meter_cleanup(data);
+}
+
+/* The existing PMIC driver keeps ownership even if the meter is unavailable. */
+void shiba_main_meter_attach(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	int ret;
+
+	if (!of_device_is_compatible(dev->of_node, "samsung,s2mpg14mfd"))
+		return;
+	ret = shiba_meter_probe(pdev);
+	if (!ret)
+		ret = devm_add_action_or_reset(dev, shiba_main_meter_detach, pdev);
+	if (ret)
+		dev_warn(dev, "main meter unavailable: %d\n", ret);
+}
+
+void shiba_main_meter_shutdown(struct platform_device *pdev)
+{
+	shiba_meter_cleanup(pdev);
+}
+#else
 static const struct of_device_id shiba_meter_match[] = {
 	{ .compatible = "samsung,s2mpg15mfd" },
 	{}
@@ -368,3 +446,4 @@ static struct platform_driver shiba_meter_driver = {
 	},
 };
 builtin_platform_driver(shiba_meter_driver);
+#endif

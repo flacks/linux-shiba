@@ -552,6 +552,17 @@ config SHIBA_PHOSH_GPU_METER_TEST
 	  Latches consume the accumulations of all channels. Leave off
 	  for installed images.
 
+config SHIBA_PHOSH_MAIN_METER_TEST
+	bool "Measure Shiba memory interface, interconnect and little CPU rails"
+	depends on SHIBA_PHOSH_DOMAIN_TEST && !SHIBA_PHOSH_GPU_METER_TEST
+	depends on I2C_SHIBA_ACPM=y && EXYNOS_ACPM_PROTOCOL=y && MFD_SEC_ACPM=y
+	help
+	  For a temporary Shiba test boot only. Use the S2MPG14 meter
+	  with the regulator-only PMIC driver. Require known idle routes,
+	  measure four rails around device PM and verify restoration.
+	  Latches consume all channel accumulations. Leave disabled
+	  for installed images.
+
 config SHIBA_PHOSH_DOMAIN_TEST
 	bool "Observe Shiba power domains across the tickless idle test"
 	depends on SHIBA_PHOSH_TICK_TEST && EXYNOS_PMU
