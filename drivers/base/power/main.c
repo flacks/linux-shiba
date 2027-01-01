@@ -2801,6 +2801,9 @@ static int shiba_dpm_power_cycle(void)
 		return -ETIMEDOUT;
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 	shiba_dpm.power.domains_entry = shiba_pmu_domains();
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+	shiba_rate_mark(SHIBA_RATE_ENTRY);
+#endif
 	if (shiba_dpm.power.domains_entry < 0)
 		return -EIO;
 #endif
@@ -2810,6 +2813,9 @@ static int shiba_dpm_power_cycle(void)
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 	/* The timer has been joined and the device interrupts remain masked. */
 	shiba_dpm.power.domains_exit = shiba_pmu_domains();
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+	shiba_rate_mark(SHIBA_RATE_EXIT);
+#endif
 	if (shiba_dpm.power.domains_exit < 0 || shiba_dpm.power.domains_timer < 0 ||
 	    !shiba_dpm.power.tickless || !shiba_dpm.power.fallback)
 		ret = -EIO;
@@ -2971,6 +2977,9 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 	domains_before = shiba_pmu_domains();
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+	shiba_rate_mark(SHIBA_RATE_BEFORE);
+#endif
 	if (domains_before < 0)
 		return domains_before;
 #endif
@@ -2991,6 +3000,9 @@ int shiba_dpm_cycle(bool (*check)(void *, bool), void *context)
 	dpm_resume(PMSG_RESUME);
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 	domains_after = shiba_pmu_domains();
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+	shiba_rate_mark(SHIBA_RATE_AFTER);
+#endif
 	if (domains_after < 0)
 		ret = -EIO;
 #endif

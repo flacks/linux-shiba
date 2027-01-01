@@ -204,8 +204,12 @@ static void shiba_idle_fire(struct timer_list *timer)
 	probe->entered = READ_ONCE(s2idle_state) == S2IDLE_STATE_ENTER;
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 	/* Sample only the long timer. Even a failed read must wake the task. */
-	if (probe->domains)
+	if (probe->domains) {
 		*probe->domains = shiba_pmu_domains();
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+		shiba_rate_mark(SHIBA_RATE_TIMER);
+#endif
+	}
 #endif
 	pm_system_wakeup();
 }

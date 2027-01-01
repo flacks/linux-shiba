@@ -563,6 +563,18 @@ config SHIBA_PHOSH_MAIN_METER_TEST
 	  Latches consume all channel accumulations. Leave disabled
 	  for installed images.
 
+config SHIBA_PHOSH_RATE_TEST
+	bool "Observe Shiba memory and interconnect clocks during tickless idle"
+	depends on SHIBA_PHOSH_DOMAIN_TEST
+	depends on !SHIBA_PHOSH_GPU_METER_TEST && !SHIBA_PHOSH_MAIN_METER_TEST
+	depends on SHIBA_PERIC1_INHERITED_CLOCKS=y && EXYNOS_ACPM_PROTOCOL=y
+	help
+	  Add read-only CMU_TOP and firmware memory frequency snapshots
+	  to the five domain checkpoints on a temporary Shiba USB boot.
+	  Do not change clocks, poll for a transition or send a message.
+	  Read the bounded history from shiba_rate_samples on the TOP
+	  device. Leave disabled on installed images.
+
 config SHIBA_PHOSH_DOMAIN_TEST
 	bool "Observe Shiba power domains across the tickless idle test"
 	depends on SHIBA_PHOSH_TICK_TEST && EXYNOS_PMU

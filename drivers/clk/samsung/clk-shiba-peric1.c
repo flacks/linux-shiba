@@ -10,6 +10,9 @@
  */
 
 #include <linux/soc/samsung/shiba.h>
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/io.h>
@@ -526,6 +529,9 @@ static int shiba_peric1_probe(struct platform_device *pdev)
 			 wdt_rates[SHIBA_WDT_SOURCE], wdt_rates[SHIBA_WDT_BUS]);
 	if (IS_ENABLED(CONFIG_SHIBA_SPI_ADAPTER) || IS_ENABLED(CONFIG_SHIBA_WLAN_PCIE_SNAPSHOT))
 		platform_set_drvdata(pdev, cmu);
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+	shiba_rate_top(dev, cmu->top);
+#endif
 put_consumer:
 	of_node_put(wdt_consumer);
 	of_node_put(consumer);

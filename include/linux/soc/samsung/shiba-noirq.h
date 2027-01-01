@@ -20,6 +20,21 @@ int shiba_arch_timer_counts(unsigned int *counts);
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 int shiba_pmu_domains(void);
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+struct device;
+enum shiba_rate_phase {
+	SHIBA_RATE_BEFORE,
+	SHIBA_RATE_ENTRY,
+	SHIBA_RATE_TIMER,
+	SHIBA_RATE_EXIT,
+	SHIBA_RATE_AFTER,
+	SHIBA_RATE_PHASES,
+};
+
+void shiba_rate_mark(enum shiba_rate_phase phase);
+void shiba_rate_top(struct device *dev, void __iomem *base);
+void shiba_rate_sram(struct device *dev, void __iomem *base);
+#endif
 #if defined(CONFIG_SHIBA_PHOSH_GPU_METER_TEST) || defined(CONFIG_SHIBA_PHOSH_MAIN_METER_TEST)
 struct shiba_rail_sample {
 	u64 elapsed_us;

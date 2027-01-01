@@ -36,6 +36,7 @@ obj-$(CONFIG_EXYNOS_PMU_ARM_DRIVERS)	+= exynos3250-pmu.o exynos4-pmu.o \
 obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
 
 obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
+obj-$(CONFIG_SHIBA_PHOSH_RATE_TEST) += shiba-rate-snapshot.o
 obj-$(CONFIG_SHIBA_MAILBOX_HANDOFF)	+= shiba-mailbox-handoff.o
 obj-$(CONFIG_SHIBA_PMIC_ID)	+= shiba-pmic-id.o
 obj-$(CONFIG_SHIBA_PMIC_RAILS_READ) += shiba-pmic-id.o

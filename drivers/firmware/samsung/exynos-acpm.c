@@ -29,6 +29,9 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 #include <linux/spinlock.h>
 #include <linux/types.h>
 
@@ -1344,6 +1347,11 @@ static int acpm_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, ret, "Failed to add devm action.\n");
 	}
 
+#ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
+	if (res.start == 0x15700000 && size == 0x58000 && initdata_base == 0xa000 &&
+	    of_device_is_compatible(dev->of_node, "google,gs-acpm-ipc"))
+		shiba_rate_sram(dev, acpm->sram_base);
+#endif
 	return match_data->populate_children ? devm_of_platform_populate(dev) : 0;
 }
 
