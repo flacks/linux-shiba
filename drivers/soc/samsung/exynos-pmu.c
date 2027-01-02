@@ -563,6 +563,38 @@ int shiba_pmu_domains(void)
 	raw_spin_unlock_irqrestore(&shiba_domain_lock, flags);
 	return ret;
 }
+
+#ifdef CONFIG_SHIBA_PHOSH_CORE_TEST
+/* Zuma CPU_STATUS bit 0 in logical CPU order, four + four + one. */
+int shiba_pmu_core_status(u16 *first, u16 *second)
+{
+	static const u16 status[] = {
+		0x1004, 0x1084, 0x1104, 0x1184,
+		0x1304, 0x1384, 0x1404, 0x1484,
+		0x1604,
+	};
+	unsigned long flags;
+	unsigned int i;
+	u16 a = 0, b = 0;
+	void __iomem *base;
+
+	static_assert(ARRAY_SIZE(status) == SHIBA_TICK_CPUS);
+	raw_spin_lock_irqsave(&shiba_domain_lock, flags);
+	base = shiba_domain_base;
+	if (base) {
+		for (i = 0; i < ARRAY_SIZE(status); i++)
+			a |= (readl(base + status[i]) & 1) << i;
+		for (i = ARRAY_SIZE(status); i > 0; i--)
+			b |= (readl(base + status[i - 1]) & 1) << (i - 1);
+	}
+	raw_spin_unlock_irqrestore(&shiba_domain_lock, flags);
+	if (!base)
+		return -ENODEV;
+	*first = a;
+	*second = b;
+	return 0;
+}
+#endif
 #endif
 
 static int exynos_pmu_probe(struct platform_device *pdev)

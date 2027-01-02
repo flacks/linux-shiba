@@ -108,17 +108,141 @@ static bool shiba_wfi_snapshot(struct shiba_wfi_sample *samples)
 	return ok;
 }
 
+#ifdef CONFIG_SHIBA_PHOSH_CORE_TEST
+/* Keep away from both edges of the 18-20 s waits. No added timer or IPI. */
+#define SHIBA_CORE_STEP		(SHIBA_WFI_HZ / 2)
+#define SHIBA_CORE_LIMIT	(17 * SHIBA_WFI_HZ)
+
+struct shiba_core_sample {
+	unsigned int ms, observer;
+	u16 eligible, first, second;
+};
+
+struct shiba_core_wait {
+	u64 start, next;
+	unsigned int count;
+	bool error;
+	struct shiba_core_sample samples[SHIBA_CORE_LIMIT / SHIBA_CORE_STEP];
+};
+
+static DEFINE_RAW_SPINLOCK(core_lock);
+static struct shiba_core_wait core_waits[SHIBA_WFI_WAITS];
+static struct shiba_core_wait *core_active;
+
+static void shiba_core_mark(struct shiba_core_wait *w)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&core_lock, flags);
+	if (w) {
+		w->start = __arch_counter_get_cntvct();
+		w->next = w->start + SHIBA_CORE_STEP;
+	}
+	WRITE_ONCE(core_active, w);
+	raw_spin_unlock_irqrestore(&core_lock, flags);
+}
+
+/* Called in a local timer IRQ. Skip concurrent observers and unstable CPUs. */
+void shiba_core_observe(void)
+{
+	unsigned int seq[SHIBA_TICK_CPUS], cpu;
+	struct shiba_core_sample *s;
+	struct shiba_core_wait *w;
+	u64 now, since;
+
+	if (!READ_ONCE(core_active) || !raw_spin_trylock(&core_lock))
+		return;
+	w = core_active;
+	if (!w || w->error || w->count >= ARRAY_SIZE(w->samples))
+		goto out;
+	now = __arch_counter_get_cntvct();
+	if (now < w->next || now - w->start > SHIBA_CORE_LIMIT)
+		goto out;
+	w->next = now + SHIBA_CORE_STEP;
+	s = &w->samples[w->count];
+	s->ms = (now - w->start) / (SHIBA_WFI_HZ / 1000);
+	s->observer = raw_smp_processor_id();
+	s->eligible = 0;
+	for (cpu = 0; cpu < SHIBA_TICK_CPUS; cpu++) {
+		struct shiba_wfi_cpu *c = per_cpu_ptr(&wfi_cpu, cpu);
+
+		seq[cpu] = raw_seqcount_begin(&c->seq);
+		since = READ_ONCE(c->since);
+		if (cpu != s->observer && READ_ONCE(c->active) && since <= now &&
+		    now - since >= SHIBA_WFI_HZ / 1000)
+			s->eligible |= BIT(cpu);
+	}
+	/* Order the WFI state loads before the first device read. */
+	rmb();
+	if (shiba_pmu_core_status(&s->first, &s->second)) {
+		w->error = true;
+		goto out;
+	}
+	for (cpu = 0; cpu < SHIBA_TICK_CPUS; cpu++) {
+		struct shiba_wfi_cpu *c = per_cpu_ptr(&wfi_cpu, cpu);
+
+		if (read_seqcount_retry(&c->seq, seq[cpu]))
+			s->eligible &= ~BIT(cpu);
+	}
+	w->count++;
+out:
+	raw_spin_unlock(&core_lock);
+}
+
+static ssize_t shiba_core_samples_show(struct kobject *kobj,
+				       struct kobj_attribute *attr, char *buf)
+{
+	/* Pair with shiba_wfi_mark() to read only completed, immutable waits. */
+	unsigned int i, j, cpu, n = smp_load_acquire(&published);
+	unsigned long flags;
+	u16 first, second;
+	int len, ret;
+
+	if (READ_ONCE(failed))
+		return -EIO;
+	local_irq_save(flags);
+	cpu = raw_smp_processor_id();
+	ret = shiba_pmu_core_status(&first, &second);
+	local_irq_restore(flags);
+	if (ret)
+		return ret;
+	len = sysfs_emit(buf, "live cpu=%u first=%03x second=%03x\n", cpu, first, second);
+	for (i = 0; i < n; i++) {
+		const struct shiba_core_wait *w = &core_waits[i];
+
+		if (w->error)
+			return -EIO;
+		len += sysfs_emit_at(buf, len, "wait=%u\n", i + 1);
+		for (j = 0; j < w->count; j++) {
+			const struct shiba_core_sample *s = &w->samples[j];
+
+			len += sysfs_emit_at(buf, len, "%u %u %03x %03x %03x\n",
+					     s->ms, s->observer, s->eligible, s->first, s->second);
+		}
+	}
+	return len;
+}
+static struct kobj_attribute shiba_core_attr = __ATTR_RO_MODE(shiba_core_samples, 0400);
+#endif
+
 /* The PM test serializes waits. Publish immutable pairs after return. */
 void shiba_wfi_mark(bool enter)
 {
 	unsigned int n = READ_ONCE(published);
 
+#ifdef CONFIG_SHIBA_PHOSH_CORE_TEST
+	shiba_core_mark(NULL);
+#endif
 	if (failed || n >= SHIBA_WFI_WAITS || enter == started ||
 	    !shiba_wfi_snapshot(enter ? waits[n].start : waits[n].end)) {
 		WRITE_ONCE(failed, true);
 		return;
 	}
 	started = enter;
+#ifdef CONFIG_SHIBA_PHOSH_CORE_TEST
+	if (enter)
+		shiba_core_mark(&core_waits[n]);
+#endif
 	if (!enter)
 		smp_store_release(&published, n + 1);
 }
@@ -172,6 +296,13 @@ static int __init shiba_wfi_init(void)
 	for_each_possible_cpu(cpu)
 		seqcount_init(&per_cpu(wfi_cpu, cpu).seq);
 	ret = sysfs_create_file(power_kobj, &shiba_wfi_attr.attr);
+#ifdef CONFIG_SHIBA_PHOSH_CORE_TEST
+	if (!ret) {
+		ret = sysfs_create_file(power_kobj, &shiba_core_attr.attr);
+		if (ret)
+			sysfs_remove_file(power_kobj, &shiba_wfi_attr.attr);
+	}
+#endif
 	if (!ret)
 		smp_store_release(&observing, true);
 	return ret;

@@ -587,6 +587,15 @@ config SHIBA_PHOSH_WFI_TEST
 	  This leaves firmware power policy alone. Keep off on installed
 	  kernels.
 
+config SHIBA_PHOSH_CORE_TEST
+	bool "Sample Shiba CPU power status from existing idle timer interrupts"
+	depends on SHIBA_PHOSH_WFI_TEST
+	help
+	  Record two reads of each core's power status on existing timer
+	  interrupts in three USB trial waits. Mark remote CPUs that stayed
+	  in one WFI interval across both reads. Read shiba_core_samples
+	  under /sys/power as root. Keep off on installed kernels.
+
 config SHIBA_PHOSH_DOMAIN_TEST
 	bool "Observe Shiba power domains across the tickless idle test"
 	depends on SHIBA_PHOSH_TICK_TEST && EXYNOS_PMU

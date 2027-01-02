@@ -588,6 +588,9 @@ static __always_inline irqreturn_t timer_handler(const int access,
 	if (ctrl & ARCH_TIMER_CTRL_IT_STAT) {
 		ctrl |= ARCH_TIMER_CTRL_IT_MASK;
 		arch_timer_reg_write_cp15(access, ARCH_TIMER_REG_CTRL, ctrl);
+#ifdef CONFIG_SHIBA_PHOSH_CORE_TEST
+		shiba_core_observe();
+#endif
 		evt->event_handler(evt);
 		return IRQ_HANDLED;
 	}

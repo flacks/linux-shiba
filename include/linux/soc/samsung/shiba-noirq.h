@@ -20,6 +20,10 @@ int shiba_arch_timer_counts(unsigned int *counts);
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 int shiba_pmu_domains(void);
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_CORE_TEST
+int shiba_pmu_core_status(u16 *first, u16 *second);
+void shiba_core_observe(void);
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_WFI_TEST
 bool shiba_wfi_enter(void);
 void shiba_wfi_exit(void);
