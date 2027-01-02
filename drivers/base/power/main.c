@@ -2808,7 +2808,13 @@ static int shiba_dpm_power_cycle(void)
 		return -EIO;
 #endif
 	start = jiffies;
+#ifdef CONFIG_SHIBA_PHOSH_WFI_TEST
+	shiba_wfi_mark(true);
+#endif
 	ret = shiba_dpm_power_wait(shiba_dpm.power_irq, &shiba_dpm.power);
+#ifdef CONFIG_SHIBA_PHOSH_WFI_TEST
+	shiba_wfi_mark(false);
+#endif
 	elapsed = jiffies - start;
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 	/* The timer has been joined and the device interrupts remain masked. */

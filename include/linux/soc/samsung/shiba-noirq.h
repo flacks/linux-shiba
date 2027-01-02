@@ -20,6 +20,11 @@ int shiba_arch_timer_counts(unsigned int *counts);
 #ifdef CONFIG_SHIBA_PHOSH_DOMAIN_TEST
 int shiba_pmu_domains(void);
 #endif
+#ifdef CONFIG_SHIBA_PHOSH_WFI_TEST
+bool shiba_wfi_enter(void);
+void shiba_wfi_exit(void);
+void shiba_wfi_mark(bool enter);
+#endif
 #ifdef CONFIG_SHIBA_PHOSH_RATE_TEST
 struct device;
 enum shiba_rate_phase {

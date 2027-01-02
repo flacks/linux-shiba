@@ -5,6 +5,9 @@
 
 #include <linux/cpu.h>
 #include <linux/irqflags.h>
+#ifdef CONFIG_SHIBA_PHOSH_WFI_TEST
+#include <linux/soc/samsung/shiba-noirq.h>
+#endif
 
 #include <asm/barrier.h>
 #include <asm/cpuidle.h>
@@ -50,8 +53,16 @@ void __cpuidle cpu_do_idle(void)
 	arm_cpuidle_save_irq_context(&context);
 
 	if (likely(idle == ARM64_IDLE_WFI)) {
+#ifdef CONFIG_SHIBA_PHOSH_WFI_TEST
+		bool measured = shiba_wfi_enter();
+#endif
+
 		dsb(sy);
 		wfi();
+#ifdef CONFIG_SHIBA_PHOSH_WFI_TEST
+		if (measured)
+			shiba_wfi_exit();
+#endif
 	} else if (idle == ARM64_IDLE_YIELD) {
 		dsb(sy);
 		asm volatile("yield" ::: "memory");

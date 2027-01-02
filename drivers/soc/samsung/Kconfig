@@ -575,6 +575,18 @@ config SHIBA_PHOSH_RATE_TEST
 	  Read the bounded history from shiba_rate_samples on the TOP
 	  device. Leave disabled on installed images.
 
+config SHIBA_PHOSH_WFI_TEST
+	bool "Measure Shiba WFI path time during three tickless idle waits"
+	depends on SHIBA_PHOSH_DOMAIN_TEST && !CPU_IDLE && !HOTPLUG_CPU
+	depends on !SHIBA_PHOSH_RATE_TEST
+	depends on !SHIBA_PHOSH_GPU_METER_TEST && !SHIBA_PHOSH_MAIN_METER_TEST
+	help
+	  Account time in the arm64 WFI path at each end of the three
+	  USB trial waits, including idle intervals spanning a boundary.
+	  Read /sys/power/shiba_wfi_samples as root on the same boot.
+	  This leaves firmware power policy alone. Keep off on installed
+	  kernels.
+
 config SHIBA_PHOSH_DOMAIN_TEST
 	bool "Observe Shiba power domains across the tickless idle test"
 	depends on SHIBA_PHOSH_TICK_TEST && EXYNOS_PMU
