@@ -9,6 +9,7 @@
 #include <linux/cpuidle.h>
 #include <linux/suspend.h>
 #include <linux/livepatch.h>
+#include <linux/soc/samsung/shiba-core8.h>
 #include "sched.h"
 #include "smp.h"
 
@@ -118,10 +119,18 @@ void __cpuidle default_idle_call(void)
 		trace_cpu_idle(1, smp_processor_id());
 		stop_critical_timings();
 
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+		/* A context-losing cpu_suspend() tracks idle internally. */
+		if (shiba_core8_idle())
+			goto returned;
+#endif
 		ct_cpuidle_enter();
 		arch_cpu_idle();
 		ct_cpuidle_exit();
 
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+returned:
+#endif
 		start_critical_timings();
 		trace_cpu_idle(PWR_EVENT_EXIT, smp_processor_id());
 		cond_tick_broadcast_exit();

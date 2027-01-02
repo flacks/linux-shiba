@@ -16,6 +16,7 @@
 #include <linux/sched.h>
 #include <linux/smp.h>
 #include <linux/module.h>
+#include <linux/soc/samsung/shiba-core8.h>
 
 #include "tick-internal.h"
 
@@ -779,6 +780,38 @@ static void tick_handle_oneshot_broadcast(struct clock_event_device *dev)
 		td->evtdev->event_handler(td->evtdev);
 	}
 }
+
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+/* Require an actual handoff, not just a successful tick_broadcast_enter(). */
+s64 shiba_core8_deadline(bool handed, int *owner)
+{
+	struct clock_event_device *bc, *local;
+	s64 deadline = 0;
+
+	raw_spin_lock(&tick_broadcast_lock);
+	bc = tick_broadcast_device.evtdev;
+	local = this_cpu_ptr(&tick_cpu_device)->evtdev;
+	if (owner)
+		*owner = bc && local && bc->next_event != KTIME_MAX &&
+			 bc->next_event <= local->next_event ? bc->bound_on : -1;
+	if (!handed && local)
+		deadline = local->next_event;
+	else if (bc && local && bc->features & CLOCK_EVT_FEAT_HRTIMER &&
+	    bc->bound_on == 2 && bc->next_event != KTIME_MAX &&
+	    cpumask_test_cpu(8, tick_broadcast_oneshot_mask) &&
+	    clockevent_state_shutdown(local) && local->next_event != KTIME_MAX)
+		deadline = local->next_event;
+	raw_spin_unlock(&tick_broadcast_lock);
+	return deadline;
+}
+
+int shiba_core8_timer_irq(void)
+{
+	struct clock_event_device *dev = per_cpu(tick_cpu_device, 8).evtdev;
+
+	return dev && (dev->features & CLOCK_EVT_FEAT_C3STOP) ? dev->irq : -ENODEV;
+}
+#endif
 
 static int broadcast_needs_cpu(struct clock_event_device *bc, int cpu)
 {

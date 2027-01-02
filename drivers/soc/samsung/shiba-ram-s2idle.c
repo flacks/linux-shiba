@@ -9,6 +9,7 @@
 #include <linux/of.h>
 #include <linux/sched.h>
 #include <linux/soc/samsung/shiba.h>
+#include <linux/soc/samsung/shiba-core8.h>
 #include <linux/soc/samsung/shiba-boot-wdt.h>
 #include <linux/suspend.h>
 #include <linux/timekeeping.h>
@@ -119,6 +120,22 @@ static ssize_t shiba_ram_wakes_show(struct kobject *kobj,
 	return sysfs_emit(buf, "%u\n", READ_ONCE(wakes));
 }
 static struct kobj_attribute wakes_attr = __ATTR_RO(shiba_ram_wakes);
+
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+static ssize_t shiba_core8_store(struct kobject *kobj, struct kobj_attribute *attr,
+				 const char *buf, size_t count)
+{
+	int ret;
+
+	if (current->pid != 1 || count != 4 || memcmp(buf, "pair", 4) ||
+	    attempts != MAX_ATTEMPTS || wakes != MAX_ATTEMPTS || owner || armed ||
+	    pm_suspend_target_state != PM_SUSPEND_ON || ktime_get_boottime_seconds() > 40)
+		return -EPERM;
+	ret = shiba_core8_run();
+	return ret ? ret : count;
+}
+static struct kobj_attribute core8_attr = __ATTR_WO(shiba_core8);
+#endif
 
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
 #define POWER_MS	22000
@@ -324,6 +341,10 @@ static int __init shiba_ram_sleep_init(void)
 
 	timer_setup(&wake_timer, wake_timeout, 0);
 	s2idle_set_ops(&ram_ops);
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+	if (sysfs_create_file(kernel_kobj, &core8_attr.attr))
+		return -ENODEV;
+#endif
 #ifdef CONFIG_SHIBA_RAM_KEY_WAKE
 	ret = sysfs_create_file(kernel_kobj, &key_irq_attr.attr);
 	if (ret)

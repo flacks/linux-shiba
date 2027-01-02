@@ -28,6 +28,7 @@
 #include <linux/percpu.h>
 #include <linux/clockchips.h>
 #include <linux/completion.h>
+#include <linux/soc/samsung/shiba-core8.h>
 #include <linux/of.h>
 #include <linux/irq_work.h>
 #include <linux/kernel_stat.h>
@@ -1198,6 +1199,9 @@ void arch_send_wakeup_ipi(unsigned int cpu)
 #ifdef CONFIG_GENERIC_CLOCKEVENTS_BROADCAST
 void tick_broadcast(const struct cpumask *mask)
 {
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+	shiba_core8_broadcast(mask);
+#endif
 	smp_cross_call(mask, IPI_TIMER);
 }
 #endif

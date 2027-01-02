@@ -1193,6 +1193,19 @@ config SHIBA_RAM_S2IDLE_TEST
 	  use this in a disposable serial test image. The timer depends on
 	  the running architectural clock and cannot wake firmware sleep.
 
+config SHIBA_RAM_CORE8_TEST
+	bool "Shiba RAM-only CPU 8 timer and core power test"
+	depends on SHIBA_RAM_S2IDLE_TEST && SHIBA_WDT_CORE_HANDOFF && WATCHDOG_SYSFS
+	depends on CPU_PM && ARM_PSCI_FW && ARM_GIC_V3 && ARM_ARCH_TIMER
+	depends on PINCTRL_ZUMA && NR_CPUS = 9 && NO_HZ_IDLE && HZ_250
+	depends on GENERIC_CLOCKEVENTS_BROADCAST && !GENERIC_CLOCKEVENTS_BROADCAST_IDLE
+	depends on !HIGH_RES_TIMERS && !BLOCK && !USB_SUPPORT && !PCI && !NET && !INPUT
+	help
+	  Permit PID 1 to test a single CPU 8 context-losing idle entry after
+	  a matched WFI control and three successful RAM timer wakes. CPU 2
+	  supplies the broadcast timer. CPU 0 owns the rescue deadline.
+	  Only for the isolated USB-booted Shiba test with serial capture.
+
 config SHIBA_RAM_WLAN_STATION_PROFILE
 	bool "Allow an isolated IPv4 station in the Shiba RAM sleep test"
 	depends on SHIBA_RAM_UFS_SUPPORTED && SHIBA_BCM4398

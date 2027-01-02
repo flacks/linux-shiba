@@ -29,6 +29,13 @@
 #include <asm/smp_plat.h>
 #include <asm/suspend.h>
 
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+#include <linux/irqflags.h>
+#include <linux/sched.h>
+#include <linux/soc/samsung/shiba-core8.h>
+#include <asm/sysreg.h>
+#endif
+
 /*
  * While a 64-bit OS can make calls with SMC32 calling conventions, for some
  * calls it is necessary to use SMC64 to pass or return 64-bit values.
@@ -485,6 +492,55 @@ static int __init psci_debugfs_init(void)
 						   &psci_debugfs_ops));
 }
 late_initcall(psci_debugfs_init)
+#endif
+
+#ifdef CONFIG_SHIBA_RAM_CORE8_TEST
+#define SHIBA_CORE8_C2_STATE	0x10000
+
+bool shiba_core8_psci_ready(void)
+{
+	return IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_CPU_PM) &&
+		psci_conduit == SMCCC_CONDUIT_SMC &&
+		psci_ops.cpu_suspend == psci_0_2_cpu_suspend &&
+		!psci_has_osi_support() && !psci_has_ext_power_state() &&
+		!psci_tos_resident_on(8) &&
+		psci_power_state_is_valid(SHIBA_CORE8_C2_STATE) &&
+		psci_power_state_loses_context(SHIBA_CORE8_C2_STATE);
+}
+
+static noinstr int shiba_core8_finisher(unsigned long arg)
+{
+	struct shiba_core8_call *call = (struct shiba_core8_call *)arg;
+	phys_addr_t resume = __pa_symbol_nodebug((unsigned long)cpu_resume);
+	int ret;
+
+	/* Check again after the arm64 context save, without acknowledging an IRQ. */
+	isb();
+	call->pending = read_sysreg_s(SYS_ICC_HPPIR1_EL1) & 0xffffff;
+	/* Only 1023 means no pending interrupt. Extended INTIDs can exceed it. */
+	if (call->pending != 1023)
+		return -EAGAIN;
+
+	WRITE_ONCE(call->issued, true);
+	ret = psci_0_2_cpu_suspend(SHIBA_CORE8_C2_STATE, resume);
+	/* A successful power-down resumes via cpu_resume and bypasses this. */
+	WRITE_ONCE(call->direct, true);
+	return ret;
+}
+
+/* The idle caller owns the PMU hint and the matching CPU PM notifications. */
+int shiba_core8_psci_enter(struct shiba_core8_call *call)
+{
+	if (!call)
+		return -EINVAL;
+	*call = (struct shiba_core8_call){};
+	if (!irqs_disabled() || raw_smp_processor_id() != 8 || !is_idle_task(current))
+		return -EINVAL;
+	if (!shiba_core8_psci_ready())
+		return -EOPNOTSUPP;
+
+	return cpu_suspend((unsigned long)call, shiba_core8_finisher);
+}
 #endif
 
 #ifdef CONFIG_CPU_IDLE

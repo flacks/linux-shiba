@@ -14,6 +14,7 @@ obj-$(CONFIG_SHIBA_PERIC1_CLOCK_SNAPSHOT) += shiba-peric1-clock-snapshot.o
 obj-$(CONFIG_SHIBA_BOOT_WDT_DIAGNOSTICS) += shiba-boot-wdt-diagnostics.o
 obj-$(CONFIG_SHIBA_BOOT_WDT_HANDOFF) += shiba-boot-wdt-handoff.o
 obj-$(CONFIG_SHIBA_RAM_S2IDLE_TEST) += shiba-ram-s2idle.o
+obj-$(CONFIG_SHIBA_RAM_CORE8_TEST) += shiba-core8.o
 obj-$(CONFIG_SHIBA_RAM_ACPM_READ) += shiba-ram-acpm.o
 obj-$(CONFIG_SHIBA_RAM_ACPM_MFD) += shiba-ram-acpm.o
 ifeq ($(CONFIG_SHIBA_RAM_TOUCH_INPUT),y)
